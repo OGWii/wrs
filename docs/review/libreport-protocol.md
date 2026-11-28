@@ -64,3 +64,41 @@ socket delivery or worker scheduling and does not certify the whole runtime.
   not a Dolphin or physical network run. Physical Wii verification is pending.
 - Preserve source and test scope separately from transport acceptance. No
   production behavior change was necessary in this review.
+
+## Independent re-review — 2026-11-28
+
+Reviewer: `thread-current/root`. Reviewed Rust source revision
+`2ba55502feb6d72bb0c03e6fce2516660ed3e966`; claim commit:
+`866f0202`. The report protocol implementation commit
+`9af02f1963824f82d52c9048d915b2e089c89631` is attributed to
+`notOrrytrout <205055850+notOrrytrout@users.noreply.github.com>`, which is
+different from this reviewer. The pinned C libogc revision is
+`7d4b8b3e7b845516f0cc2a85274879ddd8cbf142`; it has no direct report-protocol
+counterpart. This review checks the Rust-only wire contract and its normal
+in-tree development-runtime entry points. It does not claim C parity for this
+added contract.
+
+Verified the full shared source, README contract, `ogc-system-sys` argument
+parser and report worker call sites, and the separate probe writer's stated
+WIP1/WIR2 layout. The report writer emits header, log, generated tail, summary,
+and performance bytes in order, and stops on the first callback error. The
+runtime callback uses `write_all`, which handles partial socket writes and
+returns transport errors. The log lock protects mutable log access; the
+identity is written before worker creation and then read as immutable shared
+state. Header widths and documented preconditions match the implementation.
+Public field construction can violate those preconditions; this is documented
+and not an unsafe memory access path under valid use.
+
+No confirmed source-level defect was found. No C behavior applies to this
+Rust-only addition. Host verification run for this review:
+`cargo test -p ogc-report-protocol` — 14 passed, 0 failed; doc tests passed.
+The saved 2026-11-27 PowerPC production and `ogc_dev` consumer checks are
+compilation evidence only. This review did not run Dolphin or a live receiver.
+
+Open: independently compare with the external host receiver and its
+application-specific callers; test live report delivery, partial writes,
+timeout, recovery, and failure behavior. Physical Wii network behavior also
+remains pending. Keep the crate `review_incomplete` until those required
+contract comparisons are available. The HBC Reborn checkout at
+`90025e8fe503795f5246392e044e010527879cc6` has unrelated local edits; it was
+not needed for this protocol source review and was left unchanged.
