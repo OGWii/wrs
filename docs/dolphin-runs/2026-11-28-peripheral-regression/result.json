@@ -1,0 +1,43 @@
+{
+  "run_id": "1795893446-1a0b161741b9-37119",
+  "revision": "1a0b161741b9b558a0bdf57b191942d67b1e91f3",
+  "dolphin_version": "Dolphin 2609a",
+  "results": [
+    {
+      "probe": "stm_api_probe",
+      "status": "pass",
+      "passes": 22,
+      "fails": 0,
+      "dol_sha256": "d68d7d7f34e69b13e1f03510730a60e2286494d88505f764faa65199c65ff363",
+      "log": "stm_api_probe.log",
+      "log_sha256": "9f7546910c0eff28a847b164618c58f592ba5ab8fca0dc8477cb4d1da62eb3cd"
+    },
+    {
+      "probe": "wpad_probe",
+      "status": "pass",
+      "passes": 110,
+      "fails": 0,
+      "dol_sha256": "9f1295dda1fa811a840787369d761e1677dc2d5e564a3b336951f859fec94173",
+      "log": "wpad_probe.log",
+      "log_sha256": "97ffc1ee1a1b1cfc1ac1c26807e37ed61b636d7d1f9547ca795304e1fc0115bb"
+    },
+    {
+      "probe": "bt_dispatch_probe",
+      "status": "pass",
+      "passes": 8,
+      "fails": 0,
+      "dol_sha256": "2dd8313c91c293f46775aaa0dbbaf99d30c86156ab66dd61aea0af467fbdb7c5",
+      "log": "bt_dispatch_probe.log",
+      "log_sha256": "4c4ec0862dd98e9f24b52071aa65c2e4c321a4fca0cc3330a366089d4473c5ab"
+    },
+    {
+      "probe": "keyboard_probe",
+      "status": "pass",
+      "passes": 19,
+      "fails": 0,
+      "dol_sha256": "02f722618ca61ad6932233ad41f9dbd69965e5a4658fa828e88163457cb77853",
+      "log": "keyboard_probe.log",
+      "log_sha256": "ecbaeb52570fd1e4c9d74a65182085a53a3c61cd8eb3c1f9f9e833b960250560"
+    }
+  ]
+}
