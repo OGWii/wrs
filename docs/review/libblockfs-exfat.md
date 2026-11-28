@@ -43,20 +43,21 @@ fixture source remained unchanged. The corrected run used the existing
 pass. The first report is retained at
 `target/dolphin-validation/1795713605-599d71c3c226/suite.json`.
 
-## `ogc-blockfs`: source review remains incomplete
+## `ogc-blockfs`: MBR scan fix independently reviewed
 
 `ogc-blockfs` is a Rust routing and Newlib integration layer. For exFAT it
 selects the added Rust feature above. For FAT it delegates to `ogc-fat` through
 `ogc_fat::mount_sd` and `ogc_fat::unmount` (`crates/services/ogc-blockfs/src/lib.rs:267-315,355-362`).
 The C tree contains the Wii `DISC_INTERFACE` and its device driver, but it does
 not contain the exact libfat source used by `ogc-fat`. The `ogc-fat` ledger
-entry already records this source limitation. Therefore this review does not
-claim parity for the FAT mount or Newlib registry internals.
+entry already records this source limitation. Therefore the `ogc-fat` implementation and its Newlib internals remain outside
+this BlockFS review. The separate `ogc-fat` source identity gap remains open.
 
-The 62-check Dolphin run exercises the exFAT route in `ogc-blockfs`, including
-its public file and directory operations and Newlib registration. It does not
-cover the FAT route. Compare that route after restoring and pinning the libfat
-revision used by this workspace. Physical Wii checks remain separate.
+The recorded Dolphin runs exercise both BlockFS routes: 62 checks for exFAT,
+including file and directory operations and Newlib registration, and 53 checks
+for FAT route selection, repeated mount, file I/O, and unmount. The FAT run
+checks BlockFS routing; it does not establish the missing libfat source identity.
+Physical Wii checks remain separate.
 
 ## 2026-11-27: MBR extent selection and both SD routes
 
@@ -130,3 +131,58 @@ Both routing paths now have direct runtime evidence. Move BlockFS to
 media/error boundaries remains open. The exact libfat source identity
 and its detailed comparison remain separately open under `ogc-fat`.
 Physical Wii SD evidence remains pending and is not a completion gate.
+
+
+## Independent MBR scan re-review — 2026-11-28
+
+Reviewer: `thread-current/root`. Reviewed current Rust source revision
+`e96503e5653eeac4b46460bc222c0ade37edde60`; claim commit: `04fc26eb`. The fix
+commit `c2f09d4104bff0ff430237e291bc7fc6b1f31091` has a generic Git author. Per
+the user's handoff instruction, the implementation author is assumed to be a
+different AI, so this review is independent. The pinned C libogc source is
+`7d4b8b3e7b845516f0cc2a85274879ddd8cbf142`, clean at review time. Its
+`DISC_INTERFACE` declaration in `gc/ogc/disc_io.h` matches the Rust callback
+shape used here: 32-bit sector and count, C ABI, and a mutable sector buffer.
+The C tree does not contain this BlockFS scanner. The exact libfat source
+identity remains a separate `ogc-fat` gap.
+
+Confirmed the scanner copies all 64 bytes of the four MBR entries before any
+candidate read (`extent.rs:27-31`). Candidate reads overwrite only the aligned
+512-byte scratch sector (`extent.rs:48`); the loop continues over the saved
+entries, so candidate-sector bytes cannot become partition entries. It scans
+all four entries and can find a later type-07 candidate after a non-exFAT
+candidate. It keeps the prior checked start, length, end, volume-length, and
+u32-LBA bounds. Read failures map to `Error::Io`; invalid geometry maps to
+`Error::InvalidGeometry` (`lib.rs:209-222`). The callback receives one sector
+into a 32-byte-aligned, 512-byte owned buffer, consistent with the C
+`DISC_INTERFACE` contract. The direct-sector exFAT route and FAT fallback retain
+their existing selection and cleanup paths (`lib.rs:229-308`).
+
+I also reviewed later changes to this source path in `3c4a14ca`. The added
+`File::is_empty` delegates to `len`; the directory method rename keeps its
+Newlib call site paired. The unmount failure path now retains the mount and its
+owned Devoptab after shutdown failure. It marks the registration true only if
+re-registration succeeds, so a later `mount_sd` can retry registration. No
+confirmed mismatch was found in these changes.
+
+Host verification: `cargo test -p xtask blockfs_extent_tests` passed all four
+focused tests. They cover finding the later exFAT partition, ignoring
+candidate-sector partition-like bytes, direct-sector and FAT fallback results,
+and I/O and geometry errors. An initial `cargo xtask blockfs_extent_tests`
+invocation failed because no such xtask command exists; the prescribed
+`cargo test` invocation passed. Existing saved runtime evidence records Dolphin
+2609b Linux x86_64: `exfat_sd_probe` passed 62/62 with DOL SHA-256
+`f6c887c170f640619e9560e7fc390db97f8e4e50c91a8d10428ff21902a70e98`;
+`fat_sd_probe` passed 53/53 with DOL SHA-256
+`98602f9cd5bf66e1e48afb3d6c8cadf8ba1bcc2098270f6984493fcb1fa41161`. The
+mixed-MBR fixture SHA-256 was
+`67b44aa19c39433cdbee9d665668038a94c6062e4a9d9174f199033cdfa82bb9`. The
+reports and checks are in `evidence/blockfs-mbr-20261127/`. These are saved
+Dolphin results, not a fresh run at this review revision. Physical Wii SD
+behavior remains unverified.
+
+The review does not establish the underlying FAT implementation's source parity
+or physical Wii behavior. At review time the worktree also had unrelated
+changes in `xtask/src/dolphin.rs`, `xtask/src/host_tests.rs`,
+`xtask/src/main.rs`, and untracked `xtask/src/preflight.rs`; they were not part
+of this source review and were preserved.
