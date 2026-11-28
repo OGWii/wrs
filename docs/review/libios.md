@@ -29,6 +29,11 @@ Status: source review and Dolphin evidence cover IOS 58 reload, subsystem lifecy
 
 ## Current Dolphin verification — 2026-11-28 UTC
 
+The [missing-ticket fixture run](../dolphin-runs/2026-11-27-ios58-missing-ticket-retry/README.md)
+passed 27 checks. The IOS58 reload returned an actual error, `-4100`, before
+IPC reset. ES, STM, and IPC remained usable afterward. This covers the
+missing-ticket case. Other real IOS errors and physical behavior remain open.
+
 The earlier [`ios_reload_probe`](../dolphin-runs/2026-11-28-ios-reload-current/README.md)
 passed 132 checks. The latest
 [`version mismatch run`](../dolphin-runs/2026-11-28-ios-reload-version-mismatch/README.md)

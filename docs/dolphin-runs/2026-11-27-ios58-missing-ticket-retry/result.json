@@ -1,0 +1,23 @@
+{
+  "probe": "ios_reload_probe",
+  "status": "pass",
+  "dol_sha256": "fcc985a9342e89c0f3655bf61afafb1f9f54c6112da4aae1549d594052519f85",
+  "passes": 27,
+  "fails": 0,
+  "run_id": "1795885675-8635d23b7700-31730",
+  "revision": "8635d23b770053aee9166586382671846a6f0959",
+  "dolphin_version": "Dolphin 2609a",
+  "probe_log_sha256": "741d65396a3038d33a25865ac06a20d4dd5281f187b5ee896425af308fe28f6b",
+  "fixture_missing": "ticket/00000001/0000003a.tik",
+  "fixture_files": {
+    "title/00000001/0000003a/content/title.tmd": "010ade26a0d961f92039feeeb88cb715fa9ff69ea9c9569aaad271a512c4ceb7",
+    "title/00000001/0000003a/content/00000018.app": "8a96a90404d390f97a3fa44248a60e74a7ae655237ce5173d5b4e83013f77421"
+  },
+  "normal_nand_control": {
+    "status": "pass",
+    "dol_sha256": "004b5b2e99a70b27f3fb20f99e93200ede041d101072529babd52a1de7651283",
+    "passes": 144,
+    "fails": 0,
+    "run_id": "1795885706-8635d23b7700-32247"
+  }
+}

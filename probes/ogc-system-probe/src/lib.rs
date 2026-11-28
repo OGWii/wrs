@@ -1508,13 +1508,40 @@ pub fn run_ios_reload_probe_bin() -> i32 {
     let result = ogc_ios::reload_ios(version);
     ogc_ipc::set_debug_hook(None);
     logger.note_i32("IOS reload result", result);
-    logger.record("IOS reload succeeds", result == 0);
     let reset_msr = IOS_RELOAD_RESET_MSR.load(core::sync::atomic::Ordering::Acquire);
     logger.note_u32("IOS reload IPC reset MSR", reset_msr);
-    logger.record(
-        "IOS reload masks interrupts during IPC reset",
-        reset_msr & 0x8000 == 0,
-    );
+    if cfg!(feature = "ios-reload-missing-ticket-probe") {
+        // This exact reply identifies the documented IOS58 NAND fixture.
+        logger.record(
+            "Missing IOS58 ticket returns the observed IOS error",
+            version == 58 && result == -4100,
+        );
+        logger.record(
+            "Failed IOS reload leaves IPC reset untouched",
+            reset_msr == u32::MAX,
+        );
+        let mut titles = 0;
+        // SAFETY: The initialized ES service receives a writable result word.
+        let titles_result = unsafe { ogc_es_sys::get_num_titles(&mut titles) };
+        logger.record(
+            "ES remains usable after the real IOS reload error",
+            titles_result == 0 && titles > 0,
+        );
+        let stm_close = ogc_stm::close();
+        let stm_init = ogc_stm::init();
+        logger.note_i32("STM close after real IOS reload error", stm_close);
+        logger.note_i32("STM init after real IOS reload error", stm_init);
+        logger.record(
+            "STM closes and reopens after the real IOS reload error",
+            stm_close == 0 && stm_init == 1,
+        );
+    } else {
+        logger.record("IOS reload succeeds", result == 0);
+        logger.record(
+            "IOS reload masks interrupts during IPC reset",
+            reset_msr & 0x8000 == 0,
+        );
+    }
     logger.record(
         "IOS version is preserved",
         ogc_ios::get_version() == version,
@@ -1525,7 +1552,7 @@ pub fn run_ios_reload_probe_bin() -> i32 {
     };
     logger.record("IPC opens and closes FS after reload", ipc_ok);
     #[cfg(feature = "dolphin-automation")]
-    if result == 0 && ipc_ok {
+    if !cfg!(feature = "ios-reload-missing-ticket-probe") && result == 0 && ipc_ok {
         ios_reload_pending::run(&mut logger, version);
     }
     logger.summary();

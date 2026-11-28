@@ -45,6 +45,33 @@ cargo xtask dolphin-validate --probe ios_reload_probe \
 The runner stopped before booting the DOL. Dolphin exited on its `--version`
 check with `SIGABRT` and printed:
 `Incompatible processor. This Qt build requires the following features: neon`.
-The probe result is therefore **not run**. Failed IOS launch handling remains
-open until the same probe runs in a working Dolphin build or on a qualified
-physical Wii test setup.
+That attempt has no probe result.
+
+## Follow-up on 2026-11-28
+
+Dolphin 2609a booted the same fixture. The standard probe recorded an
+actual IOS reload result of `-4100` and failed its two success-path
+assertions. The dedicated variant passed **27 checks with zero failures**.
+It confirmed that the version stayed at IOS58, IPC reset was never reached,
+ES could query the installed title count, STM closed and reopened, and IPC
+opened and closed `/dev/fs` after the error. The first dedicated build
+expected zero from `ogc_stm::init`. The public operation returns one on
+success, which the final probe checks. [Probe log](missing-ticket.log) ·
+[Run and fixture identities](result.json)
+
+To reproduce, set `DOLPHIN_BIN` to the Dolphin executable and verify the
+fixture against the recorded hashes. Then use the existing probe:
+
+```sh
+test ! -e target/nand-ios58-no-ticket/ticket/00000001/0000003a.tik &&
+cargo xtask build-dol ogc-system-probe --bin ios_reload_probe \
+  --probe-features ios-reload-missing-ticket-probe --no-dev \
+  --output target/xtask/probes-dolphin/ios_reload_probe.dol &&
+cargo xtask dolphin-validate --no-build --probe ios_reload_probe \
+  --nand-dir target/nand-ios58-no-ticket --dolphin "$DOLPHIN_BIN"
+```
+
+This covers recovery after an actual missing-ticket reload error in
+Dolphin. A failure after IOS accepts the launch, failure of the fresh
+`/dev/es` handshake, pending request ownership for this real error,
+and physical Wii behavior remain open.
