@@ -1105,10 +1105,7 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         let script = dol_mode::launcher(
             &output_path,
             &manifest_path,
-            &root
-                .parent()
-                .ok_or("SDK parent directory missing")?
-                .join("sandbox-command-scripts/run-wii-diagnostic.command"),
+            &dol_mode::diagnostic_launcher(&root),
             &feature_text,
             &manifest.source_revision,
             changes,
