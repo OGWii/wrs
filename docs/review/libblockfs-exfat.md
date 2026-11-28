@@ -50,13 +50,15 @@ selects the added Rust feature above. For FAT it delegates to `ogc-fat` through
 `ogc_fat::mount_sd` and `ogc_fat::unmount` (`crates/services/ogc-blockfs/src/lib.rs:267-315,355-362`).
 The C tree contains the Wii `DISC_INTERFACE` and its device driver, but it does
 not contain the exact libfat source used by `ogc-fat`. The `ogc-fat` ledger
-entry already records this source limitation. Therefore the `ogc-fat` implementation and its Newlib internals remain
-outside this BlockFS review. The separate `ogc-fat` source identity gap remains open.
+entry already records this source limitation. Therefore the `ogc-fat`
+implementation and its Newlib internals remain outside this BlockFS review. The
+separate `ogc-fat` source identity gap remains open.
 
 The recorded Dolphin runs exercise both BlockFS routes: 62 checks for exFAT,
 including file and directory operations and Newlib registration, and 53 checks
-for FAT route selection, repeated mount, file I/O, and unmount. The FAT run checks BlockFS routing; it does not establish the missing libfat
-source identity.
+for FAT route selection, repeated mount, file I/O, and unmount. The FAT run
+checks BlockFS routing; it does not establish the missing libfat source
+identity.
 Physical Wii checks remain separate.
 
 ## 2026-11-27: MBR extent selection and both SD routes
