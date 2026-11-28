@@ -1,0 +1,97 @@
+{
+  "checkpoints": [],
+  "schema_version": 1,
+  "run_id": "1795904783-435068000",
+  "status": "error",
+  "error": {
+    "category": "report_timeout",
+    "message": "timed out after 70s waiting for Wii report; listener accepted 0 connection(s); last peer none",
+    "suggested_action": "The upload endpoint became reachable again, but that does not establish a reboot. Inspect capture images and report-network diagnostics.",
+    "exit_code": 5
+  },
+  "tool_version": "0.1.0",
+  "wii_ip": "192.168.2.4",
+  "host_ip": "192.168.2.1",
+  "report_port": 4298,
+  "destination": "tcp:192.168.2.4",
+  "dol_path": "/private/tmp/wii-report-probe.4f7nFP/dev_wrapper_attach_probe.dol",
+  "dol_sha256": "962cb28069a838012b357a091d2cbfa570c1da0e0fbdde9be1566cef168df7f6",
+  "app_arguments": [
+    "--dev-probe-screen"
+  ],
+  "transmitted_app_arguments": [
+    "--dev-probe-screen",
+    "--report=192.168.2.1:4298",
+    "--run-id=1795904783-435068000",
+    "--build-id=962cb28069a838012b357a091d2cbfa570c1da0e0fbdde9be1566cef168df7f6",
+    "--warmup-frames=30",
+    "--sample-frames=120",
+    "--recovery-reset-ms=45000",
+    "--restart-after-probe"
+  ],
+  "started_unix_ms": 1795904783435,
+  "ended_unix_ms": 1795904853537,
+  "elapsed_ms": 70101,
+  "timeout_seconds": 70,
+  "readiness_checks": [
+    {
+      "name": "report_listener",
+      "passed": true,
+      "detail": "listening on 192.168.2.1:4298"
+    },
+    {
+      "name": "wii_upload_endpoint",
+      "passed": true,
+      "detail": "TCP upload connection to 192.168.2.4:4299 established and retained"
+    }
+  ],
+  "transfer": {
+    "original_bytes": 379616,
+    "transmitted_bytes": 121586,
+    "elapsed_ms": 0,
+    "compressed": true
+  },
+  "upload_endpoint_went_offline": true,
+  "upload_endpoint_returned": true,
+  "upload_endpoint_offline_ms": 1404,
+  "upload_endpoint_return_ms": 35242,
+  "restart_after_probe": true,
+  "report_log_bytes": 0,
+  "screen_text": "",
+  "screen_text_truncated": false,
+  "boot_progress": [],
+  "probe_checks": [],
+  "framebuffer_bytes": 0,
+  "framebuffer_width": 0,
+  "framebuffer_height": 0,
+  "probe_summary": null,
+  "probe_passes": null,
+  "probe_failures": null,
+  "probe_passed": false,
+  "probe_run_id": null,
+  "probe_build_id": null,
+  "performance": null,
+  "recovery_reset_ms": 45000,
+  "recovery_watchdog_status": null,
+  "recovery_boot_status": "upload_endpoint_returned_unverified",
+  "warmup_frames": 30,
+  "sample_frames": 120,
+  "hardware_id": null,
+  "artifacts": {
+    "directory": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795904783-435068000-192.168.2.4",
+    "result_json": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795904783-435068000-192.168.2.4/result.json",
+    "probe_log": null,
+    "raw_report": null,
+    "partial_report": null,
+    "progress_log": null,
+    "framebuffer_xfb": null,
+    "framebuffer_png": null,
+    "missing": [
+      "probe.log",
+      "report.wir",
+      "framebuffer.xfb",
+      "framebuffer.png",
+      "progress.jsonl"
+    ]
+  }
+}
