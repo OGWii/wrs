@@ -50,13 +50,13 @@ selects the added Rust feature above. For FAT it delegates to `ogc-fat` through
 `ogc_fat::mount_sd` and `ogc_fat::unmount` (`crates/services/ogc-blockfs/src/lib.rs:267-315,355-362`).
 The C tree contains the Wii `DISC_INTERFACE` and its device driver, but it does
 not contain the exact libfat source used by `ogc-fat`. The `ogc-fat` ledger
-entry already records this source limitation. Therefore the `ogc-fat` implementation and its Newlib internals remain outside
-this BlockFS review. The separate `ogc-fat` source identity gap remains open.
+entry already records this source limitation. Therefore the `ogc-fat` implementation and its Newlib internals remain
+outside this BlockFS review. The separate `ogc-fat` source identity gap remains open.
 
 The recorded Dolphin runs exercise both BlockFS routes: 62 checks for exFAT,
 including file and directory operations and Newlib registration, and 53 checks
-for FAT route selection, repeated mount, file I/O, and unmount. The FAT run
-checks BlockFS routing; it does not establish the missing libfat source identity.
+for FAT route selection, repeated mount, file I/O, and unmount. The FAT run checks BlockFS routing; it does not establish the missing libfat
+source identity.
 Physical Wii checks remain separate.
 
 ## 2026-11-27: MBR extent selection and both SD routes
@@ -126,12 +126,11 @@ from `b4b2b9ca:crates/services/ogc-blockfs/src/lib.rs`. The before and
 corrected module/DOL digests and exact pass masks are in the saved
 PowerPC reports.
 
-Both routing paths now have direct runtime evidence. Move BlockFS to
-`needs_re_review`; independent review of the correction and broader
-media/error boundaries remains open. The exact libfat source identity
-and its detailed comparison remain separately open under `ogc-fat`.
-Physical Wii SD evidence remains pending and is not a completion gate.
-
+Both routing paths have direct runtime evidence. The MBR scan correction
+passed independent review on 2026-11-28, recorded below. The exact libfat
+source identity and its detailed comparison remain separately open under
+`ogc-fat`. Physical Wii SD evidence remains pending and is not a completion
+gate.
 
 ## Independent MBR scan re-review — 2026-11-28
 
