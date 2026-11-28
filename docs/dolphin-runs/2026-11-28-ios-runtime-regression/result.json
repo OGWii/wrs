@@ -1,0 +1,85 @@
+{
+  "ios_reload": {
+    "probe": "ios_reload_probe",
+    "status": "pass",
+    "dol_sha256": "10879fa2508173f81664ed2f1b62d3fd4ade13cf7b02e8036919192862e130e8",
+    "passes": 144,
+    "fails": 0,
+    "detail": "probe summary reported completed checks and zero failures",
+    "run_id": "1795884925-d6f3e6c6566a-26062",
+    "revision": "d6f3e6c6566a08fc2405cfe55e7ae8a698b63856",
+    "dolphin_version": "Dolphin 2609a",
+    "probe_log": "ios_reload.log",
+    "probe_log_sha256": "4d6a3483034af4a86c1aeeca32f4a81fb38a01f077aa309ed9712e49dd7b879f"
+  },
+  "runtime_90s": {
+    "probe": "runtime_probe",
+    "status": "timeout",
+    "dol_sha256": "2f014d46dd53ce3cb6e96674cf484c3e18f461489481241ff1c81868cef2a009",
+    "passes": null,
+    "fails": null,
+    "detail": "probe did not complete within 90 seconds; captured 43 page PNG(s) for 43 acknowledged page(s)",
+    "run_id": "1795884925-d6f3e6c6566a-26062",
+    "revision": "d6f3e6c6566a08fc2405cfe55e7ae8a698b63856",
+    "dolphin_version": "Dolphin 2609a",
+    "format_lines": [
+      "== ISFS SYNCHRONOUS FORMAT PROBE =="
+    ]
+  },
+  "runtime_150s": {
+    "probe": "runtime_probe",
+    "status": "pass",
+    "dol_sha256": "2f014d46dd53ce3cb6e96674cf484c3e18f461489481241ff1c81868cef2a009",
+    "passes": 917,
+    "fails": 0,
+    "detail": "probe summary reported completed checks and zero failures",
+    "run_id": "1795885068-d6f3e6c6566a-27050",
+    "revision": "d6f3e6c6566a08fc2405cfe55e7ae8a698b63856",
+    "dolphin_version": "Dolphin 2609a",
+    "format_lines": [
+      "== ISFS SYNCHRONOUS FORMAT PROBE ==",
+      "INFO ISFS synchronous format initialize result=0",
+      "PASS ISFS synchronous format prepares the temporary root",
+      "INFO ISFS synchronous format marker directory result=0",
+      "INFO ISFS synchronous format marker file result=0",
+      "INFO ISFS synchronous format result=0",
+      "INFO ISFS synchronous format deinitialize result=0",
+      "INFO ISFS synchronous format reinitialize result=0",
+      "PASS ISFS synchronous format creates isolated marker state",
+      "PASS ISFS synchronous format clears marker state after service restart",
+      "PASS ISFS synchronous format cleanup succeeds",
+      "PASS summary passes=917 fails=0"
+    ]
+  },
+  "runtime_missing_marker": {
+    "probe": "runtime_probe",
+    "status": "probe_fail",
+    "dol_sha256": "b99649d8183f5b6abcbd45e89cbb85d88bbb6efbce34fe24fcda2f060b79a829",
+    "passes": 909,
+    "fails": 1,
+    "detail": "probe summary is failing or inconsistent: FAIL summary passes=909 fails=1",
+    "run_id": "1795885207-d6f3e6c6566a-27928",
+    "revision": "d6f3e6c6566a08fc2405cfe55e7ae8a698b63856",
+    "dolphin_version": "Dolphin 2609a",
+    "format_lines": [
+      "FAIL ISFS format authorized by the private Dolphin NAND marker",
+      "FAIL ISFS format authorized by the private Dolphin NAND marker",
+      "FAIL summary passes=909 fails=1"
+    ]
+  },
+  "runtime_private_nand": {
+    "probe": "runtime_probe",
+    "status": "pass",
+    "dol_sha256": "ef62d8555d7b1d329d367430d86239eeca6ec64cf6bd4afd9b7e4ab564eb8406",
+    "passes": 918,
+    "fails": 0,
+    "detail": "probe summary reported completed checks and zero failures",
+    "run_id": "1795885339-d6f3e6c6566a-29235",
+    "revision": "d6f3e6c6566a08fc2405cfe55e7ae8a698b63856",
+    "dolphin_version": "Dolphin 2609a",
+    "probe_log": "runtime_probe.log",
+    "probe_log_sha256": "e31130eaca21e0158acc4cd557da5fd1225d6d7145a66bc002dafeffcceb9f30",
+    "formatter_dolphin_labels": 90,
+    "formatter_physical_open": 8
+  }
+}

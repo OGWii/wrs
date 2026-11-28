@@ -139,6 +139,12 @@ class BatchTests(unittest.TestCase):
                 batch.verify_run(directory, manifest, run_info)
             log.write_text("PASS known label\n")
             self.assertEqual(batch.verify_run(directory, manifest, run_info), result)
+            run_info["nand_source_before_run"] = {"sha256": "original"}
+            run_info["nand_source_after_run"] = {"sha256": "changed"}
+            with self.assertRaisesRegex(ValueError, "NAND fixture changed"):
+                batch.verify_run(directory, manifest, run_info)
+            run_info["nand_source_after_run"] = run_info["nand_source_before_run"]
+            self.assertEqual(batch.verify_run(directory, manifest, run_info), result)
             log.write_text("PASS known label\nFAIL known label\n")
             with self.assertRaisesRegex(ValueError, "did not pass"):
                 batch.verify_run(directory, manifest, run_info)

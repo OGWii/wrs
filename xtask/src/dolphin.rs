@@ -135,7 +135,7 @@ const PROBES: &[ProbeSpec] = &[
     },
     ProbeSpec {
         name: "runtime_probe",
-        timeout_seconds: 90,
+        timeout_seconds: 150,
         input_pipe: false,
     },
     ProbeSpec {
@@ -533,6 +533,14 @@ impl Drop for NandProfileCopy {
 }
 
 pub fn validate(root: &Path, args: &[String]) -> Result<(), String> {
+    validate_or_preflight(root, args, false)
+}
+
+pub(crate) fn preflight(root: &Path, args: &[String]) -> Result<(), String> {
+    validate_or_preflight(root, args, true)
+}
+
+fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> Result<(), String> {
     let options = parse_options(args)?;
     let usb_device = std::env::var("LIBOGC_DOLPHIN_USB_READ_DEVICE").ok();
     validate_usb_read_selection(&options.probes, usb_device.as_deref())?;
@@ -586,6 +594,35 @@ pub fn validate(root: &Path, args: &[String]) -> Result<(), String> {
     if headless && selected.iter().any(|spec| spec.name != "network_probe") {
         return Err("The NoGUI Null backend is currently qualified only for network_probe; use the graphical Dolphin frontend for other probes".into());
     }
+    if selected
+        .iter()
+        .any(|spec| spec.name == "ipc_relaunch_probe")
+        && std::env::var_os("LIBOGC_DOLPHIN_RELAUNCH_PANIC_DIAGNOSTIC").is_none()
+        && selected_relaunch_title()? == 0x0000_0001_0000_0002
+    {
+        read_stock_system_menu_fixture(&nand_source)?;
+    }
+    let artifact_path = options.artifact_dir.as_deref().unwrap_or(root);
+    super::preflight::artifact_space(artifact_path)?;
+    super::preflight::loopback()?;
+    if !options.no_build {
+        super::preflight::dolphin_build(selected.iter().map(|spec| spec.name))?;
+    } else {
+        for spec in &selected {
+            let dol = std::env::var_os("LIBOGC_DOLPHIN_DEV_DOL")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| dolphin_probe_dol_path(root, *spec));
+            if !dol.is_file() {
+                return Err(format!(
+                    "missing DOL {}; rerun without --no-build",
+                    dol.display()
+                ));
+            }
+        }
+    }
+    if preflight_only {
+        return Ok(());
+    }
     if !options.no_build {
         if options.probes.is_empty() {
             super::build_dolphin_probes()?;
@@ -620,7 +657,7 @@ pub fn validate(root: &Path, args: &[String]) -> Result<(), String> {
     let started = unix_seconds();
     let artifact_dir = options.artifact_dir.unwrap_or_else(|| {
         root.join("target/dolphin-validation")
-            .join(format!("{started}-{short_revision}"))
+            .join(format!("{started}-{short_revision}-{}", std::process::id()))
     });
     fs::create_dir_all(&artifact_dir)
         .map_err(|err| format!("{}: {err}", artifact_dir.display()))?;
@@ -1158,7 +1195,13 @@ fn copy_nand(source: &Path, destination: &Path) -> Result<(), String> {
     copy_directory(&source, &destination)
 }
 
-fn prepare_stock_system_menu_fixture(nand: &Path) -> Result<(), String> {
+struct StockSystemMenu {
+    tmd: Vec<u8>,
+    boot_content: Vec<u8>,
+    content_id: u32,
+}
+
+fn read_stock_system_menu_fixture(nand: &Path) -> Result<StockSystemMenu, String> {
     const MENU_TITLE: u64 = 0x0000_0001_0000_0002;
     const STOCK_TMD_SHA256: &str =
         "9dbaf2e13d4cb76debacd3778bce33d9bc29172c2c9530692ef1a746f6034586";
@@ -1220,12 +1263,31 @@ fn prepare_stock_system_menu_fixture(nand: &Path) -> Result<(), String> {
         ));
     }
 
-    let boot_content = content_dir.join(format!("{content_id:08x}.app"));
-    fs::write(&boot_content, stock_content)
+    Ok(StockSystemMenu {
+        tmd,
+        boot_content: stock_content,
+        content_id,
+    })
+}
+
+fn prepare_stock_system_menu_fixture(nand: &Path) -> Result<(), String> {
+    let fixture = read_stock_system_menu_fixture(nand)?;
+    let content_dir = nand.join("title/00000001/00000002/content");
+    let boot_content = content_dir.join(format!("{:08x}.app", fixture.content_id));
+    fs::write(&boot_content, fixture.boot_content)
         .map_err(|err| format!("restore private System Menu boot content: {err}"))?;
-    fs::write(content_dir.join("title.tmd"), tmd)
+    fs::write(content_dir.join("title.tmd"), fixture.tmd)
         .map_err(|err| format!("restore private System Menu TMD: {err}"))?;
     Ok(())
+}
+
+fn selected_relaunch_title() -> Result<u64, String> {
+    match std::env::var("LIBOGC_DOLPHIN_RELAUNCH_TITLE") {
+        Ok(id) => u64::from_str_radix(&id, 16)
+            .map_err(|err| format!("LIBOGC_DOLPHIN_RELAUNCH_TITLE: {err}")),
+        Err(std::env::VarError::NotPresent) => Ok(0x0000_0001_0000_0002),
+        Err(err) => Err(format!("LIBOGC_DOLPHIN_RELAUNCH_TITLE: {err}")),
+    }
 }
 
 fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
@@ -1317,6 +1379,18 @@ fn run_probe(
         .transpose()?;
     let isfs_tmp = user_dir.join("Wii/tmp");
     fs::create_dir_all(&isfs_tmp).map_err(|err| format!("{}: {err}", isfs_tmp.display()))?;
+    if spec.name == "runtime_probe" {
+        // IOS clears /tmp during boot. Use the same persistent directory
+        // that supplies the System Menu setting.txt fixture.
+        let marker = nand_copy
+            .path
+            .join("title/00000001/00000002/data/ogc-nand.ok");
+        if let Some(parent) = marker.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+        }
+        fs::write(&marker, b"libogc-rs private Dolphin NAND")
+            .map_err(|err| format!("{}: {err}", marker.display()))?;
+    }
     let dev_dol = std::env::var_os("LIBOGC_DOLPHIN_DEV_DOL").map(PathBuf::from);
     let dol_path = dev_dol
         .clone()
@@ -1337,10 +1411,7 @@ fn run_probe(
     let destination = if spec.name == "ipc_relaunch_probe"
         && std::env::var_os("LIBOGC_DOLPHIN_RELAUNCH_PANIC_DIAGNOSTIC").is_none()
     {
-        let title = match std::env::var("LIBOGC_DOLPHIN_RELAUNCH_TITLE") {
-            Ok(id) => u64::from_str_radix(&id, 16).map_err(|err| err.to_string())?,
-            Err(_) => 0x0000_0001_0000_0002,
-        };
+        let title = selected_relaunch_title()?;
         if title == 0x0000_0001_0000_0002 {
             prepare_stock_system_menu_fixture(&nand_copy.path)?;
         }

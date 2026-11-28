@@ -35,6 +35,7 @@ const STANDALONE_RUST_TESTS: &[&str] = &[
 const PYTHON_TEST_DIRS: &[&str] = &["scripts/tests", "tests/modplay-target-table"];
 
 pub fn run(root: &Path) -> Result<(), String> {
+    super::preflight::host_tests()?;
     run_cargo(root, "test")?;
     let output_dir = root.join("target/xtask/standalone-host-tests");
     std::fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;

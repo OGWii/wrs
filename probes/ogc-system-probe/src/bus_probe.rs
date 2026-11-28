@@ -77,7 +77,7 @@ pub fn run(logger: &mut ProbeLogger) {
     probe_l2_enhance(logger);
     #[cfg(feature = "dolphin-automation")]
     probe_locked_cache_allocations(logger);
-    #[cfg(feature = "dolphin-automation")]
+    #[cfg(feature = "locked-cache-dma-probe")]
     probe_locked_cache_dma(logger);
     #[cfg(feature = "dolphin-automation")]
     probe_cache_instruction_apis(logger);
@@ -525,9 +525,12 @@ fn probe_locked_cache_allocations(logger: &mut ProbeLogger) {
     );
 }
 
-#[cfg(feature = "dolphin-automation")]
+#[cfg(feature = "locked-cache-dma-probe")]
 fn probe_locked_cache_dma(logger: &mut ProbeLogger) {
     const LOCKED_CACHE_ENABLE: u32 = 0x1000_0000;
+    const LINE_BYTES: usize = 32;
+    const BURST_LINES: usize = 15;
+    const BURST_BYTES: usize = BURST_LINES * LINE_BYTES;
 
     fn read_hid2() -> u32 {
         let value: u32;
@@ -560,15 +563,23 @@ fn probe_locked_cache_dma(logger: &mut ProbeLogger) {
     }
 
     logger.section("LOCKED CACHE DMA");
-    let mut source = Align32::<512>(core::array::from_fn(|index| (index * 37 + 13) as u8));
+    let mut source = Align32::<BURST_BYTES>(core::array::from_fn(|index| {
+        ((index % LINE_BYTES) * 37 + (index / LINE_BYTES) * 13) as u8
+    }));
     let mut destination = Align32([0xa5u8; 128]);
     let original_destination = destination.0;
     let source_ptr = source.0.as_mut_ptr().cast::<c_void>();
     let destination_ptr = destination.0.as_mut_ptr().cast::<c_void>();
     let locked_base = cache::lc_get_base().cast::<u8>();
     let original_hid2 = read_hid2();
+    if cache::lc_queue_length() != 0 {
+        logger.note("UNTESTED locked cache DMA: queue already in use");
+        return;
+    }
+    // SAFETY: Publish the complete aligned source before DMA reads it.
+    unsafe { cache::dc_flush_range(source_ptr, BURST_BYTES as u32) };
     let restore_locked_cache = if original_hid2 & LOCKED_CACHE_ENABLE != 0 {
-        let mut bytes = [0; 15 * 32];
+        let mut bytes = [0; BURST_BYTES];
         // SAFETY: `LCGetBase` returns the mapped locked-cache base and these
         // 15 lines are within the 512-line cache region.
         unsafe { read_locked(locked_base, 0, &mut bytes) };
@@ -596,8 +607,8 @@ fn probe_locked_cache_dma(logger: &mut ProbeLogger) {
     // SAFETY: Flush and invalidate the aligned destination lines before the
     // DMA store so the CPU does not read stale data-cache contents afterward.
     unsafe { cache::dc_flush_range(destination_ptr.cast(), destination.0.len() as u32) };
-    // SAFETY: The buffers remain live and aligned. The transfer rounds 33
-    // bytes up to two lines and the final 32 bytes hold a guard pattern.
+    // SAFETY: The live aligned buffers cover one line. Remaining lines
+    // hold a guard pattern.
     let store_blocks = unsafe { cache::lc_store_data(destination_ptr, locked_base.cast(), 32) };
     let store_wait = cache::lc_queue_wait(0);
     // SAFETY: Invalidate only the aligned destination lines written by DMA.
@@ -677,37 +688,47 @@ fn probe_locked_cache_dma(logger: &mut ProbeLogger) {
             && destination.0[96..] == original_destination[96..],
     );
 
-    // SAFETY: The source and 15 locked-cache destinations each cover a valid,
-    // aligned cache line. Every queued load has a distinct destination in the
-    // saved range, and all source bytes remain live until the queue drains.
-    for line in 0..15 {
-        unsafe {
-            cache::lc_load_blocks(locked_base.add(line * 32).cast(), source_ptr.add(64), 1);
+    let submit_burst = || {
+        for line in 0..BURST_LINES {
+            let offset = line * LINE_BYTES;
+            // SAFETY: Each aligned range is valid and disjoint from every
+            // other transfer. The source remains live until the queue drains.
+            unsafe {
+                cache::lc_load_blocks(locked_base.add(offset).cast(), source_ptr.add(offset), 1);
+            }
         }
-    }
+    };
+    submit_burst();
+    cache::lc_queue_wait(0);
+    let mut loaded_burst = [0; BURST_BYTES];
+    // SAFETY: The queue has drained. All 15 lines are in the saved range.
+    unsafe { read_locked(locked_base, 0, &mut loaded_burst) };
+    logger.record(
+        "locked cache DMA burst preserves line order and data",
+        loaded_burst == source.0,
+    );
+
+    submit_burst();
     let queue_before_flush = cache::lc_queue_length();
-    if (1..=15).contains(&queue_before_flush) {
+    cache::lc_flush_queue();
+    let queue_after_flush = cache::lc_queue_length();
+    // Keep source storage and locked-cache ownership until DMA is idle even
+    // when the flush check fails.
+    if queue_after_flush != 0 {
+        cache::lc_queue_wait(0);
+    }
+    if (1..=BURST_LINES as u32).contains(&queue_before_flush) {
         logger.record("lc_queue_length reports pending DMA work", true);
     } else {
         logger.note("UNTESTED nonzero locked cache queue depth: DMA completed before sampling");
     }
-    cache::lc_flush_queue();
-    let mut flushed_load = [0; 15 * 32];
-    // SAFETY: Read back all 15 cache lines loaded by the queued DMA burst.
-    unsafe { read_locked(locked_base, 0, &mut flushed_load) };
-    let queue_after_flush = cache::lc_queue_length();
-    let (flushed_lines, flushed_remainder) = flushed_load.as_chunks::<32>();
     logger.note_u32(
         "locked cache queue immediately after DMA",
         queue_before_flush,
     );
     logger.record(
-        "lc_flush_queue completes the DMA burst and drains the queue",
-        flushed_lines
-            .iter()
-            .all(|line| line == &source.0[64..96])
-            && flushed_remainder.is_empty()
-            && queue_after_flush == 0,
+        "lc_flush_queue leaves the queue empty after the burst",
+        queue_after_flush == 0,
     );
 
     if let Some(bytes) = restore_locked_cache.as_ref() {
@@ -722,7 +743,7 @@ fn probe_locked_cache_dma(logger: &mut ProbeLogger) {
     unsafe { cache::dc_flush_range(destination_ptr.cast(), destination.0.len() as u32) };
     cache::sync();
 
-    let mut restored_locked_cache = [0; 15 * 32];
+    let mut restored_locked_cache = [0; BURST_BYTES];
     if restore_locked_cache.is_some() {
         // SAFETY: Read back the restored 15 lines in locked cache.
         unsafe { read_locked(locked_base, 0, &mut restored_locked_cache) };

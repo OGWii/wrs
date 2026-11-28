@@ -6,6 +6,27 @@ run does not prove behavior on a real Wii or GameCube.
 
 ## Host checks
 
+Use `cargo xtask preflight clippy` or `cargo xtask preflight test-host`
+to check prerequisites before a full run. Set the external fixture paths as
+described in [dependency notes](dependencies.md). The full commands use the
+same checks. The host test preflight checks TCP and UDP loopback access in
+the same environment that runs the tests.
+
+For a probe, use `cargo xtask preflight dolphin-validate` with the same
+options as the planned run. It checks the selected DOL or build inputs,
+reports available artifact space, and checks the original System Menu
+fixture for applicable relaunch cases before the build. Use the default run
+directory under `target/dolphin-validation`. Retain the named assertions,
+build and fixture identities, and result in the evidence folder before
+removing temporary files from that run.
+
+The runtime probe requires a marker from the Dolphin runner before it issues
+destructive ISFS format requests. The runner writes the marker into its
+private NAND copy. The normal physical build skips these cases. A Dolphin
+build with a missing marker reports a failed fixture check and skips the
+format requests. The full runtime probe has a 150-second Dolphin timeout
+to allow the private NAND format and page captures to finish.
+
 Run the main host checks with:
 
 ```sh

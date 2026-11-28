@@ -416,6 +416,7 @@ def run(args):
                "--timeout-seconds", str(args.timeout)]
     if args.nand_dir:
         options.extend(["--nand-dir", str(args.nand_dir.resolve())])
+    nand_before = tree_identity(args.nand_dir.resolve()) if args.nand_dir else None
     fixtures = {
         key: {"path": os.environ[key], "sha256": digest(Path(os.environ[key]).resolve())}
         for key in ("LIBOGC_MAD_REFERENCE_MP3", "LIBOGC_MAD_PROBE_MP3", "LIBOGC_DOLPHIN_CARD_IMAGE")
@@ -441,6 +442,7 @@ def run(args):
         path.resolve().relative_to(directory.resolve())
         if path.is_file() or not rc:
             snapshots[relative] = digest(path)
+    nand_after = tree_identity(ROOT / suite["nand_source"])
     run_info = {
         "source_revision": git("rev-parse", "HEAD").decode().strip(),
         "source_fingerprint": before,
@@ -449,7 +451,8 @@ def run(args):
         "dol_sha256": result["dol_sha256"],
         "rustc": subprocess.check_output(("rustc", "-vV"), cwd=ROOT, text=True),
         "external_fixtures_before_run": fixtures,
-        "nand_source_after_run": tree_identity(ROOT / suite["nand_source"]),
+        "nand_source_before_run": nand_before,
+        "nand_source_after_run": nand_after,
         "manifest_sha256": digest(directory / "batch.json"),
         "suite_sha256": digest(suite_path),
         "evidence_sha256": snapshots,
@@ -472,6 +475,9 @@ def verify_run(directory, manifest, run_info):
             or result["probe"] != manifest["probe"] or result["fails"] != 0
             or result["dol_sha256"] != run_info["dol_sha256"]):
         raise ValueError("A passing run for this probe is required")
+    if (nand_before := run_info.get("nand_source_before_run")) is not None:
+        if nand_before != run_info["nand_source_after_run"]:
+            raise ValueError("The NAND fixture changed during the run")
     validate_checks(manifest)
     checks = read_checks(result)
     for case in manifest["cases"]:
@@ -561,9 +567,8 @@ def finish(args):
     try:
         record_evidence(selected)
         command("cargo", "fmt", "--all", "--check", check=True)
-        command("cargo", "clippy", "--all-targets", check=True)
-        command("cargo", "test", check=True)
-        command("cargo", "test", "-p", "xtask", "-p", "ogc-controller", check=True)
+        command("cargo", "xtask", "clippy", check=True)
+        command("cargo", "xtask", "test-host", check=True)
         report = audit(directory)
         updated = read_inventory()
         by_key = {tuple(row[k] for k in KEYS): row for row in updated}

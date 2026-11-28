@@ -15356,6 +15356,21 @@ fn probe_isfs_successful_file_cycle(logger: &mut ProbeLogger) {
 
 fn probe_isfs_format_apis(logger: &mut ProbeLogger) {
     logger.section("ISFS FORMAT API PROBE");
+    if !cfg!(feature = "dolphin-automation") {
+        logger.note("UNTESTED ISFS format: requires the runner's private Dolphin NAND");
+        return;
+    }
+    let authorized = isfs_file_contents_after_reopen(
+        c"/title/00000001/00000002/data/ogc-nand.ok",
+        b"libogc-rs private Dolphin NAND",
+    );
+    logger.record(
+        "ISFS format authorized by the private Dolphin NAND marker",
+        authorized,
+    );
+    if !authorized {
+        return;
+    }
     let directory = c"/tmp/ogc-rs-format-verify";
     let marker = c"/tmp/ogc-rs-format-verify/marker";
 

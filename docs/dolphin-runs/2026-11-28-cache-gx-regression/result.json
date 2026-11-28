@@ -1,0 +1,27 @@
+{
+  "repository_revision": "04fc26ebed6952bbfa969ab7dfb7b9c87977e98c",
+  "dirty_worktree": true,
+  "dolphin_version": "Dolphin 2609a",
+  "passed": true,
+  "run_id": "1795884838-04fc26ebed69-25046",
+  "results": [
+    {
+      "probe": "bus_probe",
+      "status": "pass",
+      "dol_sha256": "061403e867e4ef98a8a35ecda0fd1abc3dfbf9eec950adeefa961527bb7824f8",
+      "passes": 79,
+      "fails": 0,
+      "probe_log": "bus_probe.log",
+      "probe_log_sha256": "2a2cd1760c0a8db657c58507a6f859a2fdef8563837f1df3262e9f8314a37fe8"
+    },
+    {
+      "probe": "gx_api_probe",
+      "status": "pass",
+      "dol_sha256": "1d4869805dcd4c7cccf9c52fa1aaf87cde377df90fc22d7126814323f9ff20f5",
+      "passes": 119,
+      "fails": 0,
+      "probe_log": "gx_api_probe.log",
+      "probe_log_sha256": "d9fa8fc136f7475a98d3e80be64b658d224ac4bb9c5f5788c5f8dd3d27163e95"
+    }
+  ]
+}

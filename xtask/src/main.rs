@@ -60,6 +60,7 @@ mod ipc_replacement_logic_tests;
 #[path = "../../crates/services/ogc-network-sys/src/startup_ip.rs"]
 mod network_startup_tests;
 mod pad_logs;
+mod preflight;
 #[cfg(test)]
 #[path = "../../probes/ogc-system-probe/src/framebuffer_copy.rs"]
 mod probe_framebuffer_copy_tests;
@@ -148,6 +149,7 @@ fn main() -> Result<(), String> {
         "check-roles" => check_roles(),
         "check-dependencies" => check_dependencies(),
         "clippy" => clippy(),
+        "preflight" => preflight::run(&repo_root()?, &args.collect::<Vec<_>>()),
         "test-host" => host_tests::run(&repo_root()?),
         "audit-source" => audit_source(),
         "audit-stubs" => audit_stubs(args),
@@ -202,6 +204,7 @@ fn print_usage() {
     eprintln!("  cargo xtask check-roles");
     eprintln!("  cargo xtask check-dependencies");
     eprintln!("  cargo xtask clippy");
+    eprintln!("  cargo xtask preflight <clippy|test-host|dolphin-validate> [Dolphin options]");
     eprintln!("  cargo xtask test-host");
     eprintln!("  cargo xtask audit-source");
     eprintln!("  cargo xtask audit-stubs [--refresh-inventory] [--json PATH]");
@@ -1901,6 +1904,7 @@ fn check_all_runtime() -> Result<(), String> {
 
 fn clippy() -> Result<(), String> {
     let root = repo_root()?;
+    preflight::clippy()?;
     host_tests::run_cargo(&root, "clippy")?;
     let packages = workspace::all_runtime_packages(&root)?;
     check_runtime_packages(&root, &packages, "all-runtime", "clippy")?;

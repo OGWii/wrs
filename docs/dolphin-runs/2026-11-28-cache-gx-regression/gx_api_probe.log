@@ -1,0 +1,260 @@
+
+
+BOOT 1/3: system and video initialized
+INFO Wiiload arguments source=entry count=0
+PASS SYS_Init completed
+INFO startup stage=0 completed_mask=0x7ff failed_stage=0
+BOOT watchdog arm starting
+INFO recovery reset watchdog not armed
+BOOT watchdog arm complete
+BOOT Wiiload report argument check
+INFO Wiiload report check disabled for this probe build
+BOOT before first vsync
+BOOT 2/3: entering IOS pre-main
+PRE 0/7: closing inherited IOS descriptors
+IPC: sync state ready
+IPC: command=0x00000002 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000002 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0fc0
+PRE 1/7: IOS startup
+PRE 2/7: IOS subsystems
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0fc0
+PRE 3/7: STM handler
+PRE 4/7: STM devices
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+PRE 5/7: configuration
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+IPC: IOS reply ready
+PRE 6/7: Wii launch state
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+PRE 7/7: complete
+-- page 2 --
+BOOT 3/3: IOS pre-main completed
+PASS Video console_init_framebuffer initializes the buffered console
+PASS pre-main progress callback reports stages in order
+PASS system pre-main completes without a failed stage
+PASS display initialized
+INFO boot stage: system/video initialized
+INFO boot stage: IOS pre-main completed
+INFO log backend disabled
+INFO argv0 unavailable
+INFO argv raw magic=0x00000000 len=0 argc=0 cmd=0x00000000 argv=0x00000000 end=0x00000000
+PASS power button callback installed
+INFO power-button STM actions deferred until shutdown
+INFO fat mount sd=not-selected usb=not-selected
+INFO previous stm handler chained=0
+INFO previous power callback replaced
+
+== GX API PROBE ==
+PASS XFB A survives cached alias flush
+PASS XFB B survives cached alias flush
+INFO VI initial retrace wait number=1
+INFO VI initial retrace count before=2
+INFO VI initial retrace count after=3
+-- page 3 --
+INFO VI initial retrace wait number=2
+INFO VI initial retrace count before=6
+INFO VI initial retrace count after=7
+PASS VI retrace interrupt arrives after flush
+PASS GX API probe FIFO initialization
+INFO STEP 1 GX live CP breakpoint interrupt; vi_frame=74 frame_increment=6 passes=9 fails=0
+PASS GX live breakpoint initial FIFO drain
+INFO GX live breakpoint callback count=1
+INFO GX live breakpoint CP control=19
+INFO GX live breakpoint CP status=26
+PASS GX live breakpoint callback delivered once
+PASS GX live breakpoint release allows PE completion
+INFO STEP 2 GX live CP breakpoint and watermark interrupts; vi_frame=81 frame_increment=7 passes=12 fails=0
+PASS GX pressure FIFO drains after producer joins
+INFO GX pressure breakpoint callback count=1
+INFO GX live overflow counter=1
+INFO GX live held CP control=27
+INFO GX live held CP status=25
+INFO GX live recovered CP control=21
+PASS GX pressure breakpoint callback delivered once
+PASS GX high watermark suspends producing LWP
+-- page 4 --
+PASS GX low watermark resumes producing LWP
+INFO STEP 3 GX focused public API checks; vi_frame=153 frame_increment=72 passes=16 fails=0
+PASS GX init rejects null and misaligned FIFO storage
+PASS GX null breakpoint enable leaves status unchanged
+PASS GX breakpoint disable clears status
+PASS GX TPL file open handles null inputs
+PASS GX CPU FIFO setter preserves the active FIFO
+PASS GX GP FIFO setter preserves the active FIFO
+PASS GX detached GP FIFO disables reads and link
+PASS GX CPU-only FIFO keeps GP reads disabled
+PASS GX attached GP FIFO restores reads and link
+PASS GX detached and CPU-only FIFO mask watermark interrupts
+PASS GX linked GP FIFO enables only the high watermark interrupt
+PASS GX linked CPU FIFO enables only the high watermark interrupt
+PASS GX GP detach clears the watermark interrupt enable bits
+PASS GX write gather redirect selects its aperture
+PASS GX write gather restore keeps the CPU FIFO live
+PASS GX misc DL save mode restores vertex descriptors
+PASS GX misc DL no-save mode keeps vertex descriptor changes
+PASS GX GP metric clear resets counter zero and leaves unsupported counter one untouched
+PASS GX clocks per vertex query returns its documented byte range
+-- page 5 --
+PASS GX vertex cache metric setter preserves the current counters
+PASS GX abort frame empties pending GP FIFO work
+INFO STEP 4 GX abort with live pending FIFO commands; vi_frame=237 frame_increment=84 passes=37 fails=0
+INFO GX abort pending FIFO bytes=192
+INFO GX abort CP control=21
+PASS GX abort starts with real pending FIFO work
+PASS GX abort clears breakpoint and restores linked read control
+PASS GX abort emits Wii VAT revision commands
+PASS GX abort emits Wii XF and BP revision commands
+PASS GX abort flush discards pending VAT state
+PASS GX abort accepts new PE work and drains FIFO
+PASS GX abort discards queued PE token and finish commands
+PASS GX abort preserves PE callbacks for fresh work only
+INFO STEP 5 GX linked FIFO wrap and pending PE events during abort; vi_frame=248 frame_increment=11 passes=45 fails=0
+INFO GX abort pending FIFO bytes=192
+INFO GX abort CP control=21
+PASS GX abort starts with real pending FIFO work
+PASS GX abort clears breakpoint and restores linked read control
+PASS GX abort emits Wii VAT revision commands
+PASS GX abort emits Wii XF and BP revision commands
+PASS GX abort flush discards pending VAT state
+-- page 6 --
+PASS GX abort accepts new PE work and drains FIFO
+PASS GX abort discards queued PE token and finish commands
+PASS GX abort preserves PE callbacks for fresh work only
+INFO GX linked wrapped PI write pointer before abort=0x000de100
+PASS GX linked FIFO actually wraps before abort and revision stream crosses boundary
+INFO STEP 6 GX detached FIFO abort and wrap; vi_frame=323 frame_increment=75 passes=54 fails=0
+INFO GX detached pending GP bytes=96
+INFO GX detached CPU initial pointer=0x000ee040
+INFO GX detached CPU wrapped pointer=0x000de080
+INFO GX detached CPU abort pointer=0x000de0e0
+PASS GX detached CPU actual write-pointer wrap
+PASS GX detached abort discards separate pending GP FIFO work
+PASS GX detached abort keeps watermark interrupts masked and FIFO unlinked
+PASS GX detached abort appends revision commands to CPU FIFO
+PASS GX detached abort permits linked PE completion after restoration
+INFO STEP 7 GX abort with already raised PE interrupts; vi_frame=333 frame_increment=10 passes=59 fails=0
+INFO GX PE causes before abort=0x00000600
+INFO GX PE causes after abort=0x00000600
+PASS GX abort starts with both PE interrupts raised but undelivered
+-- page 7 --
+PASS GX abort preserves already raised PE interrupts
+PASS GX pending PE callbacks delivered exactly once after IRQ restore
+PASS GX fresh PE work completes after pending interrupt delivery
+INFO STEP 8 GX abort while producer is suspended; vi_frame=402 frame_increment=69 passes=63 fails=0
+PASS GX pressure FIFO drains after producer joins
+INFO GX pressure breakpoint callback count=1
+INFO GX live overflow counter=1
+INFO GX live held CP control=27
+INFO GX live held CP status=25
+INFO GX live recovered CP control=21
+PASS GX pressure breakpoint callback delivered once
+PASS GX high watermark suspends producing LWP
+PASS GX abort resumes suspended producing LWP without manual resume
+INFO STEP 9 GX abort while producer is suspended; vi_frame=412 frame_increment=10 passes=67 fails=0
+PASS GX pressure FIFO drains after producer joins
+INFO GX pressure breakpoint callback count=1
+INFO GX live overflow counter=1
+INFO GX live held CP control=27
+INFO GX live held CP status=25
+INFO GX live recovered CP control=21
+PASS GX pressure breakpoint callback delivered once
+-- page 8 --
+PASS GX high watermark suspends producing LWP
+PASS GX abort preserves changed producer designation and resumes original owner
+PASS GX abort resumes suspended producing LWP without manual resume
+INFO STEP 10 GX abort while producer is suspended; vi_frame=485 frame_increment=73 passes=72 fails=0
+PASS GX pressure FIFO drains after producer joins
+INFO GX pressure breakpoint callback count=1
+INFO GX live overflow counter=1
+INFO GX live held CP control=27
+INFO GX live held CP status=25
+INFO GX live recovered CP control=21
+PASS GX pressure breakpoint callback delivered once
+PASS GX high watermark suspends producing LWP
+PASS GX abort preserves changed producer designation and resumes original owner
+PASS GX abort releases only GX suspension, preserving application suspension
+PASS GX producer resumes after application releases its own suspension
+INFO STEP 11 GX live CP breakpoint and watermark interrupts; vi_frame=497 frame_increment=12 passes=78 fails=0
+PASS GX pressure FIFO drains after producer joins
+INFO GX pressure breakpoint callback count=1
+-- page 9 --
+INFO GX live overflow counter=1
+INFO GX live held CP control=27
+INFO GX live held CP status=25
+INFO GX live recovered CP control=21
+PASS GX pressure breakpoint callback delivered once
+PASS GX high watermark suspends producing LWP
+PASS GX low watermark resumes producing LWP
+INFO STEP 12 GX wrapped FIFO pointer metadata; vi_frame=569 frame_increment=72 passes=82 fails=0
+PASS GX FIFO base size and initial count
+PASS GX FIFO watermarks and adjacent fields
+PASS GX FIFO short initialization preserves object
+PASS GX FIFO wrap flag readback
+PASS GX wrapped FIFO keeps real pointer addresses and distance
+INFO STEP 13 GX invalid FIFO pointer rejection; vi_frame=575 frame_increment=6 passes=87 fails=0
+PASS GX invalid FIFO pointer leaves prior metadata unchanged
+PASS GX nonwrapped FIFO keeps real pointer addresses and distance
+PASS GX frame configuration validates input
+PASS GX frame configuration rejects copy sizes that exceed the XFB
+PASS GX frame filter and field settings retained
+INFO STEP 14 GX copy-scale target arithmetic vectors; vi_frame=581 frame_increment=6 passes=92 fails=0
+-- page 10 --
+PASS GX copy-scale invalid dimensions use the safety fallback
+PASS GX copy-scale reference ratios encode the expected register values
+PASS GX copy-scale unity produces 480 lines
+PASS GX copy-scale odd divisor produces 481 lines
+PASS GX copy-scale 127 divisor produces 482 lines
+PASS GX copy-scale reduction produces 360 lines
+INFO STEP 15 GX display copy command bytes; vi_frame=650 frame_increment=69 passes=98 fails=0
+PASS GX display copy encodes first configuration
+PASS GX display copy encodes second configuration
+PASS GX display copy scale above 256 retains scale-enable bit
+PASS GX texture buffer tile and mip sizes
+PASS GX texture buffer uses full format value
+PASS GX texture init masks wrap fields
+PASS GX texture format masks packed size to four bits
+PASS GX zero texture dimensions wrap to ten bits
+PASS GX texture wrap setter masks both fields
+PASS GX texture LOD masks fields and clamps limits
+PASS GX texture bias clamp masks one bit
+PASS GX texture anisotropy masks two bits
+PASS GX TPL file device registered
+PASS GX TPL file opens headers without reading payloads
+PASS GX TPL file metadata needs no payload read
+-- page 11 --
+PASS GX TPL file loads aligned direct image on demand
+PASS GX TPL file loads aligned CI image and palette on demand
+PASS GX TPL file reuses retained payload buffers
+PASS GX TPL file closes once and unregisters cleanly
+PASS probe VI retraces complete within 100 ms
+PASS Dolphin screen-data transport completed
+INFO summary_candidate passes=119 fails=0
+PASS summary passes=119 fails=0

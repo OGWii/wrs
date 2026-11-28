@@ -75,4 +75,9 @@ Host tests passed all 13 `ogc-alloc` tests, including `free_bytes_tracks_real_fr
 
 ## 2026-11-26 locked-cache queue runtime evidence
 
+The [later bus run](../dolphin-runs/2026-11-28-cache-gx-regression/README.md)
+verifies transfer data after waiting for DMA. A separate burst samples
+queue depth before and after the flush. The queue was empty at both
+samples. The pending queue case remains open.
+
 The `bus_probe` now submits 15 one-line loads to 15 distinct locked-cache lines before it samples `lc_queue_length`. It saves and restores the full 15-line range and verifies all 15 lines after the flush. Dolphin 2609a run [`2026-11-28-lc-queue-burst`](../dolphin-runs/2026-11-28-lc-queue-burst/README.md) passed 78 checks with zero failures; DOL SHA-256: `7121b8d20f529fcf9e86219c8a207f43eb3bc4f40c133f3ac57bdc5c8df7992f`. Dolphin had already drained the burst when the probe sampled the register, so the log marks nonzero queue depth `UNTESTED`. The post-flush data and empty queue checks passed. This adds no pending-queue evidence; `lc_queue_length` remains open, and physical Wii verification remains pending. Rust register accesses and transfer ordering match C `LCFlushQueue`, `LCQueueLength`, and `LCQueueWait` (`cache.c:93-111`).
