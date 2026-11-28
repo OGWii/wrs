@@ -19,5 +19,29 @@
     "passes": 144,
     "fails": 0,
     "run_id": "1795885706-8635d23b7700-32247"
+  },
+  "pending_requests": {
+    "status": "pass",
+    "passes": 48,
+    "fails": 0,
+    "dol_sha256": "0d406f3d9ac21889bb3b0eeba012d7ed9250e0c9ab232f2119d4a07981617226",
+    "run_id": "1795890399-4bc7adef1f71-35242",
+    "revision": "4bc7adef1f71a0f4c1f4c398511fd91d24359213",
+    "dolphin_version": "Dolphin 2609a",
+    "probe_log_sha256": "c678760e8065dd7bcd1a8e68fbd1faab44368bf37ba45325e9f0b29dc473ba2d",
+    "ios57_fixture_sha256": {
+      "title/00000001/00000039/content/title.tmd": "bdf0e64e80c6e4402250d4a2d49e57d93d11e48dd312466eb55cac696ebcce38",
+      "ticket/00000001/00000039.tik": "63af68ebb9cdb128a03a945f0c9d39ad2ce1136c887e4ca2eb7399a961cb1da7",
+      "shared1/0000005b.app": "fe546d94a5d856f05814829cb7d96a3dde5e53c697c9e64cab84d676a4044d90"
+    }
+  },
+  "pending_requests_normal_control": {
+    "status": "pass",
+    "passes": 144,
+    "fails": 0,
+    "dol_sha256": "81b4a0a7fa675e08bafb3720e9cf1ed47ca7052ed6ed2d35cb7905020f335164",
+    "run_id": "1795890357-4bc7adef1f71-35031",
+    "revision": "4bc7adef1f71a0f4c1f4c398511fd91d24359213",
+    "dolphin_version": "Dolphin 2609a"
   }
 }

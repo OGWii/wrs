@@ -1551,6 +1551,10 @@ pub fn run_ios_reload_probe_bin() -> i32 {
         Err(_) => false,
     };
     logger.record("IPC opens and closes FS after reload", ipc_ok);
+    #[cfg(feature = "ios-reload-missing-ticket-probe")]
+    if result == -4100 && ipc_ok {
+        ios_reload_pending::run_missing_ticket(&mut logger, version);
+    }
     #[cfg(feature = "dolphin-automation")]
     if !cfg!(feature = "ios-reload-missing-ticket-probe") && result == 0 && ipc_ok {
         ios_reload_pending::run(&mut logger, version);

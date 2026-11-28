@@ -51,11 +51,11 @@ unsafe extern "C" fn format_callback(result: i32, _: *mut c_void) -> i32 {
 // Idle Bluetooth ACL input is held by Dolphin's old USB controller.
 // No HCI commands or ACL output are submitted, so there is no packet to return.
 // Use a separate formatter heap to measure ownership independently of ES.
-fn submit_pending_format(heap: i32) -> bool {
+fn submit_pending_format(heap: i32) -> Option<i32> {
     unsafe {
         let fd = ipc::IOS_Open(c"/dev/usb/oh1/57e/305".as_ptr(), ipc::IPC_OPEN_NONE);
         if fd < 0 {
-            return false;
+            return None;
         }
         core::ptr::addr_of_mut!(FORMAT_OUT).write(Buffer([0xa5; 32]));
         let result = IOS_IoctlvFormatAsync(
@@ -75,9 +75,9 @@ fn submit_pending_format(heap: i32) -> bool {
         let barrier_ok = barrier >= 0 && ipc::IOS_Close(barrier) == 0;
         if result != 0 || !barrier_ok {
             let _ = ipc::IOS_Close(fd);
-            return false;
+            return None;
         }
-        true
+        Some(fd)
     }
 }
 unsafe extern "C" fn old_callback(result: i32, _: *mut c_void) -> i32 {
@@ -341,6 +341,15 @@ pub(super) fn run(logger: &mut ProbeLogger, version: i32) {
     }
 }
 
+#[cfg(feature = "ios-reload-missing-ticket-probe")]
+pub(super) fn run_missing_ticket(logger: &mut ProbeLogger, version: i32) {
+    let Ok(heap) = ipc::HeapId::create(1024) else {
+        logger.record("missing-ticket probe creates formatter heap", false);
+        return;
+    };
+    run_once(logger, version, heap.raw(), false, false);
+}
+
 fn probe_reported_version_mismatch(logger: &mut ProbeLogger, version: i32) {
     logger.section("IOS reload version mismatch cleanup");
     let reported_version = if version == 0xff {
@@ -487,7 +496,7 @@ fn run_once(
     let format_before = ipc::FORMAT_PROBE_LIVE_ALLOCATIONS.load(Ordering::Acquire);
     ipc::reset_format_heap_ledger();
     let formatted = submit_pending_format(heap);
-    let format_pending = formatted
+    let format_pending = formatted.is_some()
         && FORMAT_COUNT.load(Ordering::Acquire) == 0
         && ipc::FORMAT_PROBE_LIVE_ALLOCATIONS.load(Ordering::Acquire) > format_before;
     logger.record(
@@ -534,6 +543,105 @@ fn run_once(
         before.0.checked_sub(2) == Some(in_flight.0)
             && before.1.checked_sub(2) == Some(in_flight.1),
     );
+    #[cfg(feature = "ios-reload-missing-ticket-probe")]
+    if let Some(format_fd) = formatted {
+        let result = ogc_ios::reload_ios(version);
+        logger.note_i32("missing-ticket reload with pending requests result", result);
+        let rejected = result == -4100 && ogc_ios::get_version() == version;
+        logger.record(
+            "missing-ticket reload rejects before replacing IOS",
+            rejected,
+        );
+        if !rejected {
+            // The old descriptors may belong to different devices after a handoff.
+            return false;
+        }
+        let mut remaining = [ipc::AsyncRequestSnapshot::default(); 64];
+        let remaining_count = ipc::snapshot_in_flight_async_requests_for_probe(&mut remaining);
+        let preserved = remaining_count == pending_address_count
+            && pending_addresses[..pending_address_count]
+                .iter()
+                .all(|pending| {
+                    remaining[..remaining_count].iter().any(|current| {
+                        current.address == pending.address
+                            && current.callback == pending.callback
+                            && current.user_data == pending.user_data
+                            && current.descriptor == pending.descriptor
+                    })
+                });
+        let pending = preserved
+            && OLD_COUNT.load(Ordering::Acquire) == 0
+            && FORMAT_COUNT.load(Ordering::Acquire) == 0
+            && ipc::async_callback_reservations_for_probe() == pending_callback_reservations
+            && ipc::FORMAT_PROBE_LIVE_ALLOCATIONS.load(Ordering::Acquire) > format_before;
+        logger.record("real failed reload preserves both request owners", pending);
+        let released = release_hook();
+        let format_closed = ipc::IOS_Close(format_fd);
+        logger.note_i32("missing-ticket formatter descriptor close", format_closed);
+        let start = ogc_system::time();
+        while OLD_COUNT.load(Ordering::Acquire) == 0
+            && ogc_system::time().wrapping_sub(start) < TIMER_HZ * 2
+        {
+            ipc::poll();
+            ogc_lwp::sys::yield_thread();
+        }
+        let raw_closed = ipc::IOS_Close(old_fd);
+        logger.record(
+            "missing-ticket raw request completes once on release",
+            released
+                && raw_closed == 0
+                && OLD_COUNT.load(Ordering::Acquire) == 1
+                && OLD_RESULT.load(Ordering::Acquire) == 0,
+        );
+        logger.record(
+            "USB close leaves the formatted receive owned",
+            format_closed == 0
+                && FORMAT_COUNT.load(Ordering::Acquire) == 0
+                && ipc::FORMAT_PROBE_LIVE_ALLOCATIONS.load(Ordering::Acquire) > format_before,
+        );
+        // This fixture has a valid IOS57 ticket and boot content. Replacement
+        // is the first operation that proves the old USB request cannot reply.
+        let recovery = ogc_ios::reload_ios(57);
+        logger.note_i32("missing-ticket IOS57 recovery reload result", recovery);
+        let replaced = recovery == 0 && ogc_ios::get_version() == 57;
+        logger.record("missing-ticket recovery replaces IOS with IOS57", replaced);
+        if !replaced {
+            return false;
+        }
+        let stm_closed = ogc_stm::close() == 0;
+        let start = ogc_system::time();
+        while FORMAT_COUNT.load(Ordering::Acquire) == 0
+            && ogc_system::time().wrapping_sub(start) < TIMER_HZ * 2
+        {
+            ipc::poll();
+            ogc_lwp::sys::yield_thread();
+        }
+        let after = measure_capacity(logger, "missing-ticket final available request records");
+        logger.note_i32(
+            "missing-ticket formatted callback result",
+            FORMAT_RESULT.load(Ordering::Acquire),
+        );
+        logger.note_u32(
+            "missing-ticket formatted callback count",
+            FORMAT_COUNT.load(Ordering::Acquire),
+        );
+        let cancelled = FORMAT_COUNT.load(Ordering::Acquire) == 1
+            && FORMAT_RESULT.load(Ordering::Acquire) == ipc::IPC_ENOENT;
+        // SAFETY: This callback runs after IOS retires the request and releases the buffer.
+        let untouched =
+            cancelled && unsafe { core::ptr::addr_of!(FORMAT_OUT).read().0 == [0xa5; 32] };
+        logger.record(
+            "missing-ticket recovery cancels the formatter once without copyback",
+            untouched
+                && ipc::FORMAT_PROBE_LIVE_ALLOCATIONS.load(Ordering::Acquire) == format_before,
+        );
+        logger.record(
+            "missing-ticket cleanup restores request and callback capacity",
+            stm_closed && after == before && OLD_COUNT.load(Ordering::Acquire) == 1,
+        );
+        logger.record("missing-ticket recovery restores STM", ogc_stm::init() == 1);
+        return pending;
+    }
     if probe_launch_failure {
         const INJECTED_LAUNCH_ERROR: i32 = -0x3f01;
         let es_initialized = ogc_es_sys::init() == 0;
@@ -613,8 +721,7 @@ fn run_once(
     let mut title_count = 0;
     // SAFETY: The count pointer is writable for one u32. reload_ios
     // reinitializes the ES service after replacing IOS.
-    let es_usable = unsafe { ogc_es_sys::get_num_titles(&mut title_count) } == 0
-        && title_count > 0;
+    let es_usable = unsafe { ogc_es_sys::get_num_titles(&mut title_count) } == 0 && title_count > 0;
     logger.record("pending reload reopens ES on the new IOS", es_usable);
     if es_reset_result != ogc_es_sys::ES_ENOTINIT || !es_usable {
         return false;

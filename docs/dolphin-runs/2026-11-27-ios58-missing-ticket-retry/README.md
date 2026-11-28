@@ -71,7 +71,31 @@ cargo xtask dolphin-validate --no-build --probe ios_reload_probe \
   --nand-dir target/nand-ios58-no-ticket --dolphin "$DOLPHIN_BIN"
 ```
 
-This covers recovery after an actual missing-ticket reload error in
-Dolphin. A failure after IOS accepts the launch, failure of the fresh
-`/dev/es` handshake, pending request ownership for this real error,
-and physical Wii behavior remain open.
+This first variant covers recovery after an actual missing-ticket reload
+error in Dolphin. The extension below checks pending request ownership.
+
+## Pending requests across the real error
+
+The extended run passed 48 checks. The normal NAND control passed 144 checks.
+
+The extended probe holds a raw STM event request and a formatted USB ACL
+receive across a second reload attempt. IOS again returns `-4100`. The two
+original request records, callback reservations, and formatter storage
+remain owned, and both callback counts stay at zero. Releasing the STM
+hook completes the raw request once with result zero.
+
+The first run showed that closing the USB descriptor returned zero while
+the formatted request stayed pending. The final run verifies that behavior,
+then loads IOS57 from the same private fixture. After IOS57 accepts the
+handoff, the formatter callback runs once with `IPC_ENOENT`, and the
+output canary remains intact. Request records, callback slots, and
+formatter allocations return to their original counts.
+
+The IOS57 ticket and TMD were present before the run. Its boot content
+`shared1/0000005b.app` is 168,920 bytes, and SHA-1
+`2d0239d07180ca98bf51f5f2de1aa9d13e96e5a8` matches the TMD.
+See [pending request log](pending-requests.log) and the updated
+[run identities](result.json).
+
+An actual fresh `/dev/es` handshake failure and physical Wii behavior
+remain open.
