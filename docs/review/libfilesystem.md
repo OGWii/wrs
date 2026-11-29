@@ -417,3 +417,19 @@ final summary. Host tests pass 170/170; inventory is current at 3,420 entries.
 Target partial-failure injection, multi-sector cluster/read-only metadata cases,
 and exact reference identification remain open. Keep `review_incomplete`.
 Physical media verification is pending separately.
+
+## 2026-11-29 combined FAT probe
+
+At source revision `06f3f170201b6534beebd35a9e5a3bbd55fb3113`, the
+current combined metadata and partial-transfer build completed `fat_sd_probe`
+in Dolphin 2609a: 58 checks passed, none failed, and five page captures were
+valid. The DOL SHA-256 was
+`9d57ae71741e843156f49a58e2c8d25e4c2bfb27b2c28f6e2b18d128e813d543`.
+The runner used a private Dolphin profile and a 180-second timeout; the probe
+reported completion after about 34 seconds. See the [suite result](../dolphin-runs/2026-11-29-fat-combined/suite.json)
+and [probe log](../dolphin-runs/2026-11-29-fat-combined/fat_sd_probe/probe.log).
+The profile was removed after the run; its Dolphin log was retained alongside
+the probe results. The worktree had an unrelated untracked log during the run.
+This result does not explain the earlier timeout or exercise target partial-I/O
+failure injection. Multi-sector cluster and read-only metadata cases, exact
+historical reference identification, and physical media verification remain open.

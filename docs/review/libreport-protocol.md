@@ -102,3 +102,12 @@ remains pending. Keep the crate `review_incomplete` until those required
 contract comparisons are available. The HBC Reborn checkout at
 `90025e8fe503795f5246392e044e010527879cc6` has unrelated local edits; it was
 not needed for this protocol source review and was left unchanged.
+
+## Later Dolphin delivery evidence
+
+The [2026-11-28 development report](../hardware-evidence/2026-11-28-dev-report.md)
+records normal and watchdog report delivery through the production Wiiload
+receiver in Dolphin, plus invalid and partial acknowledgments, a stalled finish,
+and a disconnected receiver. These results narrow the live transport gap;
+they do not establish physical Wii delivery or a full independent receiver
+contract review. Keep the package `review_incomplete`.
