@@ -79,6 +79,14 @@ below are a checked snapshot, not completion criteria.
 
 ## Current blockers
 
+- STM reboot effect is **unverified**. Dolphin 2609a returns `0` for the hot
+  reset request and leaves the guest running. The success check is blocked
+  until a backend performs the reset and the probe observes a boot of the
+  TMD-verified destination. [STM run record](../dolphin-runs/2026-11-29-stm-power-effects/README.md)
+- ES `set_uid` effect is **unverified**. Dolphin 2609a rejects the direct-boot
+  caller with `-1017`. The success check is blocked until an authorized caller
+  can show that a title-owned file changes from ISFS access denied (`-102`) to
+  readable. [ES run record](../dolphin-runs/2026-11-29-es-set-uid/README.md)
 - No connected physical Wii was established in this work session; physical
   cache and DMA acceptance remains open.
 - Independent reviewers are required for the 22 current pending re-reviews.
@@ -88,6 +96,12 @@ below are a checked snapshot, not completion criteria.
   differential template, content files, and common key are not available.
 - Open API and source-review work remains as listed in the generated inventory
   and `config/static-review-scope.csv`.
+
+## Progress — 2026-11-29
+
+- STM standby and idle reached Dolphin's modeled shutdown state. The API
+  inventory records both as `dolphin-partial`. Physical Wii power behavior
+  remains open. [STM run record](../dolphin-runs/2026-11-29-stm-power-effects/README.md)
 
 ## Progress — 2026-11-28
 

@@ -75,6 +75,7 @@ enum EvidenceScope {
     MockDispatch,
     ClosedService,
     EsRejectedRequest,
+    EsSetUidBlocked,
     DisabledAdapter,
     InvalidChannel,
     InvalidArguments,
@@ -102,6 +103,8 @@ enum EvidenceScope {
     IosEsReset,
     LwpFirstInitialization,
     StmClosedPowerGuard,
+    StmRebootBlocked,
+    StmShutdownDolphin,
     EsBootImportArguments,
     LaunchRejection,
     LaunchHandoff,
@@ -115,6 +118,7 @@ impl EvidenceScope {
             "mock-dispatch" => Self::MockDispatch,
             "closed-service" => Self::ClosedService,
             "es-rejected-request" => Self::EsRejectedRequest,
+            "es-set-uid-blocked" => Self::EsSetUidBlocked,
             "disabled-adapter" => Self::DisabledAdapter,
             "invalid-channel" => Self::InvalidChannel,
             "invalid-arguments" => Self::InvalidArguments,
@@ -142,6 +146,8 @@ impl EvidenceScope {
             "ios-es-reset" => Self::IosEsReset,
             "lwp-first-initialization" => Self::LwpFirstInitialization,
             "stm-closed-power-guard" => Self::StmClosedPowerGuard,
+            "stm-reboot-blocked" => Self::StmRebootBlocked,
+            "stm-shutdown-dolphin" => Self::StmShutdownDolphin,
             "es-boot-import-arguments" => Self::EsBootImportArguments,
             "launch-rejection" => Self::LaunchRejection,
             "launch-handoff" => Self::LaunchHandoff,
@@ -161,6 +167,9 @@ impl EvidenceScope {
             }
             Self::EsRejectedRequest => {
                 "An initialized ES request receives an IOS rejection in Dolphin, and service state remains usable. Successful UID changes remain unverified."
+            }
+            Self::EsSetUidBlocked => {
+                "Successful UID change remains unverified. Dolphin 2609a rejects the direct-boot caller with -1017. The check requires an authorized caller and a title-owned file that changes from ISFS access denied (-102) to readable."
             }
             Self::DisabledAdapter => {
                 "Disabled adapter behavior only in Dolphin. Active discovery and pairing are unverified."
@@ -228,6 +237,12 @@ impl EvidenceScope {
             Self::StmClosedPowerGuard => {
                 "Closed-interface rejection only in Dolphin. Successful STM reboot and shutdown requests, and physical Wii behavior, remain unverified."
             }
+            Self::StmRebootBlocked => {
+                "The reboot effect remains unverified. Dolphin 2609a returns 0 for the hot reset request and leaves the guest running. The check requires a backend that resets the guest and an observed boot of the TMD-verified destination."
+            }
+            Self::StmShutdownDolphin => {
+                "The selected public STM API reached Dolphin 2609a modeled shutdown. The physical Wii power state remains unverified."
+            }
             Self::EsBootImportArguments => {
                 "Null and zero-length boot-import rejection only in Dolphin. Successful persistent boot import remains unverified until a disposable fixture and recovery path are qualified."
             }
@@ -276,7 +291,9 @@ impl EvidenceScope {
             | Self::ZeroLength
             | Self::EmptyQueue
             | Self::NoPendingInterrupt => "unverified",
-            Self::StmClosedPowerGuard => "unverified",
+            Self::StmClosedPowerGuard | Self::StmRebootBlocked | Self::EsSetUidBlocked => {
+                "unverified"
+            }
             Self::RepeatedInitialization
             | Self::NoEventHook
             | Self::SynchronousScalarOutput
@@ -290,7 +307,8 @@ impl EvidenceScope {
             | Self::LwpFirstInitialization
             | Self::LaunchHandoff
             | Self::LaunchHandoffArgs
-            | Self::MenuHandoff => "dolphin-partial",
+            | Self::MenuHandoff
+            | Self::StmShutdownDolphin => "dolphin-partial",
             Self::EsBootImportArguments => "unverified",
             Self::LaunchRejection => "unverified",
             Self::NoControllerAndInvalidArguments => "unverified",
@@ -2582,6 +2600,8 @@ mod tests {
             "es-boot-import-arguments",
             "zero-tag-count",
             "stm-closed-power-guard",
+            "stm-reboot-blocked",
+            "es-set-uid-blocked",
         ] {
             let scope = EvidenceScope::parse(scope).unwrap();
             assert_eq!(scope.classification("protocol"), "unverified");
@@ -2662,6 +2682,9 @@ mod tests {
                 .limitation()
                 .contains("usable controller channel")
         );
+        let stm_shutdown_scope = EvidenceScope::parse("stm-shutdown-dolphin").unwrap();
+        assert_eq!(stm_shutdown_scope.classification("ios"), "dolphin-partial");
+        assert!(stm_shutdown_scope.limitation().contains("physical Wii"));
         let stm_closed_scope = EvidenceScope::parse("stm-closed-power-guard").unwrap();
         assert_eq!(stm_closed_scope.classification("ios"), "unverified");
         assert!(
