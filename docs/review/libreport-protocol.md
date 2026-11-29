@@ -111,3 +111,39 @@ receiver in Dolphin, plus invalid and partial acknowledgments, a stalled finish,
 and a disconnected receiver. These results narrow the live transport gap;
 they do not establish physical Wii delivery or a full independent receiver
 contract review. Keep the package `review_incomplete`.
+
+## 2026-11-29 independent host receiver comparison
+
+Compared this protocol at `3c0b7dfc` with the independent HBC host receiver at
+[`hbc-rs` commit `4438f8c4`](https://github.com/WeeToolz/hbc-rs/tree/4438f8c4eb4fcd1d50d2d130c1d06a10640e274e/tools).
+The compared files are `tools/dev_report_receiver.py` and
+`tools/test_dev_report_receiver.py` in that checkout. Its tracked files were
+clean at that revision; the sibling worktree contained unrelated untracked
+evidence.
+
+The WIP1 receiver reads the 20 bytes after the magic as big-endian version,
+flags, sequence, stage, run length, build length, and text length. It bounds
+the run to 64 bytes, requires a 64-byte build, and bounds text to 32,768 bytes.
+These fields and payload order match `ProgressHeader::encode` and
+`progress_header`. The final WIR2 reader checks version 2, the declared text
+bound, zero reserved/framebuffer fields, and the 36-byte statistics section.
+It then reads 64-byte run and build fields, text, and statistics. Those offsets
+and lengths match `final_header` and `write_final_report`. The receiver loops
+on short socket reads. The runtime loops on short sends and accepts the four
+acknowledgment bytes across multiple receives. Its acknowledgment value is
+`WIA1`, as defined by `FINAL_REPORT_ACK`.
+
+One receiver assertion is stricter than the protocol. When it expects an
+acknowledgment, it requires flags to equal `8`. Rust sets bit 3 for an
+acknowledgment request and bit 0 when the log is truncated, so a valid report
+with both conditions has flags `9`. The receiver's log-overflow case separately
+requires flags `1`. The saved Dolphin scenarios cover acknowledgment and log
+overflow as separate cases; they do not cover both together. This is a gap in
+the host receiver's acceptance check and test coverage, not evidence of a
+production wire-format defect. The receiver should test the two flag bits
+independently and add the combined case before this comparison is closed.
+
+This comparison covers the bounded host acceptance receiver. It does not prove
+physical Wii delivery. The earlier capture timeout also remains unexplained.
+Keep `ogc-report-protocol` `review_incomplete` until the combined flag case is
+covered and physical Wii delivery is recorded.
