@@ -134,3 +134,10 @@ identity and a failed report write receive no acknowledgment.
 
 The Dolphin runner stops at the restored stub. It does not establish physical
 Wii recovery or delivery. `cargo xtask audit-stubs` reports 126 open entries.
+
+The [Dolphin identity rejection run](../dolphin-runs/2026-11-29-wiiload-mismatch/result.json)
+used the same DOL and build ID. The production Wiiload listener expected
+`other-run` and rejected the complete report from `network-dev-recovery`.
+Wiiload exited with code 6 and saved no accepted report. The guest recorded
+`-32` when the connection closed without an acknowledgment and restored
+the caller stub. The runner removed its private NAND copy.
