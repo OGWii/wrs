@@ -1,0 +1,10 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running `target/debug/xtask dolphin-validate --probe tinysmb_probe --dolphin /Applications/Dolphin.app/Contents/MacOS/Dolphin --artifact-dir /private/tmp/libogc-smb-flags-diag-20261129/artifacts --timeout-seconds 120`
+Artifact filesystem has 4055060 KiB available at /private/tmp/libogc-smb-flags-diag-20261129
+   Compiling ogc-system-probe v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/probes/ogc-system-probe)
+    Finished `release` profile [optimized] target(s) in 3.55s
+wrote probe DOLs under /Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/probes-dolphin
+Dolphin probe: tinysmb_probe
+  status=probe_fail frames=0
+Dolphin validation report: /private/tmp/libogc-smb-flags-diag-20261129/artifacts/suite.json
+Error: "Dolphin validation failed; see suite.json and probe artifacts"

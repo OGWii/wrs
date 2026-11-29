@@ -2928,6 +2928,10 @@ ogc-cache,src/lib.rs,dc_flush_range_no_sync,343,hardware,hardware-probe,probes/o
 ogc-cache,src/lib.rs,dc_store_range_no_sync,351,hardware,hardware-probe,probes/ogc-system-probe/src/bus_probe.rs,probe_cache,cache::dc_store_range_no_sync
 ogc-cache,src/lib.rs,lc_queue_wait,566,hardware,hardware-probe,probes/ogc-system-probe/src/bus_probe.rs,probe_locked_cache_dma,cache::lc_queue_wait,
 tinysmb-sys,src/lib.rs,check_connection,460,protocol,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,probe_smb_fixture,smb::check_connection
+tinysmb-sys,src/lib.rs,close_connection,533,protocol,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,probe_smb_fixture,smb::close_connection,dolphin-partial
+tinysmb-sys,src/lib.rs,set_search_flags,486,protocol,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,probe_smb_search_flags,smb::set_search_flags,dolphin-partial
+ogc-std-runtime,src/net.rs,network_initialize,10,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/std_network_probe.rs,run,runtime::network_initialize,dolphin-partial
+ogc-std-runtime,src/net.rs,__wii_std_net,178,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/std_network_probe.rs,run,runtime::__wii_std_net,dolphin-partial
 tinysmb-sys,src/lib.rs,connect,499,protocol,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,probe_smb_invalid_arguments,smb::connect
 tinysmb-sys,src/lib.rs,create_directory,842,protocol,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,probe_smb_invalid_arguments,smb::create_directory
 tinysmb-sys,src/lib.rs,delete_directory,869,protocol,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,probe_smb_invalid_arguments,smb::delete_directory

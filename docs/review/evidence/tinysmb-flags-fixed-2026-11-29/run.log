@@ -1,0 +1,8 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+     Running `target/debug/xtask dolphin-validate --probe tinysmb_probe --dolphin /Applications/Dolphin.app/Contents/MacOS/Dolphin --artifact-dir /private/tmp/libogc-smb-flags-fixed-20261129/artifacts --timeout-seconds 120`
+Artifact filesystem has 4052472 KiB available at /private/tmp/libogc-smb-flags-fixed-20261129
+    Finished `release` profile [optimized] target(s) in 0.02s
+wrote probe DOLs under /Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/probes-dolphin
+Dolphin probe: tinysmb_probe
+  status=pass frames=0
+Dolphin validation report: /private/tmp/libogc-smb-flags-fixed-20261129/artifacts/suite.json

@@ -96,8 +96,10 @@ struct ProbeSpec {
 }
 
 pub(crate) fn is_known_probe(name: &str) -> bool {
-    matches!(name, "ipc_relaunch_probe" | "ios_reload_probe")
-        || PROBES.iter().any(|probe| probe.name == name)
+    matches!(
+        name,
+        "ipc_relaunch_probe" | "ios_reload_probe" | "wii_std_network_probe"
+    ) || PROBES.iter().any(|probe| probe.name == name)
 }
 
 const PROBES: &[ProbeSpec] = &[
@@ -409,6 +411,25 @@ fn format_card_boot_arguments(address: u32, probe: &str) -> ([u8; 12], &'static 
     (header, command)
 }
 
+fn std_network_boot_arguments(address: u32, peer: &str) -> Result<([u8; 12], Vec<u8>), String> {
+    let parts: Vec<_> = peer.split(':').collect();
+    if parts.len() != 3
+        || parts[0]
+            .parse::<std::net::Ipv4Addr>()
+            .map_or(true, |address| address.is_unspecified())
+        || parts[1].parse::<u16>().map_or(true, |port| port == 0)
+        || parts[2].parse::<u16>().map_or(true, |port| port == 0)
+    {
+        return Err("Wii std network peer must be IPv4:tcp-port:udp-port".to_string());
+    }
+    let command = format!("wii_std_network_probe.dol\0--network-peer={peer}\0").into_bytes();
+    let mut header = [0; 12];
+    header[..4].copy_from_slice(&0x5f61_7267u32.to_be_bytes());
+    header[4..8].copy_from_slice(&address.to_be_bytes());
+    header[8..].copy_from_slice(&(command.len() as u32).to_be_bytes());
+    Ok((header, command))
+}
+
 fn hotplug_card_boot_arguments(address: u32) -> ([u8; 12], &'static [u8]) {
     let command = b"card_probe.dol\0--card-hotplug\0".as_slice();
     let mut header = [0; 12];
@@ -692,6 +713,15 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
     }
 
     let selected = select_probes(&options.probes)?;
+    if selected
+        .iter()
+        .any(|probe| probe.name == "wii_std_network_probe")
+    {
+        let peer = std::env::var("LIBOGC_DOLPHIN_STD_NETWORK_PEER").map_err(|_| {
+            "set LIBOGC_DOLPHIN_STD_NETWORK_PEER to IPv4:tcp-port:udp-port".to_string()
+        })?;
+        std_network_boot_arguments(0, &peer)?;
+    }
     if headless && selected.iter().any(|spec| spec.name != "network_probe") {
         return Err("The NoGUI Null backend is currently qualified only for network_probe; use the graphical Dolphin frontend for other probes".into());
     }
@@ -734,7 +764,10 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
                 .filter(|name| {
                     !matches!(
                         *name,
-                        "wii_std_fs_probe" | "wii_std_exfat_probe" | "wii_std_thread_probe"
+                        "wii_std_fs_probe"
+                            | "wii_std_exfat_probe"
+                            | "wii_std_thread_probe"
+                            | "wii_std_network_probe"
                     )
                 })
                 .collect();
@@ -745,7 +778,10 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
         if selected.iter().any(|spec| {
             matches!(
                 spec.name,
-                "wii_std_fs_probe" | "wii_std_exfat_probe" | "wii_std_thread_probe"
+                "wii_std_fs_probe"
+                    | "wii_std_exfat_probe"
+                    | "wii_std_thread_probe"
+                    | "wii_std_network_probe"
             )
         }) {
             super::build_wii_std_dolphin_probes()?;
@@ -932,6 +968,9 @@ pub fn print_help() {
     eprintln!("  --timeout-seconds N     override every probe timeout");
     eprintln!("  --disable-wii-sd-card   run probes without Dolphin's virtual Wii SD card");
     eprintln!(
+        "  LIBOGC_DOLPHIN_STD_NETWORK_PEER=IPv4:tcp-port:udp-port supplies the Wii std network peer"
+    );
+    eprintln!(
         "  LIBOGC_DOLPHIN_IPC_BOUNDS=low|high|both tests nonzero loader bounds with ipc_async_probe"
     );
     eprintln!(
@@ -1017,6 +1056,13 @@ fn select_probes(names: &[String]) -> Result<Vec<ProbeSpec>, String> {
             if name == "wii_std_exfat_probe" {
                 return Ok(ProbeSpec {
                     name: "wii_std_exfat_probe",
+                    timeout_seconds: 120,
+                    input_pipe: false,
+                });
+            }
+            if name == "wii_std_network_probe" {
+                return Ok(ProbeSpec {
+                    name: "wii_std_network_probe",
                     timeout_seconds: 120,
                     input_pipe: false,
                 });
@@ -1431,7 +1477,10 @@ fn dolphin_probe_elf_path(root: &Path, spec: ProbeSpec) -> PathBuf {
     }
     let directory = if matches!(
         spec.name,
-        "wii_std_fs_probe" | "wii_std_exfat_probe" | "wii_std_thread_probe"
+        "wii_std_fs_probe"
+            | "wii_std_exfat_probe"
+            | "wii_std_thread_probe"
+            | "wii_std_network_probe"
     ) {
         "target/xtask/wii-std-fs-dolphin-build/powerpc-nintendo-none/release"
     } else {
@@ -1646,6 +1695,7 @@ fn run_probe(
     if media.format_private_card
         || std::env::var_os("LIBOGC_DOLPHIN_CARD_HOTPLUG").is_some()
         || dev_dol.is_some()
+        || spec.name == "wii_std_network_probe"
     {
         let symbols = symbols
             .as_ref()
@@ -1677,7 +1727,17 @@ fn run_probe(
         } else {
             Vec::new()
         };
-        let (header, command) = if dev_dol.is_some() {
+        let std_network_command = if spec.name == "wii_std_network_probe" {
+            let peer = std::env::var("LIBOGC_DOLPHIN_STD_NETWORK_PEER").map_err(|_| {
+                "set LIBOGC_DOLPHIN_STD_NETWORK_PEER to IPv4:tcp-port:udp-port".to_string()
+            })?;
+            Some(std_network_boot_arguments(buffer_address, &peer)?)
+        } else {
+            None
+        };
+        let (header, command) = if let Some((ref header, ref command)) = std_network_command {
+            (*header, command.as_slice())
+        } else if dev_dol.is_some() {
             let mut header = [0u8; 12];
             header[..4].copy_from_slice(&0x5f61_7267u32.to_be_bytes());
             header[4..8].copy_from_slice(&buffer_address.to_be_bytes());
@@ -4014,6 +4074,30 @@ mod tests {
             std::process::id(),
             unix_seconds()
         ))
+    }
+
+    #[test]
+    fn std_network_probe_accepts_a_checked_peer_argument() {
+        let selected = super::select_probes(&["wii_std_network_probe".to_string()]).unwrap();
+        assert_eq!(selected[0].name, "wii_std_network_probe");
+        assert!(super::is_known_probe("wii_std_network_probe"));
+        let (header, command) =
+            super::std_network_boot_arguments(0x8132_fc00, "127.0.0.1:1234:5678").unwrap();
+        assert_eq!(&header[..4], &0x5f61_7267u32.to_be_bytes());
+        assert_eq!(&header[4..8], &0x8132_fc00u32.to_be_bytes());
+        assert_eq!(&header[8..], &(command.len() as u32).to_be_bytes());
+        assert_eq!(
+            command,
+            b"wii_std_network_probe.dol\0--network-peer=127.0.0.1:1234:5678\0"
+        );
+        for invalid in [
+            "127.0.0.1:0:2",
+            "0.0.0.0:1:2",
+            "host:1:2",
+            "127.0.0.1:1:2\0x",
+        ] {
+            assert!(super::std_network_boot_arguments(0x8132_fc00, invalid).is_err());
+        }
     }
 
     #[test]

@@ -146,12 +146,54 @@ pub fn probe_smb_fixture(logger: &mut ProbeLogger) {
             "TinySMB fixture removes its file",
             removed == smb::SMB_SUCCESS,
         );
+        let open_at_disconnect = unsafe {
+            smb::open_file(
+                c"open-at-disconnect.bin".as_ptr(),
+                smb::SMB_OPEN_READWRITE,
+                smb::SMB_OF_CREATE | smb::SMB_OF_TRUNCATE,
+                connection,
+            )
+        };
+        logger.record(
+            "TinySMB opens a file before connection close",
+            !open_at_disconnect.is_null(),
+        );
         smb::close_connection(connection);
         let stale = unsafe { smb::path_info(c"probe-data.bin".as_ptr(), &mut entry, connection) };
         logger.record(
             "TinySMB closed connection handle is rejected",
             stale == smb::SMB_ERROR,
         );
+        if !open_at_disconnect.is_null() {
+            let mut byte = [0u8; 1];
+            let stale_file = unsafe {
+                smb::read_file(byte.as_mut_ptr().cast(), byte.len(), 0, open_at_disconnect)
+            };
+            logger.record(
+                "TinySMB file from closed connection is rejected",
+                stale_file == smb::SMB_ERROR,
+            );
+        }
+        let mut fresh_connection = 0;
+        let fresh = unsafe {
+            smb::connect(
+                &mut fresh_connection,
+                c"probe".as_ptr(),
+                c"probe".as_ptr(),
+                c"OGC".as_ptr(),
+                c"127.0.0.1".as_ptr(),
+            )
+        };
+        logger.record("TinySMB reconnects after close", fresh == smb::SMB_SUCCESS);
+        if fresh == smb::SMB_SUCCESS {
+            let removed =
+                unsafe { smb::delete_file(c"open-at-disconnect.bin".as_ptr(), fresh_connection) };
+            logger.record(
+                "TinySMB fresh connection removes prior file",
+                removed == smb::SMB_SUCCESS,
+            );
+            smb::close_connection(fresh_connection);
+        }
     }
     // SAFETY: The device name and credentials are static NUL-terminated data.
     let mounted = unsafe {
@@ -164,6 +206,9 @@ pub fn probe_smb_fixture(logger: &mut ProbeLogger) {
         )
     };
     logger.record("TinySMB fixture mounts device", mounted);
+    if mounted {
+        probe_smb_search_flags(logger);
+    }
     // SAFETY: The name remains valid and close_device accepts a C string.
     unsafe { smb::close_device(c"smbtest".as_ptr()) };
     let stale_device = unsafe { smb::check_connection(c"smbtest".as_ptr()) };
@@ -176,6 +221,72 @@ pub fn probe_smb_fixture(logger: &mut ProbeLogger) {
         "TinySMB fixture deinitializes network",
         network::deinit() >= 0,
     );
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_smb_search_flags(logger: &mut ProbeLogger) {
+    use ogc_sysbase::{DirIter, Stat, device_op_tab, find_device};
+
+    let path = c"smbtest:/flag-test";
+    for (flags, expected, label) in [
+        (0, 1, "TinySMB zero search flags return only the file"),
+        (
+            smb::SMB_SRCH_DIRECTORY,
+            3,
+            "TinySMB directory search flags return file and directory",
+        ),
+    ] {
+        smb::set_search_flags(flags);
+        let result = (|| {
+            let table = device_op_tab(path)?;
+            let ops = unsafe { table.as_ref()? };
+            let (open, next, close) = (ops.diropen_r?, ops.dirnext_r?, ops.dirclose_r?);
+            let mut state = [0u64; 1200];
+            if ops.dir_state_size > core::mem::size_of_val(&state) {
+                return Some(-2);
+            }
+            let mut iter = DirIter {
+                device: find_device(path),
+                dir_struct: state.as_mut_ptr().cast(),
+            };
+            let mut filename = [0u8; smb::SMB_MAXPATH];
+            let mut stat = Stat::default();
+            let mut found = 0;
+            unsafe {
+                if open(null_mut(), &mut iter, path.as_ptr()) != &mut iter {
+                    return Some(-3);
+                }
+                for _ in 0..16 {
+                    let next_result = next(
+                        null_mut(),
+                        &mut iter,
+                        filename.as_mut_ptr().cast(),
+                        core::ptr::from_mut(&mut stat).cast(),
+                    );
+                    if next_result != 0 {
+                        logger.note_i32("TinySMB directory next result", next_result);
+                        break;
+                    }
+                    let name = core::ffi::CStr::from_ptr(filename.as_ptr().cast()).to_bytes();
+                    logger.note(core::str::from_utf8(name).unwrap_or("invalid SMB filename"));
+                    match name {
+                        b"." | b".." => (),
+                        b"visible.txt" if found & 1 == 0 => found |= 1,
+                        b"subdir" if found & 2 == 0 => found |= 2,
+                        _ => found |= 4,
+                    }
+                }
+                if close(null_mut(), &mut iter) != 0 {
+                    return Some(-4);
+                }
+                Some(found)
+            }
+        })()
+        .unwrap_or(-1);
+        logger.note_i32("TinySMB search result mask", result);
+        logger.record(label, result == expected);
+    }
+    smb::set_search_flags(smb::SMB_SRCH_DIRECTORY | smb::SMB_SRCH_READONLY);
 }
 
 pub fn run(logger: &mut ProbeLogger) {

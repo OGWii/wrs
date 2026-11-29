@@ -278,7 +278,7 @@ fn tcp(logger: &mut ProbeLogger, address: std::net::SocketAddr, host: &str) {
         stream.read_exact(&mut prefix).map(|()| prefix)
     });
     let (http_ok, http_detail) = match &response {
-        Ok(prefix) if prefix == b"HTTP/" => (true, String::new()),
+        Ok([b'H', b'T', b'T', b'P', b'/']) => (true, String::new()),
         Ok(prefix) => (false, format!("unexpected response prefix: {prefix:?}")),
         Err(error) => (false, error.to_string()),
     };
@@ -358,6 +358,19 @@ fn udp_deadline(logger: &mut ProbeLogger) {
 
 pub fn run(logger: &mut ProbeLogger) {
     logger.section("STD NETWORK INITIALIZATION");
+    // SAFETY: The ABI explicitly accepts a null request as an invalid input.
+    let null_request = unsafe { runtime::__wii_std_net(core::ptr::null_mut()) };
+    logger.record(
+        "std network ABI rejects null request with local EINVAL",
+        null_request == 0x8000_0003_0000_0016u64 as i64,
+    );
+    let mut unknown = runtime::NetRequest::new(u32::MAX, core::ptr::null_mut());
+    // SAFETY: The request is aligned, writable, and exclusively borrowed.
+    let unknown_result = unsafe { runtime::__wii_std_net(&mut unknown) };
+    logger.record(
+        "std network ABI rejects unknown operation with local ENOTSUP",
+        unknown_result == 0x8000_0003_0000_0086u64 as i64,
+    );
     let initialized = runtime::network_initialize(false);
     logger.record("IOS network stack initializes", initialized.is_ok());
     if let Err(error) = initialized {
@@ -429,10 +442,19 @@ fn tcp_loopback(logger: &mut ProbeLogger, peer: (std::net::Ipv4Addr, u16, u16)) 
                 "accepted socket reports its actual peer",
                 socket.peer_addr()? == peer,
             );
-            socket.set_nodelay(true)?;
-            logger.record("nodelay getter reads enabled state", socket.nodelay()?);
-            socket.set_nodelay(false)?;
-            logger.record("nodelay getter reads disabled state", !socket.nodelay()?);
+            let nodelay = socket.set_nodelay(true).and_then(|()| {
+                let enabled = socket.nodelay()?;
+                socket.set_nodelay(false)?;
+                Ok(enabled && !socket.nodelay()?)
+            });
+            logger.record_with_detail(
+                "nodelay setter and getter roundtrip",
+                nodelay.as_ref().is_ok_and(|value| *value),
+                &nodelay
+                    .err()
+                    .map(|error| network_detail(&error))
+                    .unwrap_or_default(),
+            );
             let mut request = [0; 16];
             socket.read_exact(&mut request)?;
             logger.record(

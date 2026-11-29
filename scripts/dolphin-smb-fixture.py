@@ -14,6 +14,34 @@ from impacket import ntlm, smb, smbserver
 from impacket.nt_errors import STATUS_INVALID_HANDLE, STATUS_SUCCESS
 
 
+def find_next_one(original, conn_id, server, packet, parameters, data, max_data_count):
+    """Return one pending search entry for libogc's FIND_NEXT2 request."""
+    request = smb.SMBFindNext2_Parameters(flags=packet["Flags2"], data=parameters)
+    if request["SearchCount"] != 1:
+        return original(conn_id, server, packet, parameters, data, max_data_count)
+    connection = server.getConnectionData(conn_id)
+    sid = request["SID"]
+    if packet["Tid"] not in connection["ConnectedShares"] or sid not in connection["SIDs"]:
+        return original(conn_id, server, packet, parameters, data, max_data_count)
+    entries = connection["SIDs"][sid]
+    if not entries:
+        return original(conn_id, server, packet, parameters, data, max_data_count)
+    entry = entries[0].getData()
+    if len(entry) >= max_data_count:
+        return original(conn_id, server, packet, parameters, data, max_data_count)
+    remaining = entries[1:]
+    if remaining:
+        connection["SIDs"][sid] = remaining
+    else:
+        del connection["SIDs"][sid]
+    server.setConnectionData(conn_id, connection)
+    response = smb.SMBFindNext2Response_Parameters()
+    response["SearchCount"] = 1
+    response["EndOfSearch"] = int(not remaining)
+    response["LastNameOffset"] = 0
+    return b"", response, entry, STATUS_SUCCESS
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("share", type=Path, help="existing disposable share directory")
@@ -46,6 +74,17 @@ def main():
         return [smb.SMBCommand(smb.SMB.SMB_COM_FIND_CLOSE2)], None, STATUS_SUCCESS
 
     server.getServer().hookSmbCommand(smb.SMB.SMB_COM_FIND_CLOSE2, find_close)
+    # Impacket 0.13.1 returns no record when SearchCount is one. Libogc
+    # requests one record, so serve the pending record from the same SID list.
+    transport = server.getServer()
+    original_find_next = None
+
+    def find_next(conn_id, smb_server, packet, parameters, data, max_data_count):
+        return find_next_one(
+            original_find_next, conn_id, smb_server, packet, parameters, data, max_data_count
+        )
+
+    original_find_next = transport.hookTransaction2(smb.SMB.TRANS2_FIND_NEXT2, find_next)
     print("SMB1 fixture listening on 127.0.0.1:14445", flush=True)
     server.start()
 

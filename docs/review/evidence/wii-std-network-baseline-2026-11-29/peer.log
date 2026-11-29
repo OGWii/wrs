@@ -1,0 +1,6 @@
+TCP request targets 192.168.1.52:51215
+TCP callback connected
+TCP peer failed: [Errno 54] Connection reset by peer
+UDP received 9 bytes from ('192.168.1.52', 64975)
+UDP received 0 bytes from ('192.168.1.52', 64975)
+UDP received 4 bytes from ('192.168.1.52', 64975)

@@ -1,0 +1,11 @@
+   Compiling xtask v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/xtask)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.09s
+     Running `target/debug/xtask dolphin-validate --probe wii_std_network_probe --dolphin /Applications/Dolphin.app/Contents/MacOS/Dolphin --artifact-dir /private/tmp/libogc-std-network-baseline-20261129/artifacts --timeout-seconds 120`
+Artifact filesystem has 4127732 KiB available at /private/tmp/libogc-std-network-baseline-20261129
+   Compiling ogc-system-probe v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/probes/ogc-system-probe)
+   Compiling lwp-probe v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/probes/lwp-probe)
+    Finished `release` profile [optimized] target(s) in 8.82s
+Dolphin probe: wii_std_network_probe
+  status=probe_fail frames=0
+Dolphin validation report: /private/tmp/libogc-std-network-baseline-20261129/artifacts/suite.json
+Error: "Dolphin validation failed; see suite.json and probe artifacts"

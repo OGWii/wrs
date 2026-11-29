@@ -1331,6 +1331,8 @@ fn build_wii_std_dolphin_probes() -> Result<(), String> {
                 "wii_std_exfat_probe",
                 "--bin",
                 "wii_std_thread_probe",
+                "--bin",
+                "wii_std_network_probe",
                 "-Z",
                 "json-target-spec",
                 "--target",
@@ -1349,6 +1351,7 @@ fn build_wii_std_dolphin_probes() -> Result<(), String> {
         "wii_std_fs_probe",
         "wii_std_exfat_probe",
         "wii_std_thread_probe",
+        "wii_std_network_probe",
     ] {
         gc_elf::convert_elf_file(
             &target_dir.join("powerpc-nintendo-none/release").join(name),
@@ -1540,7 +1543,10 @@ fn build_selected_dolphin_probes(names: &[&'static str]) -> Result<(), String> {
     if names.iter().all(|name| {
         matches!(
             *name,
-            "wii_std_fs_probe" | "wii_std_exfat_probe" | "wii_std_thread_probe"
+            "wii_std_fs_probe"
+                | "wii_std_exfat_probe"
+                | "wii_std_thread_probe"
+                | "wii_std_network_probe"
         )
     }) {
         return Ok(());
