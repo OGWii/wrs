@@ -350,3 +350,56 @@ afterward. The probe also verifies that its worker stops IPC before it releases 
 replacement scope. Physical Wii behavior and independent concurrency review
 remain open. See the
 [`ios-replacement-es-close` run record](../dolphin-runs/2026-11-27-ios-replacement-es-close/README.md).
+
+## 2026-11-29 title and content operation prerequisites
+
+The production C wrapper contract is now scoped as follows. C references are
+`../../C-sources/libogc/libogc/es.c`; Rust references are
+`crates/core/ogc-es-sys/src/imp.rs`. Wrapper success preserves the nonnegative
+IOS return value. The effect checks must read back IOS state and bytes rather
+than infer success from a wrapper return alone.
+
+| Operation | Required sequence and checks |
+| --- | --- |
+| Add ticket and title | `ES_AddTicket` accepts the signed ticket, certificate list and optional CRL. `ES_AddTitleStart` accepts the signed TMD and certificates. For each TMD content record, call `ES_AddContentStart(title_id, content_id)`, send the complete plaintext content through one or more `ES_AddContentData` calls, then call `ES_AddContentFinish(content_id)`. Call `ES_AddTitleFinish` only after all content records finish. On an intermediate failure, call `ES_AddTitleCancel` and record its result. Verify installed ticket/TMD/content through ES. |
+| Reimport TMD | `ES_ReimportTitleInit` validates and submits one signed TMD. C maps this to `IOCTL_ES_ADDTMD` with one input vector. It does not itself send content data. Verify the stored TMD and content state after the IOS result. |
+| Export title | `ES_ExportTitleInit(title_id, tmd_out, size)` supplies the output TMD. For each listed content ID, call `ES_ExportContentBegin`, read aligned nonzero chunks with `ES_ExportContentData`, call `ES_ExportContentEnd`, and finish with `ES_ExportTitleDone`. Compare the exported TMD and content bytes with the stored TMD and content hashes. |
+| Delete title and content | `ES_DeleteTitle` and `ES_DeleteTitleContent` are separate IOS requests. Record both raw results. Query title metadata, ticket views, content IDs and content access after each request to establish its actual effect. |
+
+These sequences match the public wrappers in C `es.c:684-850` and Rust
+`imp.rs:1684-1814,1829-1987,2057-2198`. The existing Dolphin cases cover
+closed-service errors for selected calls. No successful add, reimport, export,
+or delete transaction has run.
+
+### Candidate fixture and caller result
+
+The local HBC Reborn retail WAD is an open-source project build at
+`../../C-sources/hbc-reborn/channel/title/channel_retail.wad`, SHA-256
+`16a728d46766be2ee866acc76ffc1d80dc75aed633696e9a9dbc875713ed0176`.
+The HBC project README identifies its default title ID as
+`00010001-4f484243` (`OHBC`) and identifies the WAD as fakesigned. A matching
+installed HBC title exists in `target/nand-ios58-no-ticket`. Its TMD SHA-256 is
+`f84e20c6e30d6dfe77002a66260d4fce42888d3e567cbb81b1990cee6e2effb4`. Both
+plaintext content files match the sizes and SHA-1 values in that TMD:
+`00000000.app` is 638384 bytes with SHA-1
+`2a19c1b39f66c5e994a1a206afc461fbbc534a64`, and `00000001.app` is 2454528
+bytes with SHA-1 `8636c3acb85f20080a0baa18c324ac0feb7ea717`. This proves the
+installed payload matches its TMD. It does not prove that Dolphin IOS accepts
+the WAD for installation or that its certificate chain is trusted.
+
+The existing direct-boot probe does not have an installed channel caller
+identity. Its `ES_SetUID` request returned `-1017` on Dolphin 2609a, with IOS
+logging a permission-check failure. The HBC project instructions say its
+fakesigned WAD needs an IOS that accepts fakesigned titles. Therefore the WAD
+and installed payload are identified, but the combination is not yet a
+qualified mutation fixture. No authorized caller for title installation or
+deletion has been demonstrated. Keep successful mutation behavior unverified
+until a selected launch path and disposable private NAND run prove the caller
+permissions. The run should start from a fresh private NAND copy for each
+mutation case. Physical Wii evidence remains pending.
+
+Dolphin 2609a's `CheckIsAllowedToSetUID` accepts the System Menu UID, with
+specific IOS 62 transfer-title exceptions. This explains why the existing
+direct-boot `SetUID` call is rejected. It is a `SetUID` rule only and does not
+prove caller permissions for title import, export, or deletion. Those calls
+need their own authority checks against the selected IOS behavior.
