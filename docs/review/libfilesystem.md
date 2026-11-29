@@ -8,7 +8,7 @@ This note records a static API and source comparison of the Rust crates `ogc-fil
 | --- | --- | --- |
 | `ogc-filesystem` | Async `read_dir` count-copy fix `2df4a63` passed independent static re-review. Current audit also found close-error and invalid raw descriptor differences. Positive nonzero IOS `read_dir` behavior remains unverified. | Rust `crates/services/ogc-filesystem/src/lib.rs`; C `C-sources/libogc/gc/ogc/isfs.h` and `C-sources/libogc/libogc/isfs.c`. |
 | `ogc-filesystem-sys` | ABI declaration review completed for the exposed filesystem types/constants; no mismatch confirmed. | Rust `crates/services/ogc-filesystem-sys/src/lib.rs`; C `gc/ogc/disc_io.h` and `gc/iso9660.h`. |
-| `ogc-fat` | **Parity blocked.** The matching devkitPro/libfat implementation is available. Mount idempotence, primary/extended partition discovery, FAT12/FAT16 BPB and FAT-entry handling, and fixed FAT12/FAT16 root-directory traversal are ported. Variable logical-sector size and remaining libfat API/behavior coverage are confirmed open work. | Rust `crates/services/ogc-fat/src/lib.rs`; devkitPro/libfat `source/*.c`, `source/*.h`, and `include/fat.h`. |
+| `ogc-fat` | **Review incomplete.** The historical libfat source revision is still unidentified. Dolphin covers injected partial transfers and metadata on the fixtures recorded below. | Rust `crates/services/ogc-fat/src/lib.rs`; public devkitPro/libfat v1.2.0 for bounded comparisons. |
 
 The review is static. It does not establish runtime IOS behavior or hardware behavior. No implementation code was changed during the review.
 
@@ -433,3 +433,56 @@ the probe results. The worktree had an unrelated untracked log during the run.
 This result does not explain the earlier timeout or exercise target partial-I/O
 failure injection. Multi-sector cluster and read-only metadata cases, exact
 historical reference identification, and physical media verification remain open.
+
+## 2026-11-29 partial transfers and metadata on FAT16 and FAT32
+
+`fat_sd_probe` mounts a wrapper around the Wii SD `DiscInterface`. The
+wrapper rejects one read and one write on the second data sector of a probe
+file. Registered devoptab callbacks return 512 bytes and `EIO` for each
+operation. The read request crosses EOF and still reports `EIO`. The probe
+checks the cursor, untouched read buffer bytes, original data in the rejected
+write sector, retry from that sector, and the final file after remount.
+
+The registered path stat, descriptor stat, and directory enumeration agree
+on a 1,025-byte file with three logical sectors and 512-byte block size.
+Setting the FAT read-only attribute clears all write bits and preserves the
+size, block count, and timestamps on each path. The probe restores the
+attribute and removes its files.
+
+The same DOL passed **71/71 checks with six valid captures in each run** in
+Dolphin 2609a. The FAT16 fixture has four sectors per cluster. The default
+FAT32 fixture has one sector per cluster, so its partial transfer crosses a
+cluster boundary. Both runners used separate private profiles, virtual SD
+media, and a 180-second timeout. The FAT16 fixture was created with
+`scripts/make-dolphin-usb-fixture.py` and attached with `--sd-image` and
+`--allow-sd-image-writes`. It is 64,000,000 bytes with partition start LBA 40.
+The default FAT32 image is 134,217,728 bytes and starts at LBA 0. The FAT16
+source image hash matched the recorded pre-run hash after the run.
+
+- [FAT16 suite](../dolphin-runs/2026-11-29-fat-partial-io-fat16/suite.json)
+- [FAT32 suite](../dolphin-runs/2026-11-29-fat-partial-io-fat32/suite.json)
+- [First setup attempt](../dolphin-runs/2026-11-29-fat-partial-io/suite.json)
+
+The first attempt passed the metadata checks and failed to mount the fault
+interface. The borrowed mount requires the probe to start the SD driver after
+the managed mount shuts it down. Both final runs include that correction.
+The base revision was `efc1267d` with the local probe changes. DOL SHA-256
+`03744635838e9b8445bc80318b7a57e2fecf5e8e17c6f75227d80634b85bd128`.
+Probe source SHA-256
+`4166c38f3950c40bd2bed577b4937b497ea8bf7218b7a927964b5e5203b7b41e`.
+The run profiles and temporary image were removed. Their Dolphin logs were
+saved alongside each probe result. These runs do not explain the earlier
+capture timeout or verify physical Wii media.
+
+## 2026-11-29 historical libfat source identification
+
+The first surviving Rust review record (`0dbbfe1c`) names source files but
+gives no tag, commit, archive hash, or package build. The available devkitPro
+libogc checkout (`7d4b8b3e`) and `C-sources/libogc.zip` do not contain the
+legacy FAT implementation. The headers in the USB Loader GX and WiiFlow Lite
+trees say 1.1.5. Those headers identify their own version strings and do not
+tie either build to this Rust port. The installed `libfat-ogc 2.1.0-4` is the
+libdvm replacement described above. Keep public [libfat v1.2.0](https://github.com/devkitPro/libfat/releases)
+(`1997b59`) as the comparison source. To identify the exact historical source,
+recover the original libfat archive, checkout revision, or toolchain package
+record that was used for the port.

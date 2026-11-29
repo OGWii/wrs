@@ -1,10 +1,14 @@
 use crate::probe_support::ProbeLogger;
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void};
+use core::sync::atomic::{AtomicBool, Ordering};
 use ogc_fat as fat;
+use ogc_filesystem::DiscInterface;
 use ogc_wiisd::WII_SD_INTERFACE;
 
 const MOUNT: &core::ffi::CStr = c"sd";
 const PROBE_FILE: &core::ffi::CStr = c"sd:/libogc-fat-api-probe.tmp";
+const SECTOR_BYTES: usize = 512;
+const METADATA_PAYLOAD: [u8; 2 * SECTOR_BYTES + 1] = [0x3d; 2 * SECTOR_BYTES + 1];
 const GCSD_ERROR_NOCARD: i32 = -3;
 
 #[repr(align(32))]
@@ -558,6 +562,217 @@ pub fn run(logger: &mut ProbeLogger) {
         logger.record("FAT unexpected file cleanup", removed && cleanup_unmount);
     }
     probe_blockfs_fat_route(logger);
+    probe_partial_io(logger);
+}
+
+const FAULT_MOUNT: &core::ffi::CStr = c"fatfault";
+const FAULT_FILE: &core::ffi::CStr = c"fatfault:/libogc-fat-fault-probe.tmp";
+const FAULT_PATTERN: [u8; SECTOR_BYTES] = [0x79; SECTOR_BYTES];
+const REJECTED_WRITE: [u8; SECTOR_BYTES] = [0xb3; SECTOR_BYTES];
+static FAIL_READ: AtomicBool = AtomicBool::new(false);
+static FAIL_WRITE: AtomicBool = AtomicBool::new(false);
+
+// Use the full payload to select the second data sector. FAT and directory
+// sector traffic must continue during the injected failure.
+unsafe extern "C" fn fault_read(lba: u32, count: u32, out: *mut c_void) -> bool {
+    let Some(read) = WII_SD_INTERFACE.read_sectors else {
+        return false;
+    };
+    // SAFETY: The mounted interface supplies the driver buffer and sector count.
+    if !unsafe { read(lba, count, out) } {
+        return false;
+    }
+    !(count == 1 && FAIL_READ.load(Ordering::Relaxed)
+        // SAFETY: The driver initialized one 512-byte SD sector.
+        && unsafe { out.cast::<[u8; SECTOR_BYTES]>().read() } == FAULT_PATTERN
+        && FAIL_READ.swap(false, Ordering::Relaxed))
+}
+
+unsafe extern "C" fn fault_write(lba: u32, count: u32, data: *const c_void) -> bool {
+    if count == 1 && FAIL_WRITE.load(Ordering::Relaxed)
+        // SAFETY: The caller supplies one initialized 512-byte SD sector.
+        && unsafe { data.cast::<[u8; SECTOR_BYTES]>().read() } == REJECTED_WRITE
+        && FAIL_WRITE.swap(false, Ordering::Relaxed)
+    {
+        return false;
+    }
+    let Some(write) = WII_SD_INTERFACE.write_sectors else {
+        return false;
+    };
+    // SAFETY: Forward the caller's initialized buffer and its sector count.
+    unsafe { write(lba, count, data) }
+}
+
+static FAULT_SD: DiscInterface = DiscInterface {
+    read_sectors: Some(fault_read),
+    write_sectors: Some(fault_write),
+    ..WII_SD_INTERFACE
+};
+
+fn mount_fault_sd() -> bool {
+    // SAFETY: The name and interface have static lifetimes.
+    unsafe { fat::fatMountSimple(FAULT_MOUNT.as_ptr(), &FAULT_SD) }
+}
+
+fn probe_partial_io(logger: &mut ProbeLogger) {
+    logger.section("FAT PARTIAL I/O");
+    // Custom FAT mounts borrow the transport. Start the SD driver after the
+    // previous managed mount shut it down, and stop it after the alias closes.
+    let (Some(startup), Some(shutdown)) = (FAULT_SD.startup, FAULT_SD.shutdown) else {
+        logger.record("FAT fault probe has SD lifecycle callbacks", false);
+        return;
+    };
+    // SAFETY: The managed SD volume has been unmounted and owns no open files.
+    let started = !fat::is_mounted(MOUNT) && unsafe { startup() };
+    logger.record("FAT fault probe starts the SD driver", started);
+    if started {
+        probe_partial_io_on_sd(logger);
+        // SAFETY: Shut down only after the borrowed alias has been unmounted.
+        let stopped = !fat::is_mounted(FAULT_MOUNT) && unsafe { shutdown() };
+        logger.record("FAT fault probe shuts down the SD driver", stopped);
+    }
+}
+
+fn probe_partial_io_on_sd(logger: &mut ProbeLogger) {
+    let mounted = mount_fault_sd();
+    logger.record("FAT mounts the SD interface with one-shot faults", mounted);
+    if !mounted {
+        return;
+    }
+
+    let mut seed = [0x24; 2 * SECTOR_BYTES];
+    seed[SECTOR_BYTES..].copy_from_slice(&FAULT_PATTERN);
+    let file = fat::FatFile::create_new(FAULT_FILE);
+    let owned = file.is_ok();
+    let seeded = file.is_ok_and(|mut file| {
+        let write = file.write(&seed);
+        let close = file.close();
+        write == Ok(seed.len()) && close.is_ok()
+    });
+    logger.record("FAT prepares two distinct data sectors", seeded);
+    let checked = seeded && check_partial_callbacks(logger, &seed).is_some();
+    logger.record(
+        "FAT registered partial I/O callbacks open and close",
+        checked,
+    );
+
+    // Reload from the medium to check that the prefix and retry both persist.
+    let unmounted = fat::unmount(FAULT_MOUNT).is_ok();
+    let remounted = unmounted && mount_fault_sd();
+    let persisted = remounted
+        && checked
+        && fat::FatFile::open(FAULT_FILE).is_ok_and(|mut file| {
+            let mut data = [0; 2 * SECTOR_BYTES];
+            let read = file.read(&mut data);
+            let close = file.close();
+            read == Ok(data.len())
+                && close.is_ok()
+                && data[..SECTOR_BYTES] == [0x46; SECTOR_BYTES]
+                && data[SECTOR_BYTES..] == [0x58; SECTOR_BYTES]
+        });
+    logger.record(
+        "FAT partial write and retry persist across remount",
+        persisted,
+    );
+    let removed = owned && (remounted || !unmounted) && fat::remove_file(FAULT_FILE).is_ok();
+    let clean = fat::is_mounted(FAULT_MOUNT) && fat::unmount(FAULT_MOUNT).is_ok();
+    logger.record(
+        "FAT fault fixture is removed and the mount is closed",
+        removed && clean,
+    );
+}
+
+fn check_partial_callbacks(logger: &mut ProbeLogger, seed: &[u8; 2 * SECTOR_BYTES]) -> Option<()> {
+    use ogc_sysbase::{
+        EIO, O_RDWR, SEEK_CUR, SEEK_SET, current_reent, device_op_tab, errno, set_reent_errno,
+    };
+
+    // SAFETY: The table remains live until the caller unmounts the volume.
+    let ops = unsafe { device_op_tab(FAULT_FILE)?.as_ref()? };
+    let (open, read, write, seek, close) = (
+        ops.open_r?,
+        ops.read_r?,
+        ops.write_r?,
+        ops.seek_r?,
+        ops.close_r?,
+    );
+    let mut storage = [0u64; 16];
+    if ops.struct_size > core::mem::size_of_val(&storage) {
+        return None;
+    }
+    let handle = storage.as_mut_ptr().cast();
+    let reent = current_reent();
+    let mut bytes = [0xa5; 2 * SECTOR_BYTES + 1];
+    // SAFETY: The callbacks use aligned handle storage sized above, the
+    // current thread's reentrancy state, and buffers valid for each count.
+    unsafe {
+        if open(reent, handle, FAULT_FILE.as_ptr(), O_RDWR, 0) < 0 {
+            return None;
+        }
+        set_reent_errno(reent, 0);
+        FAIL_READ.store(true, Ordering::Relaxed);
+        let got = read(reent, handle, bytes.as_mut_ptr().cast(), bytes.len());
+        let error = errno();
+        let injected = !FAIL_READ.swap(false, Ordering::Relaxed);
+        let position = seek(reent, handle, 0, SEEK_CUR);
+        logger.note_i32("FAT fault read errno", error);
+        logger.record(
+            "FAT partial read returns the prefix and EIO before EOF",
+            injected
+                && got == SECTOR_BYTES as isize
+                && error == EIO
+                && position == SECTOR_BYTES as i64
+                && bytes[..SECTOR_BYTES] == seed[..SECTOR_BYTES]
+                && bytes[SECTOR_BYTES..] == [0xa5; SECTOR_BYTES + 1],
+        );
+        set_reent_errno(reent, 0);
+        let got = read(reent, handle, bytes.as_mut_ptr().cast(), SECTOR_BYTES);
+        logger.record(
+            "FAT read retry resumes at the failed sector",
+            got == SECTOR_BYTES as isize && errno() == 0 && bytes[..SECTOR_BYTES] == FAULT_PATTERN,
+        );
+
+        let at_start = seek(reent, handle, 0, SEEK_SET) == 0;
+        let mut data = [0x46; 2 * SECTOR_BYTES];
+        data[SECTOR_BYTES..].copy_from_slice(&REJECTED_WRITE);
+        set_reent_errno(reent, 0);
+        FAIL_WRITE.store(true, Ordering::Relaxed);
+        let got = write(reent, handle, data.as_ptr().cast(), data.len());
+        let error = errno();
+        let injected = !FAIL_WRITE.swap(false, Ordering::Relaxed);
+        let position = seek(reent, handle, 0, SEEK_CUR);
+        logger.note_i32("FAT fault write errno", error);
+        logger.record(
+            "FAT partial write returns the prefix and EIO",
+            at_start
+                && injected
+                && got == SECTOR_BYTES as isize
+                && error == EIO
+                && position == SECTOR_BYTES as i64,
+        );
+        let got = read(reent, handle, bytes.as_mut_ptr().cast(), SECTOR_BYTES);
+        let old_sector = got == SECTOR_BYTES as isize && bytes[..SECTOR_BYTES] == FAULT_PATTERN;
+        let repositioned = seek(reent, handle, position, SEEK_SET) == SECTOR_BYTES as i64;
+        logger.record(
+            "FAT failed sector retains its original bytes before retry",
+            old_sector && repositioned,
+        );
+        set_reent_errno(reent, 0);
+        let replacement = [0x58u8; SECTOR_BYTES];
+        let got = write(
+            reent,
+            handle,
+            replacement.as_ptr().cast(),
+            replacement.len(),
+        );
+        logger.record(
+            "FAT write retry resumes at the failed sector",
+            got == SECTOR_BYTES as isize
+                && errno() == 0
+                && seek(reent, handle, 0, SEEK_CUR) == (2 * SECTOR_BYTES) as i64,
+        );
+        (close(reent, handle) == 0).then_some(())
+    }
 }
 
 fn probe_blockfs_fat_route(logger: &mut ProbeLogger) {
@@ -582,22 +797,38 @@ fn probe_blockfs_fat_route(logger: &mut ProbeLogger) {
     );
     let created = match fat::FatFile::create_new(PROBE_FILE) {
         Ok(mut file) => {
-            let write = file.write(b"blockfs-fat");
+            let write = file.write(&METADATA_PAYLOAD);
             let closed = file.close();
-            write == Ok(11) && closed.is_ok()
+            write == Ok(METADATA_PAYLOAD.len()) && closed.is_ok()
         }
         Err(_) => false,
     };
     let readback = created
         && fat::FatFile::open(PROBE_FILE).is_ok_and(|mut file| {
-            let mut bytes = [0; 11];
+            let mut bytes = [0; METADATA_PAYLOAD.len()];
             let read = file.read(&mut bytes);
             let closed = file.close();
-            read == Ok(11) && bytes == *b"blockfs-fat" && closed.is_ok()
+            read == Ok(bytes.len()) && bytes == METADATA_PAYLOAD && closed.is_ok()
         });
     if created {
         probe_devoptab_root(logger);
-        probe_devoptab_metadata(logger);
+        let times = fat::set_times(PROBE_FILE, Some(946684800), Some(946730096));
+        let writable = check_devoptab_metadata(0o222);
+        logger.record(
+            "FAT registered stat paths agree on three logical sectors and writable mode",
+            writable.0,
+        );
+        logger.record(
+            "FAT registered stat paths report stored access and modification dates",
+            times.is_ok() && writable.1,
+        );
+        let set = fat::set_readonly(PROBE_FILE, true).is_ok();
+        let readonly = check_devoptab_metadata(0);
+        let restore = fat::set_readonly(PROBE_FILE, false).is_ok();
+        logger.record(
+            "FAT read-only file stat preserves size, blocks and dates and clears write bits",
+            set && readonly.0 && readonly.1 && restore,
+        );
     }
     let removed = created && fat::remove_file(PROBE_FILE).is_ok();
     logger.record(
@@ -657,7 +888,7 @@ fn probe_devoptab_root(logger: &mut ProbeLogger) {
                         break;
                     }
                     if filename.starts_with(b"libogc-fat-api-probe.tmp\0") {
-                        found = stat.st_size == 11;
+                        found = stat.st_size == METADATA_PAYLOAD.len() as i64;
                         break;
                     }
                 }
@@ -669,11 +900,9 @@ fn probe_devoptab_root(logger: &mut ProbeLogger) {
 }
 
 /// Compare registered metadata paths for the same owned file.
-fn probe_devoptab_metadata(logger: &mut ProbeLogger) {
+fn check_devoptab_metadata(write_bits: u32) -> (bool, bool) {
     use core::ptr::{from_mut, null_mut};
     use ogc_sysbase::{DirIter, O_RDONLY, Stat, device_op_tab, find_device};
-    // The file belongs to this probe. Use dates independent of the clock.
-    let times = fat::set_times(PROBE_FILE, Some(946684800), Some(946730096));
     let checked = (|| {
         let ops = unsafe { device_op_tab(PROBE_FILE)?.as_ref()? };
         let (open, close, fstat, stat) = (ops.open_r?, ops.close_r?, ops.fstat_r?, ops.stat_r?);
@@ -733,21 +962,22 @@ fn probe_devoptab_metadata(logger: &mut ProbeLogger) {
         let fields = |s: &Stat| (s.st_size, s.st_blocks, s.st_blksize, s.st_mode);
         let time_fields = |s: &Stat| (s.st_atim.tv_sec, s.st_mtim.tv_sec);
         Some((
-            path_ok && file_ok && dir_ok,
-            fields(&path_stat) == fields(&file_stat)
+            path_ok
+                && file_ok
+                && dir_ok
+                && fields(&path_stat) == fields(&file_stat)
                 && fields(&path_stat) == fields(&dir_stat)
-                && path_stat.st_size == 11,
-            time_fields(&path_stat) == (946684800, 946730096)
+                && path_stat.st_size == METADATA_PAYLOAD.len() as i64
+                && path_stat.st_blocks == 3
+                && path_stat.st_blksize == SECTOR_BYTES as i32
+                && path_stat.st_mode & 0o222 == write_bits,
+            path_ok
+                && file_ok
+                && dir_ok
+                && time_fields(&path_stat) == (946684800, 946730096)
                 && time_fields(&path_stat) == time_fields(&file_stat)
                 && time_fields(&path_stat) == time_fields(&dir_stat),
         ))
     })();
-    logger.record(
-        "FAT path, descriptor and directory stat agree on size, blocks and mode",
-        checked.is_some_and(|v| v.0 && v.1),
-    );
-    logger.record(
-        "FAT all registered stat paths report stored access and modification dates",
-        times.is_ok() && checked.is_some_and(|v| v.0 && v.2),
-    );
+    checked.unwrap_or_default()
 }
