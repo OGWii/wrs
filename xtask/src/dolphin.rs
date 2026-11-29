@@ -644,7 +644,7 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
         }
     }
     let usb_device = std::env::var("LIBOGC_DOLPHIN_USB_READ_DEVICE").ok();
-    validate_usb_read_selection(&options.probes, usb_device.as_deref())?;
+    validate_usb_passthrough_selection(&options.probes, usb_device.as_deref())?;
     validate_format_selection(&options, std::env::var_os(DOLPHIN_CARD_IMAGE_ENV).is_some())?;
     if options.disc_image.is_some() && options.probes.is_empty() {
         return Err("--disc-image requires an explicit --probe selection".to_string());
@@ -1210,13 +1210,18 @@ mod wpad_probe_selection_tests {
     }
 }
 
-fn validate_usb_read_selection(names: &[String], device: Option<&str>) -> Result<(), String> {
-    let read_probe = matches!(names, [name] if name == "usbstorage_transport_probe");
-    match (read_probe, device) {
-        (false, None) => Ok(()),
+fn validate_usb_passthrough_selection(
+    names: &[String],
+    device: Option<&str>,
+) -> Result<(), String> {
+    let requires_usb = matches!(names, [name] if name == "usbstorage_transport_probe");
+    let accepts_usb_passthrough =
+        matches!(names, [name] if name == "usbstorage_transport_probe" || name == "runtime_probe");
+    match (accepts_usb_passthrough, device) {
+        (_, None) if !requires_usb => Ok(()),
         (true, Some(value)) if value.len() == 9 && value.as_bytes()[4] == b':'
             && value.bytes().enumerate().all(|(i, b)| i == 4 || b.is_ascii_hexdigit()) => Ok(()),
-        _ => Err("USB passthrough requires only --probe usbstorage_transport_probe and LIBOGC_DOLPHIN_USB_READ_DEVICE=vvvv:pppp".to_string()),
+        _ => Err("USB passthrough requires only --probe usbstorage_transport_probe or --probe runtime_probe and LIBOGC_DOLPHIN_USB_READ_DEVICE=vvvv:pppp".to_string()),
     }
 }
 
@@ -1226,10 +1231,13 @@ mod usb_read_selection_tests {
     fn passthrough_requires_explicit_read_probe_and_valid_identifier() {
         let selected = vec!["usbstorage_transport_probe".to_string()];
         assert!(super::select_probes(&selected).is_ok());
-        assert!(super::validate_usb_read_selection(&selected, Some("14cd:1212")).is_ok());
-        assert!(super::validate_usb_read_selection(&[], Some("14cd:1212")).is_err());
-        assert!(super::validate_usb_read_selection(&selected, Some("bad")).is_err());
-        assert!(super::validate_usb_read_selection(&selected, None).is_err());
+        assert!(super::validate_usb_passthrough_selection(&selected, Some("14cd:1212")).is_ok());
+        let runtime = vec!["runtime_probe".to_string()];
+        assert!(super::validate_usb_passthrough_selection(&runtime, Some("046d:c52b")).is_ok());
+        assert!(super::validate_usb_passthrough_selection(&runtime, None).is_ok());
+        assert!(super::validate_usb_passthrough_selection(&[], Some("14cd:1212")).is_err());
+        assert!(super::validate_usb_passthrough_selection(&selected, Some("bad")).is_err());
+        assert!(super::validate_usb_passthrough_selection(&selected, None).is_err());
     }
 }
 
@@ -1588,9 +1596,9 @@ fn run_probe(
         spec.name,
         std::env::var_os("LIBOGC_DOLPHIN_RELAUNCH_METAL").is_some(),
     );
-    if spec.name == "usbstorage_transport_probe" {
-        let device = std::env::var("LIBOGC_DOLPHIN_USB_READ_DEVICE")
-            .map_err(|_| "USB read device was not set".to_string())?;
+    if matches!(spec.name, "usbstorage_transport_probe" | "runtime_probe")
+        && let Ok(device) = std::env::var("LIBOGC_DOLPHIN_USB_READ_DEVICE")
+    {
         arguments.extend([
             "-C".to_string(),
             format!("Dolphin.USBPassthrough.Devices={device}"),
