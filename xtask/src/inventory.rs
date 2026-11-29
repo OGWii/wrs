@@ -105,6 +105,7 @@ enum EvidenceScope {
     StmClosedPowerGuard,
     StmRebootBlocked,
     StmShutdownDolphin,
+    StdNetworkSnapshot,
     EsBootImportArguments,
     LaunchRejection,
     LaunchHandoff,
@@ -148,6 +149,7 @@ impl EvidenceScope {
             "stm-closed-power-guard" => Self::StmClosedPowerGuard,
             "stm-reboot-blocked" => Self::StmRebootBlocked,
             "stm-shutdown-dolphin" => Self::StmShutdownDolphin,
+            "std-network-snapshot" => Self::StdNetworkSnapshot,
             "es-boot-import-arguments" => Self::EsBootImportArguments,
             "launch-rejection" => Self::LaunchRejection,
             "launch-handoff" => Self::LaunchHandoff,
@@ -243,6 +245,9 @@ impl EvidenceScope {
             Self::StmShutdownDolphin => {
                 "The selected public STM API reached Dolphin 2609a modeled shutdown. The physical Wii power state remains unverified."
             }
+            Self::StdNetworkSnapshot => {
+                "UDP live-socket count and close-failure count pass in Dolphin. Other snapshot fields and physical Wii behavior remain unverified."
+            }
             Self::EsBootImportArguments => {
                 "Null and zero-length boot-import rejection only in Dolphin. Successful persistent boot import remains unverified until a disposable fixture and recovery path are qualified."
             }
@@ -308,7 +313,8 @@ impl EvidenceScope {
             | Self::LaunchHandoff
             | Self::LaunchHandoffArgs
             | Self::MenuHandoff
-            | Self::StmShutdownDolphin => "dolphin-partial",
+            | Self::StmShutdownDolphin
+            | Self::StdNetworkSnapshot => "dolphin-partial",
             Self::EsBootImportArguments => "unverified",
             Self::LaunchRejection => "unverified",
             Self::NoControllerAndInvalidArguments => "unverified",
@@ -2685,6 +2691,9 @@ mod tests {
         let stm_shutdown_scope = EvidenceScope::parse("stm-shutdown-dolphin").unwrap();
         assert_eq!(stm_shutdown_scope.classification("ios"), "dolphin-partial");
         assert!(stm_shutdown_scope.limitation().contains("physical Wii"));
+        let network_scope = EvidenceScope::parse("std-network-snapshot").unwrap();
+        assert_eq!(network_scope.classification("ios"), "dolphin-partial");
+        assert!(network_scope.limitation().contains("Other snapshot fields"));
         let stm_closed_scope = EvidenceScope::parse("stm-closed-power-guard").unwrap();
         assert_eq!(stm_closed_scope.classification("ios"), "unverified");
         assert!(

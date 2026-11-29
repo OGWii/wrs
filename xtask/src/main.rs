@@ -1457,6 +1457,12 @@ impl ProbeBuildMode {
                 Ok("reboot") => features.push_str(",ogc-system-probe/stm-success-reboot"),
                 Ok("standby") => features.push_str(",ogc-system-probe/stm-success-standby"),
                 Ok("idle") => features.push_str(",ogc-system-probe/stm-success-idle"),
+                Ok("try-standby") => features.push_str(
+                    ",ogc-system-probe/stm-success-standby,ogc-system-probe/stm-success-try",
+                ),
+                Ok("try-idle") => features.push_str(
+                    ",ogc-system-probe/stm-success-idle,ogc-system-probe/stm-success-try",
+                ),
                 _ => {}
             }
         }

@@ -1291,6 +1291,7 @@ ogc-lwp-driver,src/runtime.rs,futex_wake,3463,scheduler,hardware-probe,probes/lw
 ogc-std-runtime,src/lib.rs,__wii_std_futex_wait,247,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/futex_probe.rs,run
 ogc-std-runtime,src/lib.rs,__wii_std_futex_wake,275,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/futex_probe.rs,run
 ogc-std-runtime,src/lib.rs,runtime_snapshot,47,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/std_thread_lifecycle.rs,check_entry_and_arguments
+ogc-std-runtime,src/net.rs,network_snapshot,13,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/std_thread_lifecycle.rs,check_network_snapshot,runtime::network_snapshot,std-network-snapshot
 ogc-std-runtime,src/lib.rs,__wii_std_arguments,366,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/std_thread_lifecycle.rs,check_entry_and_arguments
 ogc-std-runtime,src/lib.rs,__wii_std_runtime_enter,302,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/std_thread_lifecycle.rs,check_entry_and_arguments
 ogc-std-runtime,src/lib.rs,__wii_std_runtime_cleanup,320,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/std_thread_lifecycle.rs,after_main
@@ -3291,9 +3292,9 @@ ogc-stm,src/lib.rs,try_init,296,ios,hardware-probe,probes/ogc-system-probe/src/s
 ogc-stm,src/lib.rs,close,427,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_close,stm::close
 ogc-stm,src/lib.rs,try_close,468,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_close,stm::try_close
 ogc-stm,src/lib.rs,shutdown_to_standby,476,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_success,stm::shutdown_to_standby,stm-shutdown-dolphin
-ogc-stm,src/lib.rs,try_shutdown_to_standby,495,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_close,stm::try_shutdown_to_standby,stm-closed-power-guard
+ogc-stm,src/lib.rs,try_shutdown_to_standby,495,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_success,stm::try_shutdown_to_standby,stm-shutdown-dolphin
 ogc-stm,src/lib.rs,shutdown_to_idle,499,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_success,stm::shutdown_to_idle,stm-shutdown-dolphin
-ogc-stm,src/lib.rs,try_shutdown_to_idle,521,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_close,stm::try_shutdown_to_idle,stm-closed-power-guard
+ogc-stm,src/lib.rs,try_shutdown_to_idle,521,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_success,stm::try_shutdown_to_idle,stm-shutdown-dolphin
 ogc-stm,src/lib.rs,reboot_system,545,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_success,stm::reboot_system,stm-reboot-blocked
 ogc-stm,src/lib.rs,try_reboot_system,564,ios,hardware-probe,probes/ogc-system-probe/src/stm_api_probe.rs,run_close,stm::try_reboot_system,stm-closed-power-guard
 ogc-ipc,src/lib.rs,validate_path,3421,ios,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_ipc_path_limits,ipc::validate_path

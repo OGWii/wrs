@@ -219,8 +219,33 @@ extern "C" fn after_main(status: i32) -> ! {
     }
 }
 
+fn check_network_snapshot(logger: &mut ProbeLogger) {
+    logger.section("STD NETWORK SNAPSHOT");
+    let before = runtime::network_snapshot();
+    let socket = match std::net::UdpSocket::bind("0.0.0.0:0") {
+        Ok(socket) => socket,
+        Err(error) => {
+            logger.note(&format!("UDP socket creation failed: {error}"));
+            logger.record("network snapshot tracks a live socket", false);
+            return;
+        }
+    };
+    let active = runtime::network_snapshot();
+    logger.record(
+        "network snapshot tracks a live socket",
+        active.live_sockets == before.live_sockets + 1,
+    );
+    drop(socket);
+    let after = runtime::network_snapshot();
+    logger.record(
+        "network snapshot tracks socket cleanup",
+        after.live_sockets == before.live_sockets && after.close_failures == before.close_failures,
+    );
+}
+
 pub fn run(logger: &mut ProbeLogger) {
     check_entry_and_arguments(logger);
+    check_network_snapshot(logger);
     MAIN_TLS.with(|value| value.0.set(0x51a7));
     std_thread_probe::run(logger);
 }

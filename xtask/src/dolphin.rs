@@ -606,9 +606,12 @@ pub(crate) fn preflight(root: &Path, args: &[String]) -> Result<(), String> {
 fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> Result<(), String> {
     let options = parse_options(args)?;
     if let Ok(api) = std::env::var("LIBOGC_DOLPHIN_STM_POWER_API") {
-        if !matches!(api.as_str(), "reboot" | "standby" | "idle") {
+        if !matches!(
+            api.as_str(),
+            "reboot" | "standby" | "idle" | "try-standby" | "try-idle"
+        ) {
             return Err(format!(
-                "LIBOGC_DOLPHIN_STM_POWER_API must be reboot, standby, or idle; got {api}"
+                "LIBOGC_DOLPHIN_STM_POWER_API must be reboot, standby, idle, try-standby, or try-idle; got {api}"
             ));
         }
         if options.probes.as_slice() != ["stm_api_probe"] {
@@ -3872,6 +3875,32 @@ mod tests {
         assert!(!stm_power_effect_observed("standby", probe, ios, None));
         assert!(!stm_power_effect_observed("standby", probe, ios, Some(1)));
         assert!(!stm_power_effect_observed("idle", probe, ios, Some(0)));
+        let try_probe = "STM_REQUEST_ISSUED api=try_shutdown_to_standby\n";
+        assert!(stm_power_effect_observed(
+            "try-standby",
+            try_probe,
+            ios,
+            Some(0)
+        ));
+        assert!(!stm_power_effect_observed(
+            "standby",
+            try_probe,
+            ios,
+            Some(0)
+        ));
+        assert!(!stm_power_effect_observed(
+            "try-idle",
+            try_probe,
+            ios,
+            Some(0)
+        ));
+        let idle_probe = "STM_REQUEST_ISSUED api=try_shutdown_to_idle\n";
+        assert!(stm_power_effect_observed(
+            "try-idle",
+            idle_probe,
+            ios,
+            Some(0)
+        ));
     }
 
     #[test]
@@ -4528,6 +4557,14 @@ fn stm_power_effect_observed(
             "STM_REQUEST_ISSUED api=shutdown_to_idle",
             "IOCTL_STM_IDLE or IOCTL_STM_SHUTDOWN received, shutting down",
         ),
+        "try-standby" => (
+            "STM_REQUEST_ISSUED api=try_shutdown_to_standby",
+            "IOCTL_STM_IDLE or IOCTL_STM_SHUTDOWN received, shutting down",
+        ),
+        "try-idle" => (
+            "STM_REQUEST_ISSUED api=try_shutdown_to_idle",
+            "IOCTL_STM_IDLE or IOCTL_STM_SHUTDOWN received, shutting down",
+        ),
         _ => return false,
     };
     if !probe_log.contains(marker) || !dolphin_log.contains(request) {
@@ -4541,7 +4578,9 @@ fn stm_power_effect_observed(
                     && line.contains("/title/00000001/00000002/content/")
             })
         }),
-        "standby" | "idle" => exit_code == Some(0) && dolphin_log.contains("Wii FS Cleanup:"),
+        "standby" | "idle" | "try-standby" | "try-idle" => {
+            exit_code == Some(0) && dolphin_log.contains("Wii FS Cleanup:")
+        }
         _ => false,
     }
 }

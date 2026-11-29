@@ -33,6 +33,7 @@ stm-api-probe = ["ogc-system-sys/stm-api-probe"]
 stm-success-reboot = ["stm-api-probe"]
 stm-success-standby = ["stm-api-probe"]
 stm-success-idle = ["stm-api-probe"]
+stm-success-try = []
 es-set-uid-probe = []
 ui-input-probe = ["agent-report", "dep:ogc-ui", "ogc-ui/controller-input", "ogc-ui/gx-backend"]
 

@@ -267,7 +267,7 @@ fn probe_blockfs_api(logger: &mut ProbeLogger, names: &[String]) {
     logger.record("blockfs opens an exFAT directory handle", directory.is_ok());
     let next = directory
         .as_mut()
-        .is_ok_and(|directory| directory.next().is_ok_and(|entry| entry.is_some()));
+        .is_ok_and(|directory| directory.next_entry().is_ok_and(|entry| entry.is_some()));
     logger.record("blockfs reads the next directory entry", next);
     drop(directory);
     logger.record(

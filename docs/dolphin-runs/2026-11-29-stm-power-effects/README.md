@@ -15,11 +15,20 @@ passing probe summary as proof of the requested system effect.
 | `reboot_system` | `9766602b489d5a88ef1dcf6ca9f04813b209c6e38904201d73ee2531549ecb96` | Dolphin logged `IOCTL_STM_HOTRESET`; the same probe continued and printed its summary. No System Menu boot followed. | **Unverified.** Request accepted by the emulator IOS, reboot destination not observed. |
 | `shutdown_to_standby` | `d09e54584ea76e1e04a3c22e3cd7f1caee60d870710e8d8e1f793965c07835a8` | Probe marker identifies standby; Dolphin logged its STM shutdown handler and exited with status 0 before the probe returned. | **Pass in Dolphin.** Emulator reached its shutdown state. |
 | `shutdown_to_idle` | `728b8b9dacd14018d3afb99424e98ad6dadbe667e89ae42c9bd076e05083ad5f` | Probe marker identifies idle; Dolphin logged its STM shutdown handler and exited with status 0 before the probe returned. | **Pass in Dolphin.** Emulator reached its shutdown state. |
+| `try_shutdown_to_standby` | `e3acc04cea77358083f510d972933525a9d14f1336719ca6ed7960785fe1f5b0` | Wrapper marker identifies standby; Dolphin logged its STM shutdown handler and exited with status 0. | **Pass in Dolphin.** Emulator reached its shutdown state. |
+| `try_shutdown_to_idle` | `3e3813370609841b5d81631339512dfabfca532fe186c6fca0375a8ddc22bc2f` | Wrapper marker identifies idle; Dolphin logged its STM shutdown handler and exited with status 0. | **Pass in Dolphin.** Emulator reached its shutdown state. |
 
 Dolphin uses one IOS log message for the idle and standby requests. The probe
 marker records which public Rust API was selected. This confirms each API path
 reached the emulator's modeled shutdown state. It does not show a physical Wii
 power-state transition. Physical power behavior stays open.
+
+The wrapper runs used `LIBOGC_DOLPHIN_STM_POWER_API=try-standby` and
+`try-idle` with the same runner and fresh private NAND copies. Their reports
+are `target/dolphin-validation/1795976540-e15c32665bea-11953` and
+`target/dolphin-validation/1795976555-e15c32665bea-12080`. The saved probe
+logs identify each selected public API. Each run used Dolphin 2609a and
+required its shutdown log and a clean exit.
 
 The reboot result stays open. The IOS log confirms the request, but that alone
 does not prove a reboot. The runner now reports this as `unverified`; it needs
