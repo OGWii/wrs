@@ -1,0 +1,125 @@
+{
+  "checkpoints": [],
+  "schema_version": 1,
+  "run_id": "1795908630-934321000",
+  "status": "error",
+  "error": {
+    "category": "report_timeout",
+    "message": "timed out after 125s waiting for Wii report; listener accepted 0 connection(s); last peer none",
+    "suggested_action": "The upload endpoint became reachable again, but that does not establish a reboot. Inspect capture images and report-network diagnostics.",
+    "exit_code": 5
+  },
+  "tool_version": "0.1.0",
+  "wii_ip": "192.168.2.4",
+  "host_ip": "192.168.2.1",
+  "report_port": 4298,
+  "destination": "tcp:192.168.2.4",
+  "dol_path": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/dev-report-ack.dol",
+  "dol_sha256": "ad5dacb562b9f6725f722783a1cc8b7dc31562d06a28dcfa0018b853b80a75ec",
+  "app_arguments": [
+    "--dev-probe-screen",
+    "--dev-probe-stall",
+    "--report-ack-v1"
+  ],
+  "transmitted_app_arguments": [
+    "--dev-probe-screen",
+    "--dev-probe-stall",
+    "--report-ack-v1",
+    "--report=192.168.2.1:4298",
+    "--run-id=1795908630-934321000",
+    "--build-id=ad5dacb562b9f6725f722783a1cc8b7dc31562d06a28dcfa0018b853b80a75ec",
+    "--warmup-frames=30",
+    "--sample-frames=120",
+    "--recovery-reset-ms=60000",
+    "--restart-after-probe"
+  ],
+  "started_unix_ms": 1795908630934,
+  "ended_unix_ms": 1795908756032,
+  "elapsed_ms": 125097,
+  "timeout_seconds": 125,
+  "readiness_checks": [
+    {
+      "name": "report_listener",
+      "passed": true,
+      "detail": "listening on 192.168.2.1:4298"
+    },
+    {
+      "name": "wii_upload_endpoint",
+      "passed": true,
+      "detail": "TCP upload connection to 192.168.2.4:4299 established and retained"
+    }
+  ],
+  "transfer": {
+    "original_bytes": 382528,
+    "transmitted_bytes": 123645,
+    "elapsed_ms": 0,
+    "compressed": true
+  },
+  "upload_endpoint_went_offline": true,
+  "upload_endpoint_returned": true,
+  "upload_endpoint_offline_ms": 1628,
+  "upload_endpoint_return_ms": 70201,
+  "restart_after_probe": true,
+  "report_log_bytes": 0,
+  "screen_text": "",
+  "screen_text_truncated": false,
+  "boot_progress": [],
+  "probe_checks": [],
+  "framebuffer_bytes": 0,
+  "framebuffer_width": 0,
+  "framebuffer_height": 0,
+  "probe_summary": null,
+  "probe_passes": null,
+  "probe_failures": null,
+  "probe_passed": false,
+  "probe_run_id": null,
+  "probe_build_id": null,
+  "performance": null,
+  "recovery_reset_ms": 60000,
+  "recovery_watchdog_status": null,
+  "recovery_boot_status": "upload_endpoint_returned_unverified",
+  "warmup_frames": 30,
+  "sample_frames": 120,
+  "hardware_id": null,
+  "artifacts": {
+    "directory": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795908630-934321000-192.168.2.4",
+    "result_json": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795908630-934321000-192.168.2.4/result.json",
+    "probe_log": null,
+    "raw_report": null,
+    "partial_report": null,
+    "progress_log": null,
+    "framebuffer_xfb": null,
+    "framebuffer_png": null,
+    "missing": [
+      "probe.log",
+      "report.wir",
+      "framebuffer.xfb",
+      "framebuffer.png",
+      "progress.jsonl"
+    ]
+  },
+  "launcher": {
+    "capture": "Capture unavailable (EasyCap list exit 0): No EasyCap 1c88:0007/003c devices found",
+    "exit_code": 5,
+    "readiness_after": {
+      "checks": [
+        {
+          "detail": "can bind 192.168.2.1:4298",
+          "name": "report_listener",
+          "passed": true
+        },
+        {
+          "detail": "TCP endpoint 192.168.2.4:4299 accepted a connection and a complete zero-length rejection request",
+          "name": "wii_upload_endpoint",
+          "passed": true
+        }
+      ],
+      "error": null,
+      "host_ip": "192.168.2.1",
+      "report_port": 4298,
+      "schema_version": 1,
+      "status": "ready",
+      "wii_ip": "192.168.2.4"
+    }
+  }
+}

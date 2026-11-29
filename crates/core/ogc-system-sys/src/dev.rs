@@ -7,13 +7,14 @@ use core::{
     fmt::{self, Write},
     sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering},
 };
-use ogc_network::{POLLERR, POLLHUP, POLLNVAL, POLLOUT, sys as net};
+use ogc_network::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, sys as net};
 #[path = "dev_stub.rs"]
 mod stub_evidence;
 
 const RUNNING: i32 = i32::MIN;
 const DEADLINE: i32 = i32::MIN + 1;
 const STUB_BYTES: usize = 0x1800;
+const FINAL_REPORT_ACK_TIMEOUT_MS: u64 = 1_000;
 struct Shared<T>(UnsafeCell<T>);
 // Access is protected by LOG_LOCK, or published once before thread creation.
 unsafe impl<T: Send> Sync for Shared<T> {}
@@ -31,6 +32,12 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 pub static OGC_DEV_STATE: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
 pub static OGC_DEV_REPORT_RESULT: AtomicI32 = AtomicI32::new(i32::MIN);
+/// Current report operation, updated before each network call.
+#[unsafe(no_mangle)]
+pub static OGC_DEV_REPORT_STAGE: AtomicU32 = AtomicU32::new(0);
+/// Result of the latest completed report operation.
+#[unsafe(no_mangle)]
+pub static OGC_DEV_REPORT_STEP_RESULT: AtomicI32 = AtomicI32::new(i32::MIN);
 /// Last completed entry stage. This is separate from OGC_DEV_STATE, whose
 /// existing values describe recovery arming and return, not application entry.
 /// 0=not entered, 1=entered, 2=system init returned, 3=arguments accepted,
@@ -205,6 +212,10 @@ fn now_ms() -> u64 {
 }
 fn pause() {
     lwp::sleep_ticks(lwp::TICKS_PER_SECOND / 50);
+}
+
+fn report_step(stage: u32) {
+    OGC_DEV_REPORT_STAGE.store(stage, Ordering::Release);
 }
 
 #[unsafe(no_mangle)]
@@ -407,8 +418,15 @@ fn checked(result: i32) -> Result<(), i32> {
 fn connect(identity: &Identity) -> Result<i32, i32> {
     // The development DOL boots directly, so initialize NWC24 and the IOS
     // socket service instead of assuming an HBC process already started them.
-    checked(net::net_init())?;
-    let socket = net::net_socket(net::AF_INET, net::SOCK_STREAM, net::IPPROTO_TCP);
+    report_step(1);
+    let initialized = net::net_init();
+    OGC_DEV_REPORT_STEP_RESULT.store(initialized, Ordering::Release);
+    report_step(2);
+    checked(initialized)?;
+    report_step(3);
+    // Select the default TCP protocol for an IPv4 stream socket.
+    let socket = net::net_socket(net::AF_INET, net::SOCK_STREAM, 0);
+    OGC_DEV_REPORT_STEP_RESULT.store(socket, Ordering::Release);
     if socket < 0 {
         let deinit = net::net_deinit();
         if deinit < 0 {
@@ -416,8 +434,8 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
         }
         return Err(socket);
     }
+    report_step(4);
     let result = (|| {
-        checked(net::net_fcntl(socket, net::F_SETFL, net::O_NONBLOCK))?;
         let mut address = net::SockaddrIn {
             sin_len: 16,
             sin_family: net::AF_INET as u8,
@@ -427,47 +445,17 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
             },
             sin_zero: [0; 8],
         };
+        // IOS can reject SO_ERROR. Connect in the report worker before
+        // enabling nonblocking writes. The recovery watchdog runs independently.
+        report_step(6);
         let code =
             unsafe { net::net_connect(socket, (&mut address as *mut net::SockaddrIn).cast(), 16) };
-        if code < 0 {
-            let started = now_ms();
-            loop {
-                let mut descriptor = net::PollSd {
-                    socket,
-                    events: POLLOUT as u32,
-                    revents: 0,
-                };
-                let count = unsafe { net::net_poll(&mut descriptor, 1, 0) };
-                checked(count)?;
-                if count > 0 {
-                    let mut error = 0i32;
-                    let mut length = 4;
-                    checked(unsafe {
-                        net::net_getsockopt(
-                            socket,
-                            net::SOL_SOCKET,
-                            net::SO_ERROR,
-                            (&mut error as *mut i32).cast(),
-                            &mut length,
-                        )
-                    })?;
-                    if length != 4 {
-                        return Err(-22);
-                    }
-                    if error != 0 {
-                        return Err(-error.abs());
-                    }
-                    if descriptor.revents & POLLOUT as u32 == 0 {
-                        return Err(code);
-                    }
-                    break;
-                }
-                if now_ms().wrapping_sub(started) >= 3000 {
-                    return Err(code);
-                }
-                pause();
-            }
-        }
+        OGC_DEV_REPORT_STEP_RESULT.store(code, Ordering::Release);
+        checked(code)?;
+        report_step(5);
+        let configured = net::net_fcntl(socket, net::F_SETFL, net::O_NONBLOCK);
+        OGC_DEV_REPORT_STEP_RESULT.store(configured, Ordering::Release);
+        checked(configured)?;
         Ok(())
     })();
     if let Err(error) = result {
@@ -481,20 +469,26 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
         }
         return Err(error);
     }
+    report_step(11);
     Ok(socket)
 }
-fn write_all(socket: i32, mut bytes: &[u8], started: u64) -> Result<(), i32> {
+fn write_all(socket: i32, mut bytes: &[u8], started: u64, segment: u32) -> Result<(), i32> {
     while !bytes.is_empty() {
+        let poll_stage = 20 + segment * 2;
+        report_step(poll_stage);
         let mut descriptor = net::PollSd {
             socket,
             events: POLLOUT as u32,
             revents: 0,
         };
-        checked(unsafe { net::net_poll(&mut descriptor, 1, 0) })?;
+        let ready = unsafe { net::net_poll(&mut descriptor, 1, 0) };
+        OGC_DEV_REPORT_STEP_RESULT.store(ready, Ordering::Release);
+        checked(ready)?;
         if descriptor.revents & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
             return Err(-32);
         }
         if descriptor.revents & POLLOUT as u32 != 0 {
+            report_step(poll_stage + 1);
             let count = unsafe {
                 net::net_send(
                     socket,
@@ -503,6 +497,7 @@ fn write_all(socket: i32, mut bytes: &[u8], started: u64) -> Result<(), i32> {
                     net::MSG_DONTWAIT,
                 )
             };
+            OGC_DEV_REPORT_STEP_RESULT.store(count, Ordering::Release);
             if count < 0 {
                 return Err(count);
             }
@@ -541,14 +536,25 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
                 let status = STATUS.load(Ordering::Acquire);
                 let started = now_ms();
                 if status != RUNNING {
+                    report_step(14);
+                    let mut final_segment = 4u32;
                     protocol::write_final_report(
                         identity,
                         &bytes[..length],
                         lost,
                         LOST_CONTENTION.load(Ordering::Relaxed),
                         status,
-                        |part| write_all(socket, part, started),
+                        |part| {
+                            let segment = final_segment;
+                            final_segment = final_segment.wrapping_add(1);
+                            write_all(socket, part, started, segment)
+                        },
                     )?;
+                    if identity.report_ack_required {
+                        report_step(38);
+                        wait_final_report_ack(socket)?;
+                        report_step(39);
+                    }
                     return Ok(());
                 }
                 if length > cursor || now_ms().wrapping_sub(heartbeat) >= 1000 {
@@ -559,10 +565,12 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
                             .as_slice()
                     };
                     let header = protocol::progress_header(identity, sequence, delta.len());
-                    write_all(socket, &header, started)?;
-                    write_all(socket, &identity.run[..identity.run_len], started)?;
-                    write_all(socket, &identity.build, started)?;
-                    write_all(socket, delta, started)?;
+                    report_step(12);
+                    write_all(socket, &header, started, 0)?;
+                    report_step(13);
+                    write_all(socket, &identity.run[..identity.run_len], started, 1)?;
+                    write_all(socket, &identity.build, started, 2)?;
+                    write_all(socket, delta, started, 3)?;
                     cursor = length;
                     sequence = sequence.wrapping_add(1);
                     heartbeat = now_ms();
@@ -576,4 +584,57 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
         capture(format_args!("FAIL dev socket cleanup error={close}\n"));
     }
     result.and(checked(close))
+}
+
+fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
+    let started = now_ms();
+    let mut acknowledgement = [0; protocol::FINAL_REPORT_ACK.len()];
+    let mut received = 0;
+    while now_ms().wrapping_sub(started) < FINAL_REPORT_ACK_TIMEOUT_MS {
+        let mut descriptor = net::PollSd {
+            socket,
+            events: POLLIN as u32,
+            revents: 0,
+        };
+        let ready = unsafe { net::net_poll(&mut descriptor, 1, 0) };
+        OGC_DEV_REPORT_STEP_RESULT.store(ready, Ordering::Release);
+        if ready < 0 {
+            return Err(ready);
+        }
+        if descriptor.revents & POLLIN as u32 != 0 {
+            let remaining = acknowledgement.len() - received;
+            // SAFETY: The destination covers the remaining acknowledgement
+            // bytes, and the socket is live until the reporter closes it.
+            let count = unsafe {
+                net::net_recv(
+                    socket,
+                    acknowledgement[received..].as_mut_ptr().cast(),
+                    remaining as i32,
+                    net::MSG_DONTWAIT,
+                )
+            };
+            OGC_DEV_REPORT_STEP_RESULT.store(count, Ordering::Release);
+            if count < 0 {
+                return Err(count);
+            }
+            if count == 0 {
+                return Err(-32);
+            }
+            if count as usize > remaining {
+                return Err(-22);
+            }
+            received += count as usize;
+            if received == acknowledgement.len() {
+                return if acknowledgement == protocol::FINAL_REPORT_ACK {
+                    Ok(())
+                } else {
+                    Err(-71)
+                };
+            }
+        } else if descriptor.revents & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
+            return Err(-32);
+        }
+        pause();
+    }
+    Err(-110)
 }

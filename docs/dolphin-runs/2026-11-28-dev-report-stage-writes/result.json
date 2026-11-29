@@ -1,0 +1,38 @@
+{
+  "dol": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/dev_wrapper_report_trace.dol",
+  "sha256": "97c8c39d2a7ed637eac84a9e4c62aacfed0c6e7a4aafb2ce73b4a83b6f221eff",
+  "deadline_ms": 10000,
+  "profile": "/Volumes/SSD/WiiDev/tmp/hbc-network-dev-recovery-2syt6do1",
+  "success": true,
+  "stub_identity": {
+    "sha256": "04e983c708c0b972692f82b08fc5c24c73d7a2cdcff058ef8432486644e0ddf5",
+    "size": 5216,
+    "elf_sha256": "0b311c50a2bd72b84983e88bbea77974101650ab1b86a4ade2bfd215c814703a",
+    "symbols": {
+      "_start": 2147489792,
+      "startup": 2147489808,
+      "real": 2147489864,
+      "virtual": 2147490184,
+      "_main": 2147493648,
+      "__sbss_start": 2147504128,
+      "__bss_end": 2147537984
+    },
+    "real_destination": 6216
+  },
+  "stub_execution_verified": false,
+  "hbc_return_verified": false,
+  "validation_scope": "caller-stub-restoration",
+  "armed_before_main": true,
+  "entry_stage": 6,
+  "entry_result": 0,
+  "caller_stub_saved": true,
+  "deadline_stop": "T0540:80007810;01:80471338;",
+  "probe_entered": true,
+  "exit_status": -124,
+  "state_at_deadline": 2,
+  "report_result": -68,
+  "stub_stop": "T0540:80001800;01:80471328;",
+  "recovery_state_after_finish": 3,
+  "caller_stub_restored": true,
+  "cleanup": "terminated"
+}

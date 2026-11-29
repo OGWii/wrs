@@ -8,6 +8,22 @@ compile_error!(
 extern crate alloc;
 
 use core::ffi::{CStr, c_char, c_void};
+#[cfg(ogc_dev)]
+use core::sync::atomic::{AtomicU32, Ordering};
+
+/// Current IOS step in development network initialization. Zero means idle.
+#[cfg(ogc_dev)]
+#[unsafe(no_mangle)]
+pub static OGC_NET_INIT_STAGE: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(ogc_dev)]
+fn trace_net_init_stage(stage: u32) {
+    OGC_NET_INIT_STAGE.store(stage, Ordering::Release);
+}
+
+#[cfg(not(ogc_dev))]
+#[inline]
+fn trace_net_init_stage(_: u32) {}
 
 mod ipc_cleanup;
 #[cfg(not(gamecube))]
@@ -657,6 +673,7 @@ mod wii_backend {
     }
 
     pub fn net_init() -> i32 {
+        trace_net_init_stage(1);
         match begin_net_init() {
             Ok(NetInitStart::AlreadyInitialized) => return 0,
             Ok(NetInitStart::Started) => {}
@@ -670,6 +687,7 @@ mod wii_backend {
     }
 
     fn net_init_locked() -> i32 {
+        trace_net_init_stage(2);
         if NET_IP_TOP_FD.load(Ordering::Acquire) >= 0 {
             NET_STATUS.store(0, Ordering::Release);
             return 0;
@@ -729,6 +747,7 @@ mod wii_backend {
         startup_network_ip(
             -ETIMEDOUT,
             || {
+                super::trace_net_init_stage(15);
                 run_cancellable_init_step(
                     || NET_INIT_ABORT.load(Ordering::Acquire),
                     || Ok(ip_top.ioctl(IOCTL_SO_STARTUP, IoctlBuffers::empty())),
@@ -736,6 +755,7 @@ mod wii_backend {
                 )
             },
             || {
+                super::trace_net_init_stage(16);
                 run_cancellable_init_step(
                     || NET_INIT_ABORT.load(Ordering::Acquire),
                     || Ok(ip_top.ioctl(IOCTL_SO_GETHOSTID, IoctlBuffers::empty())),
@@ -746,7 +766,12 @@ mod wii_backend {
         )
     }
 
+    // Development screen stages: 10 manage open, 11 link status, 12 IP-top
+    // open, 13 WC24 open, 14 WC24 startup, 15 socket startup, 16 host-ID
+    // query, 17 manage retry delay, 18 manage open after ENOENT, and 20
+    // initialized. A stage remains set while its IOS call waits.
     fn net_init_sequence() -> i32 {
+        super::trace_net_init_stage(10);
         let Ok(manage_path) = CStr::from_bytes_with_nul(MANAGE_PATH) else {
             return SOCKET_ERROR;
         };
@@ -759,10 +784,15 @@ mod wii_backend {
                 },
             ) {
                 Ok(fd) => break fd,
-                Err(ogc_ipc::IPC_ENOENT) => wait_network_startup_retry(),
+                Err(ogc_ipc::IPC_ENOENT) => {
+                    super::trace_net_init_stage(17);
+                    wait_network_startup_retry();
+                    super::trace_net_init_stage(18);
+                }
                 Err(rc) => return rc,
             }
         };
+        super::trace_net_init_stage(11);
         let mut link_status = NetworkStartupBuffer([0; 0x20]);
         let link = match run_cancellable_init_step(
             || NET_INIT_ABORT.load(Ordering::Acquire),
@@ -788,6 +818,7 @@ mod wii_backend {
         let Ok(ip_top_path) = CStr::from_bytes_with_nul(IP_TOP_PATH) else {
             return SOCKET_ERROR;
         };
+        super::trace_net_init_stage(12);
         let ip_top = match run_cancellable_init_step(
             || NET_INIT_ABORT.load(Ordering::Acquire),
             || open_file(ip_top_path, 0),
@@ -798,6 +829,7 @@ mod wii_backend {
             Ok(fd) => fd,
             Err(rc) => return rc,
         };
+        super::trace_net_init_stage(13);
         let Ok(wc24_path) = CStr::from_bytes_with_nul(WC24_REQUEST_PATH) else {
             super::ipc_cleanup::after_failure(ip_top.close());
             return SOCKET_ERROR;
@@ -818,6 +850,7 @@ mod wii_backend {
 
         let mut wc24_result = SOCKET_ERROR;
         for attempt in 0..MAX_NWC24_STARTUP_RETRIES {
+            super::trace_net_init_stage(14);
             let mut response = NetworkStartupBuffer([0; 0x20]);
             let rc = match run_cancellable_init_step(
                 || NET_INIT_ABORT.load(Ordering::Acquire),
@@ -871,6 +904,7 @@ mod wii_backend {
         let raw_fd = ip_top.raw();
         lwip::set_network_top_fd(raw_fd);
         NET_IP_TOP_FD.store(raw_fd, Ordering::Release);
+        super::trace_net_init_stage(20);
         0
     }
 

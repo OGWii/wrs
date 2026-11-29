@@ -22,6 +22,9 @@ pub static OGC_DEV_PROBE_ENTERED: AtomicBool = AtomicBool::new(false);
 unsafe extern "C" {
     static OGC_DEV_STATE: core::sync::atomic::AtomicU32;
     static OGC_DEV_REPORT_RESULT: AtomicI32;
+    static OGC_DEV_REPORT_STAGE: core::sync::atomic::AtomicU32;
+    static OGC_DEV_REPORT_STEP_RESULT: AtomicI32;
+    static OGC_NET_INIT_STAGE: core::sync::atomic::AtomicU32;
     static OGC_DEV_ENTRY_STAGE: core::sync::atomic::AtomicU32;
     static OGC_DEV_ENTRY_RESULT: AtomicI32;
     static OGC_DEV_RESET_SEQUENCE: core::sync::atomic::AtomicU32;
@@ -238,7 +241,7 @@ unsafe fn reset_progress(stage: u32, priority: u32, result: i32) {
         write!(
             console,
             "\x1b[1;1H\x1b[2KRecovery probe (2x text)\n\
-             \x1b[2KRecovery={} report={}\n\
+             \x1b[2KR{} P{:08x} S{} N{:02} E{:08x}\n\
              \x1b[2KEntry stage={} result={}\n\
              \x1b[2KReset #{} event={}\n\
              \x1b[2KStep={} result={}\n\
@@ -252,6 +255,9 @@ unsafe fn reset_progress(stage: u32, priority: u32, result: i32) {
              \x1b[2K{:08x}{:08x}{:08x} err={}\n",
             OGC_DEV_STATE.load(Ordering::Acquire),
             OGC_DEV_REPORT_RESULT.load(Ordering::Acquire),
+            OGC_DEV_REPORT_STAGE.load(Ordering::Acquire),
+            OGC_NET_INIT_STAGE.load(Ordering::Acquire),
+            OGC_DEV_REPORT_STEP_RESULT.load(Ordering::Acquire),
             OGC_DEV_ENTRY_STAGE.load(Ordering::Acquire),
             OGC_DEV_ENTRY_RESULT.load(Ordering::Acquire),
             OGC_DEV_RESET_SEQUENCE.load(Ordering::Acquire),

@@ -6,6 +6,8 @@ extern crate std;
 use core::fmt;
 
 pub const LOG_CAPACITY: usize = 16 * 1024;
+pub const FINAL_REPORT_ACK_FLAG: u16 = 1 << 3;
+pub const FINAL_REPORT_ACK: [u8; 4] = *b"WIA1";
 
 /// Report identity validated by [`parse`]. Direct construction must preserve
 /// its run length, ASCII identity fields, endpoint and deadline invariants.
@@ -17,6 +19,7 @@ pub struct Identity {
     pub run_len: usize,
     pub build: [u8; 64],
     pub deadline_ms: u32,
+    pub report_ack_required: bool,
 }
 
 pub fn parse(args: &[&str]) -> Result<Identity, &'static str> {
@@ -24,6 +27,7 @@ pub fn parse(args: &[&str]) -> Result<Identity, &'static str> {
     let mut run = None;
     let mut build = None;
     let mut deadline = None;
+    let mut report_ack_required = false;
     for arg in args {
         if let Some(v) = arg.strip_prefix("--report=") {
             if endpoint.replace(v).is_some() {
@@ -41,6 +45,11 @@ pub fn parse(args: &[&str]) -> Result<Identity, &'static str> {
             && deadline.replace(v).is_some()
         {
             return Err("duplicate recovery deadline");
+        } else if *arg == "--report-ack-v1" {
+            if report_ack_required {
+                return Err("duplicate report acknowledgment option");
+            }
+            report_ack_required = true;
         }
     }
     let (address, port) = parse_report_endpoint(endpoint.ok_or("missing report endpoint")?)?;
@@ -68,6 +77,7 @@ pub fn parse(args: &[&str]) -> Result<Identity, &'static str> {
         run_len: run.len(),
         build: [0; 64],
         deadline_ms,
+        report_ack_required,
     };
     identity.run[..run.len()].copy_from_slice(run.as_bytes());
     identity.build.copy_from_slice(build.as_bytes());
@@ -153,7 +163,13 @@ pub fn final_header(identity: &Identity, length: usize, truncated: bool) -> [u8;
     let mut out = [0; 156];
     out[..4].copy_from_slice(b"WIR2");
     out[4..6].copy_from_slice(&2u16.to_be_bytes());
-    out[6..8].copy_from_slice(&u16::from(truncated).to_be_bytes());
+    let flags = u16::from(truncated)
+        | if identity.report_ack_required {
+            FINAL_REPORT_ACK_FLAG
+        } else {
+            0
+        };
+    out[6..8].copy_from_slice(&flags.to_be_bytes());
     out[8..12].copy_from_slice(&(length as u32).to_be_bytes());
     out[24..28].copy_from_slice(&36u32.to_be_bytes());
     out[28..28 + identity.run_len].copy_from_slice(&identity.run[..identity.run_len]);
@@ -331,6 +347,27 @@ mod tests {
             parse(&["--report=x", "--report=y"]),
             Err("duplicate report endpoint")
         );
+    }
+
+    #[test]
+    fn final_report_acknowledgment_is_opt_in_and_rejects_duplicates() {
+        let args = [
+            "--report=192.168.2.1:4298",
+            "--run-id=dev-1",
+            "--build-id=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--recovery-reset-ms=30000",
+            "--report-ack-v1",
+        ];
+        let id = parse(&args).unwrap();
+        assert!(id.report_ack_required);
+        let header = final_header(&id, 0, false);
+        assert_eq!(header[6..8], FINAL_REPORT_ACK_FLAG.to_be_bytes());
+
+        let duplicate = [
+            args[0], args[1], args[2], args[3], args[4], args[4],
+        ];
+        assert_eq!(parse(&duplicate), Err("duplicate report acknowledgment option"));
+        assert!(!identity().report_ack_required);
     }
     #[test]
     fn identity_rejects_invalid_and_duplicate_fields() {

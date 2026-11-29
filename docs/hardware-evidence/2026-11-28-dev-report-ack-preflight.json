@@ -1,0 +1,33 @@
+{
+  "dol": {
+    "path": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/dev-report-ack.dol",
+    "size_bytes": 382528,
+    "sha256": "ad5dacb562b9f6725f722783a1cc8b7dc31562d06a28dcfa0018b853b80a75ec",
+    "build_features": "development runtime, no application features",
+    "source_revision": "cf3cad6147ef6fb88ada0a725cb59e963d98a343",
+    "source_changes": "Development reporter ACK, network stage trace, probe screen diagnostics"
+  },
+  "readiness": {
+    "checks": [
+      {
+        "detail": "can bind 192.168.2.1:4298",
+        "name": "report_listener",
+        "passed": true
+      },
+      {
+        "detail": "TCP endpoint 192.168.2.4:4299 accepted a connection and a complete zero-length rejection request",
+        "name": "wii_upload_endpoint",
+        "passed": true
+      }
+    ],
+    "error": null,
+    "host_ip": "192.168.2.1",
+    "report_port": 4298,
+    "schema_version": 1,
+    "status": "ready",
+    "wii_ip": "192.168.2.4"
+  },
+  "capture_error": "No EasyCap 1c88:0007/003c devices found",
+  "exit_status": 1,
+  "upload_attempted": false
+}

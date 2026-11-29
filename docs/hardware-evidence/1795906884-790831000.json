@@ -1,0 +1,507 @@
+{
+  "checkpoints": [],
+  "schema_version": 1,
+  "run_id": "1795906884-790831000",
+  "status": "error",
+  "error": {
+    "category": "report_error",
+    "message": "read report: Connection reset by peer (os error 54)",
+    "suggested_action": "Inspect the partial report artifact and check the Wii network link.",
+    "exit_code": 6
+  },
+  "tool_version": "0.1.0",
+  "wii_ip": "192.168.2.4",
+  "host_ip": "192.168.2.1",
+  "report_port": 4298,
+  "destination": "tcp:192.168.2.4",
+  "dol_path": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/dev_wrapper_report_blocking_connect.dol",
+  "dol_sha256": "430f0079415388bef7a1521eacdb388a58d280490d750ef650e2e2e45bea63e7",
+  "app_arguments": [
+    "--dev-probe-screen",
+    "--dev-probe-stall"
+  ],
+  "transmitted_app_arguments": [
+    "--dev-probe-screen",
+    "--dev-probe-stall",
+    "--report=192.168.2.1:4298",
+    "--run-id=1795906884-790831000",
+    "--build-id=430f0079415388bef7a1521eacdb388a58d280490d750ef650e2e2e45bea63e7",
+    "--warmup-frames=30",
+    "--sample-frames=120",
+    "--recovery-reset-ms=60000",
+    "--restart-after-probe"
+  ],
+  "started_unix_ms": 1795906884790,
+  "ended_unix_ms": 1795906946641,
+  "elapsed_ms": 61850,
+  "timeout_seconds": 100,
+  "readiness_checks": [
+    {
+      "name": "report_listener",
+      "passed": true,
+      "detail": "listening on 192.168.2.1:4298"
+    },
+    {
+      "name": "wii_upload_endpoint",
+      "passed": true,
+      "detail": "TCP upload connection to 192.168.2.4:4299 established and retained"
+    }
+  ],
+  "transfer": {
+    "original_bytes": 378176,
+    "transmitted_bytes": 121394,
+    "elapsed_ms": 0,
+    "compressed": true
+  },
+  "upload_endpoint_went_offline": true,
+  "upload_endpoint_returned": false,
+  "upload_endpoint_offline_ms": 1260,
+  "upload_endpoint_return_ms": null,
+  "restart_after_probe": true,
+  "report_log_bytes": 0,
+  "screen_text": "INFO dev system init returned\nINFO dev_recovery=armed deadline_ms=60000 loader_stub=true\nINFO dev application entry ready\nINFO development wrapper probe entered main\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\nINFO dev report worker alive; application progress not measured\n",
+  "screen_text_truncated": false,
+  "boot_progress": [
+    {
+      "sequence": 1,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev system init returned\nINFO dev_recovery=armed deadline_ms=60000 loader_stub=true\nINFO dev application entry ready\nINFO development wrapper probe entered main\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 2,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 3,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 4,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 5,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 6,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 7,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 8,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 9,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 10,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 11,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 12,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 13,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 14,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 15,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 16,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 17,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 18,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 19,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 20,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 21,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 22,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 23,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 24,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 25,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 26,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 27,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 28,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 29,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 30,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 31,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 32,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 33,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 34,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 35,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 36,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 37,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 38,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 39,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 40,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 41,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 42,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 43,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 44,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 45,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 46,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 47,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 48,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 49,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 50,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 51,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    }
+  ],
+  "probe_checks": [],
+  "framebuffer_bytes": 0,
+  "framebuffer_width": 0,
+  "framebuffer_height": 0,
+  "probe_summary": null,
+  "probe_passes": null,
+  "probe_failures": null,
+  "probe_passed": false,
+  "probe_run_id": null,
+  "probe_build_id": null,
+  "performance": null,
+  "recovery_reset_ms": 60000,
+  "recovery_watchdog_status": null,
+  "recovery_boot_status": "not_returned",
+  "warmup_frames": 30,
+  "sample_frames": 120,
+  "hardware_id": null,
+  "artifacts": {
+    "directory": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795906884-790831000-192.168.2.4",
+    "result_json": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795906884-790831000-192.168.2.4/result.json",
+    "probe_log": null,
+    "raw_report": null,
+    "partial_report": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795906884-790831000-192.168.2.4/report-partial.wir",
+    "progress_log": "/Volumes/SSD/WiiDev/tmp/wii-runs/1795906884-790831000-192.168.2.4/progress.jsonl",
+    "framebuffer_xfb": null,
+    "framebuffer_png": null,
+    "missing": [
+      "probe.log",
+      "report.wir",
+      "framebuffer.xfb",
+      "framebuffer.png"
+    ]
+  }
+}
