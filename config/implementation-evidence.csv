@@ -3275,7 +3275,8 @@ ogc-system,src/lib.rs,sync_sram,1640,compatibility-forwarder,hardware-probe,prob
 ogc-si,src/lib.rs,init,17,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/input_probe.rs,probe_pad_low_level_state,ogc_si::init
 ogc-video-sys,src/lib.rs,set_next_right_framebuffer,1104,hardware,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_video_framebuffer_updates,raw_video::set_next_right_framebuffer
 ogc-cache,src/lib.rs,l2_enhance,652,hardware,hardware-probe,probes/ogc-system-probe/src/bus_probe.rs,probe_l2_enhance,cache::l2_enhance
-ogc-irq,src/lib.rs,dispatch_pending,71,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_irq_dispatch_pending,irq::dispatch_pending,no-pending-interrupt
+ogc-irq,src/lib.rs,dispatch_pending,71,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/video_probe.rs,dispatch_pending_gx_token,irq::dispatch_pending,dolphin-partial
+ogc-irq-sys,src/lib.rs,k_irq_dispatch_pending,791,hardware,hardware-probe,probes/ogc-system-probe/src/video_probe.rs,dispatch_pending_gx_token,irq::sys::k_irq_dispatch_pending,dolphin-partial
 ogc-network,src/lib.rs,as_sockaddr_mut_ptr,238,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_socket_address_layout,address.as_sockaddr_mut_ptr
 ogc-network,src/lib.rs,socket_address_len,241,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_socket_address_layout,network::Sockaddr::socket_address_len
 ogc-lwp,src/lib.rs,raw,169,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_lwp_sync_handles,mutex.raw

@@ -1883,6 +1883,8 @@ fn probe_gx_canvas_dimensions(logger: &mut ProbeLogger, rmode: *mut video::GxrMo
         gp_fifo.pad[..4] == expected_address && gp_fifo.pad[8..12] == expected_size,
     );
 
+    probe_pending_gx_token_dispatch(logger);
+
     // SAFETY: `rmode` is the live preferred mode initialized above, and this
     // probe owns the GX FIFO for the duration of the canvas check.
     let (width, height) = unsafe { ((*rmode).fb_width, (*rmode).efb_height) };
@@ -1971,6 +1973,176 @@ fn probe_gx_canvas_dimensions(logger: &mut ProbeLogger, rmode: *mut video::GxrMo
     probe_gx_metric_registers(logger);
     probe_gx_light_and_pixel_state(logger);
     probe_gx_unverified_apis(logger);
+}
+
+fn probe_pending_gx_token_dispatch(logger: &mut ProbeLogger) {
+    use ogc_gx as gx;
+    use ogc_irq as irq;
+    use ogc_lwp::sys as lwp;
+
+    const PI_CAUSE: *const u32 = 0xcc00_3000usize as *const u32;
+    const PETOKEN_CAUSE: u32 = 1 << 9;
+    const WAIT_LIMIT_TICKS: u64 = 60_750_000;
+    const WRAPPER_TOKEN: u16 = 0x4a31;
+    const RAW_TOKEN: u16 = 0x6c52;
+    const NORMAL_TOKEN: u16 = 0x2d73;
+
+    logger.report_step("GX pending draw-sync interrupt dispatch");
+    let drained = unsafe { gx::finish_frame_and_wait() };
+    logger.record("GX dispatch initial FIFO drain", drained);
+    if !drained {
+        return;
+    }
+
+    let previous_callback = gx::set_draw_sync_callback(Some(probe_gx_token_callback));
+    let original_mask = irq::sys::mask();
+    let token_mask = 1 << irq::IRQ_PI_PETOKEN;
+    logger.record(
+        "GX draw-sync interrupt source is enabled",
+        original_mask & token_mask != 0,
+    );
+
+    let wrapper_result = if original_mask & token_mask != 0 {
+        dispatch_pending_gx_token(logger, "public", WRAPPER_TOKEN, false)
+    } else {
+        None
+    };
+    let raw_result = if original_mask & token_mask != 0 {
+        dispatch_pending_gx_token(logger, "raw", RAW_TOKEN, true)
+    } else {
+        None
+    };
+
+    let wrapper_delivered = wrapper_result.is_some_and(|result| result);
+    let raw_delivered = raw_result.is_some_and(|result| result);
+
+    GX_TOKEN_COUNT.store(0, Ordering::Release);
+    GX_LAST_TOKEN.store(0, Ordering::Release);
+    gx::set_draw_sync(NORMAL_TOKEN);
+    let start = lwp::now_ticks();
+    while GX_TOKEN_COUNT.load(Ordering::Acquire) == 0
+        && lwp::now_ticks().wrapping_sub(start) < WAIT_LIMIT_TICKS
+    {
+        core::hint::spin_loop();
+    }
+    let normal_count = GX_TOKEN_COUNT.load(Ordering::Acquire);
+    let normal_token = GX_LAST_TOKEN.load(Ordering::Acquire);
+    let normal_cause = unsafe { core::ptr::read_volatile(PI_CAUSE) } & PETOKEN_CAUSE;
+    logger.record(
+        "GX fresh draw-sync token completes after normal IRQ delivery",
+        normal_count == 1 && normal_token == u32::from(NORMAL_TOKEN) && normal_cause == 0,
+    );
+
+    let restored_callback = gx::set_draw_sync_callback(previous_callback);
+    let callback_restored = match restored_callback {
+        Some(callback) => core::ptr::fn_addr_eq(
+            callback,
+            probe_gx_token_callback as unsafe extern "C" fn(u16),
+        ),
+        None => false,
+    };
+    logger.record("GX draw-sync callback restored", callback_restored);
+    logger.record(
+        "GX public and raw pending dispatch cases completed",
+        wrapper_delivered && raw_delivered,
+    );
+}
+
+fn dispatch_pending_gx_token(
+    logger: &mut ProbeLogger,
+    dispatch_name: &str,
+    token: u16,
+    raw_dispatch: bool,
+) -> Option<bool> {
+    use ogc_gx as gx;
+    use ogc_irq as irq;
+    use ogc_lwp::sys as lwp;
+
+    const PI_CAUSE: *const u32 = 0xcc00_3000usize as *const u32;
+    const PETOKEN_CAUSE: u32 = 1 << 9;
+    const WAIT_LIMIT_TICKS: u64 = 60_750_000;
+    const HIGH_PRIORITY_IRQS: [u32; 8] = [
+        irq::IRQ_PI_ERROR,
+        irq::IRQ_PI_DEBUG,
+        irq::IRQ_MEM0,
+        irq::IRQ_MEM1,
+        irq::IRQ_MEM2,
+        irq::IRQ_MEM3,
+        irq::IRQ_MEMADDRESS,
+        irq::IRQ_PI_RSW,
+    ];
+    let priority_mask = HIGH_PRIORITY_IRQS
+        .into_iter()
+        .fold(1 << irq::IRQ_PI_VI, |mask, id| mask | 1 << id);
+
+    let original_mask = irq::sys::mask();
+    let token_mask = 1 << irq::IRQ_PI_PETOKEN;
+    if original_mask & token_mask == 0 {
+        return None;
+    }
+
+    GX_TOKEN_COUNT.store(0, Ordering::Release);
+    GX_LAST_TOKEN.store(0, Ordering::Release);
+    let irq_state = irq::irq_disable();
+
+    gx::set_draw_sync(token);
+    let start = lwp::now_ticks();
+    while unsafe { core::ptr::read_volatile(PI_CAUSE) } & PETOKEN_CAUSE == 0
+        && lwp::now_ticks().wrapping_sub(start) < WAIT_LIMIT_TICKS
+    {
+        core::hint::spin_loop();
+    }
+
+    let pending = unsafe { core::ptr::read_volatile(PI_CAUSE) } & PETOKEN_CAUSE != 0;
+    let held = GX_TOKEN_COUNT.load(Ordering::Acquire) == 0;
+    logger.record(
+        &alloc::format!("GX {dispatch_name} token interrupt became pending with CPU IRQs disabled"),
+        pending && held,
+    );
+
+    let competing_mask = original_mask & priority_mask;
+    irq::disable(competing_mask);
+    let dispatched = pending
+        && if raw_dispatch {
+            irq::sys::k_irq_dispatch_pending()
+        } else {
+            irq::dispatch_pending()
+        };
+    let count_after_dispatch = GX_TOKEN_COUNT.load(Ordering::Acquire);
+    let token_after_dispatch = GX_LAST_TOKEN.load(Ordering::Acquire);
+    let cause_after_dispatch = unsafe { core::ptr::read_volatile(PI_CAUSE) } & PETOKEN_CAUSE;
+    logger.record(
+        &alloc::format!("GX {dispatch_name} dispatcher invokes selected token handler once"),
+        dispatched && count_after_dispatch == 1 && token_after_dispatch == u32::from(token),
+    );
+    logger.record(
+        &alloc::format!("GX {dispatch_name} token handler acknowledges PE cause"),
+        dispatched && cause_after_dispatch == 0,
+    );
+
+    irq::enable(competing_mask);
+    irq::irq_restore(irq_state);
+
+    let retrace = video::wait_vsync_timeout_us(RETRACE_WAIT_TIMEOUT_US);
+    let count_after_restore = GX_TOKEN_COUNT.load(Ordering::Acquire);
+    logger.record(
+        &alloc::format!("GX {dispatch_name} callback is not repeated after IRQ restore"),
+        retrace && count_after_restore == 1,
+    );
+    logger.record(
+        &alloc::format!("GX {dispatch_name} original IRQ mask is restored"),
+        irq::sys::mask() == original_mask,
+    );
+    Some(
+        dispatched
+            && pending
+            && held
+            && count_after_dispatch == 1
+            && token_after_dispatch == u32::from(token)
+            && cause_after_dispatch == 0
+            && count_after_restore == 1
+            && irq::sys::mask() == original_mask,
+    )
 }
 
 fn probe_gx_unverified_apis(logger: &mut ProbeLogger) {
