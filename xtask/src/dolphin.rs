@@ -23,6 +23,69 @@ const CAPTURE_COMPLETE: &str = "OGC_DOLPHIN_CAPTURE_COMPLETE";
 const USB_GECKO_FIRST_PORT: u16 = 0xd6ec;
 const USB_GECKO_PORT_ATTEMPTS: u16 = 11;
 const DOLPHIN_CARD_IMAGE_ENV: &str = "LIBOGC_DOLPHIN_CARD_IMAGE";
+const ES_SET_UID_TMD_SHA256: &str =
+    "f84e20c6e30d6dfe77002a66260d4fce42888d3e567cbb81b1990cee6e2effb4";
+
+fn verify_es_set_uid_fixture(content_dir: &Path) -> Result<(), String> {
+    let tmd_path = content_dir.join("title.tmd");
+    let tmd = fs::read(&tmd_path).map_err(|err| format!("{}: {err}", tmd_path.display()))?;
+    let tmd_hash = format!("{:x}", Sha256::digest(&tmd));
+    if tmd_hash != ES_SET_UID_TMD_SHA256 {
+        return Err(format!(
+            "ES set_uid fixture TMD hash mismatch: expected {ES_SET_UID_TMD_SHA256}, got {tmd_hash}"
+        ));
+    }
+    verify_tmd_contents(content_dir, &tmd)
+}
+
+fn verify_tmd_contents(content_dir: &Path, tmd: &[u8]) -> Result<(), String> {
+    let signature_type = tmd
+        .get(..4)
+        .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()))
+        .ok_or_else(|| "TMD has no signature type".to_string())?;
+    let body_offset = match signature_type {
+        0x0001_0000 => 0x240,
+        0x0001_0001 => 0x140,
+        0x0001_0002 => 0x80,
+        _ => {
+            return Err(format!(
+                "unsupported TMD signature type {signature_type:#x}"
+            ));
+        }
+    };
+    let count_offset = body_offset + 0x9e;
+    let count_bytes = tmd
+        .get(count_offset..count_offset + 2)
+        .ok_or_else(|| "HBC TMD has no content count".to_string())?;
+    let content_count = usize::from(u16::from_be_bytes(count_bytes.try_into().unwrap()));
+    let content_offset = body_offset + 0xa4;
+    let required_size = content_offset
+        .checked_add(content_count.saturating_mul(0x24))
+        .ok_or_else(|| "HBC TMD content table size overflow".to_string())?;
+    if content_count == 0 || tmd.len() < required_size {
+        return Err("HBC TMD content table is incomplete".to_string());
+    }
+    for index in 0..content_count {
+        let offset = content_offset + index * 0x24;
+        let record = &tmd[offset..offset + 0x24];
+        let content_id = u32::from_be_bytes(record[..4].try_into().unwrap());
+        let declared_size = u64::from_be_bytes(record[8..16].try_into().unwrap());
+        let expected_hash = &record[16..36];
+        let path = content_dir.join(format!("{content_id:08x}.app"));
+        let content = fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        if content.len() as u64 != declared_size {
+            return Err(format!(
+                "{} size mismatch: TMD says {declared_size}, file has {}",
+                path.display(),
+                content.len()
+            ));
+        }
+        if Sha1::digest(&content).as_slice() != expected_hash {
+            return Err(format!("{} SHA-1 does not match the TMD", path.display()));
+        }
+    }
+    Ok(())
+}
 const GAMECUBE_CARD_BLOCK_SIZE: u64 = 8192;
 
 #[derive(Clone, Copy)]
@@ -542,6 +605,41 @@ pub(crate) fn preflight(root: &Path, args: &[String]) -> Result<(), String> {
 
 fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> Result<(), String> {
     let options = parse_options(args)?;
+    if let Ok(api) = std::env::var("LIBOGC_DOLPHIN_STM_POWER_API") {
+        if !matches!(api.as_str(), "reboot" | "standby" | "idle") {
+            return Err(format!(
+                "LIBOGC_DOLPHIN_STM_POWER_API must be reboot, standby, or idle; got {api}"
+            ));
+        }
+        if options.probes.as_slice() != ["stm_api_probe"] {
+            return Err(
+                "LIBOGC_DOLPHIN_STM_POWER_API requires only --probe stm_api_probe".to_string(),
+            );
+        }
+        if options.no_build {
+            return Err(
+                "successful STM power probes require a fresh build; remove --no-build".to_string(),
+            );
+        }
+    }
+    if let Ok(operation) = std::env::var("LIBOGC_DOLPHIN_ES_OPERATION") {
+        if operation != "set_uid" {
+            return Err(format!(
+                "LIBOGC_DOLPHIN_ES_OPERATION supports only set_uid at this time; got {operation}"
+            ));
+        }
+        if options.probes.as_slice() != ["general_probe"] {
+            return Err(
+                "LIBOGC_DOLPHIN_ES_OPERATION requires only --probe general_probe".to_string(),
+            );
+        }
+        if options.no_build {
+            return Err(
+                "successful ES operation probes require a fresh build; remove --no-build"
+                    .to_string(),
+            );
+        }
+    }
     let usb_device = std::env::var("LIBOGC_DOLPHIN_USB_READ_DEVICE").ok();
     validate_usb_read_selection(&options.probes, usb_device.as_deref())?;
     validate_format_selection(&options, std::env::var_os(DOLPHIN_CARD_IMAGE_ENV).is_some())?;
@@ -1367,6 +1465,12 @@ fn run_probe(
     };
     let mut nand_copy = NandProfileCopy::new(user_dir.join("Wii"));
     copy_nand(nand_source, &nand_copy.path)?;
+    if spec.name == "general_probe"
+        && std::env::var("LIBOGC_DOLPHIN_ES_OPERATION").as_deref() == Ok("set_uid")
+    {
+        let content = nand_copy.path.join("title/00010001/4f484243/content");
+        verify_es_set_uid_fixture(&content)?;
+    }
     let private_sd = media
         .sd_image
         .map(|source| {
@@ -1927,6 +2031,61 @@ fn run_probe(
         {
             status = "fail";
             detail = "relaunch handoff evidence incomplete or guest reported failure".to_string();
+        }
+    }
+    if spec.name == "stm_api_probe"
+        && let Ok(api) = std::env::var("LIBOGC_DOLPHIN_STM_POWER_API")
+    {
+        if matches!(completion, Completion::Exited(_))
+            && stm_power_effect_observed(&api, &probe_log, &dolphin_log, exit_code)
+            && pages_valid
+            && page_capture_error.is_none()
+        {
+            status = "pass";
+            detail = match api.as_str() {
+                "reboot" => {
+                    "observed a subsequent System Menu boot after STM hot reset".to_string()
+                }
+                "standby" => {
+                    "Dolphin IOS accepted STM standby and the emulator exited cleanly".to_string()
+                }
+                "idle" => "Dolphin IOS accepted STM idle shutdown and the emulator exited cleanly"
+                    .to_string(),
+                _ => "STM power effect observed".to_string(),
+            };
+        } else {
+            status = "unverified";
+            detail = match api.as_str() {
+                "reboot" => {
+                    "STM hot reset was requested, but no System Menu boot destination was observed"
+                        .to_string()
+                }
+                _ => "STM shutdown request was not followed by a verified Dolphin shutdown state"
+                    .to_string(),
+            };
+        }
+    }
+    if spec.name == "general_probe"
+        && std::env::var("LIBOGC_DOLPHIN_ES_OPERATION").as_deref() == Ok("set_uid")
+    {
+        let effect = probe_log
+            .lines()
+            .any(|line| line == "PASS ISFS reads exact HBC TMD bytes after set_uid refresh")
+            && probe_log.lines().any(|line| {
+                line == "PASS ISFS access changes from denied to allowed after set_uid"
+            });
+        if effect && status == "pass" {
+            detail =
+                "ES set_uid changed ISFS access and the resulting TMD bytes matched the fixture"
+                    .to_string();
+        } else {
+            status = "unverified";
+            detail = if probe_log.contains("ES_SET_UID_EFFECT_UNVERIFIED") {
+                "Dolphin IOS rejected set_uid for the verified installed title; no success effect was observed".to_string()
+            } else {
+                "set_uid did not demonstrate an ISFS access change and matching TMD read"
+                    .to_string()
+            };
         }
     }
     if std::env::var_os("LIBOGC_DOLPHIN_IPC_BOUNDS").is_some()
@@ -3482,6 +3641,37 @@ fn unix_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn tmd_fixture_check_requires_exact_content_size_and_sha1() {
+        use sha2::Digest;
+
+        let root = std::env::temp_dir().join(format!(
+            "xtask-tmd-fixture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let data = b"abc";
+        let mut tmd = vec![0; 0x80 + 0xa4 + 0x24];
+        tmd[..4].copy_from_slice(&0x0001_0002u32.to_be_bytes());
+        tmd[0x80 + 0x9e..0x80 + 0xa0].copy_from_slice(&1u16.to_be_bytes());
+        let record = 0x80 + 0xa4;
+        tmd[record..record + 4].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        tmd[record + 8..record + 16].copy_from_slice(&(data.len() as u64).to_be_bytes());
+        tmd[record + 16..record + 36].copy_from_slice(&sha1::Sha1::digest(data));
+        std::fs::write(root.join("title.tmd"), &tmd).unwrap();
+        let content = root.join("12345678.app");
+        std::fs::write(&content, data).unwrap();
+
+        assert!(super::verify_tmd_contents(&root, &tmd).is_ok());
+        std::fs::write(&content, b"abd").unwrap();
+        assert!(super::verify_tmd_contents(&root, &tmd).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn relaunch_api_selection_accepts_only_built_probe_variants() {
         assert_eq!(super::selected_relaunch_api(None), Ok("c"));
         assert_eq!(super::selected_relaunch_api(Some("c")), Ok("c"));
@@ -3671,6 +3861,48 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn stm_shutdown_needs_ios_acceptance_and_clean_emulator_exit() {
+        let probe = "STM_REQUEST_ISSUED api=shutdown_to_standby\n";
+        let ios = "IOCTL_STM_IDLE or IOCTL_STM_SHUTDOWN received, shutting down\nWii FS Cleanup:";
+        assert!(stm_power_effect_observed("standby", probe, ios, Some(0)));
+        assert!(!stm_power_effect_observed("standby", probe, ios, None));
+        assert!(!stm_power_effect_observed("standby", probe, ios, Some(1)));
+        assert!(!stm_power_effect_observed("idle", probe, ios, Some(0)));
+    }
+
+    #[test]
+    fn stm_reboot_needs_a_system_menu_boot_after_the_request() {
+        let probe = "STM_REQUEST_ISSUED api=reboot_system\n";
+        let ios = "IOCTL_STM_HOTRESET\n";
+        let no_destination = "Booting from executable: stm_api_probe.dol\n";
+        let destination = format!(
+            "{ios}{no_destination}Booting from executable: /title/00000001/00000002/content/0000000a.app\n"
+        );
+        assert!(!stm_power_effect_observed("reboot", probe, ios, Some(0)));
+        assert!(!stm_power_effect_observed(
+            "reboot",
+            probe,
+            no_destination,
+            Some(0)
+        ));
+        let earlier_destination = format!(
+            "Booting from executable: /title/00000001/00000002/content/0000000a.app\n{ios}{no_destination}"
+        );
+        assert!(!stm_power_effect_observed(
+            "reboot",
+            probe,
+            &earlier_destination,
+            Some(0)
+        ));
+        assert!(stm_power_effect_observed(
+            "reboot",
+            probe,
+            &destination,
+            Some(0)
+        ));
+    }
 
     #[test]
     fn card_hotplug_boot_arguments_select_the_opt_in_probe() {
@@ -4275,5 +4507,39 @@ mod tests {
         assert!(error.contains("not a raw GameCube memory card image"));
         assert!(!root.join("profile/GC/MemoryCardA.USA.raw").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+fn stm_power_effect_observed(
+    api: &str,
+    probe_log: &str,
+    dolphin_log: &str,
+    exit_code: Option<i32>,
+) -> bool {
+    let (marker, request) = match api {
+        "reboot" => ("STM_REQUEST_ISSUED api=reboot_system", "IOCTL_STM_HOTRESET"),
+        "standby" => (
+            "STM_REQUEST_ISSUED api=shutdown_to_standby",
+            "IOCTL_STM_IDLE or IOCTL_STM_SHUTDOWN received, shutting down",
+        ),
+        "idle" => (
+            "STM_REQUEST_ISSUED api=shutdown_to_idle",
+            "IOCTL_STM_IDLE or IOCTL_STM_SHUTDOWN received, shutting down",
+        ),
+        _ => return false,
+    };
+    if !probe_log.contains(marker) || !dolphin_log.contains(request) {
+        return false;
+    }
+
+    match api {
+        "reboot" => dolphin_log.split_once(request).is_some_and(|(_, after)| {
+            after.lines().any(|line| {
+                line.contains("Booting from executable:")
+                    && line.contains("/title/00000001/00000002/content/")
+            })
+        }),
+        "standby" | "idle" => exit_code == Some(0) && dolphin_log.contains("Wii FS Cleanup:"),
+        _ => false,
     }
 }

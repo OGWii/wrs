@@ -1,6 +1,13 @@
 use crate::probe_support::ProbeLogger;
 use ogc_stm as stm;
 
+#[cfg(any(
+    all(feature = "stm-success-reboot", feature = "stm-success-standby"),
+    all(feature = "stm-success-reboot", feature = "stm-success-idle"),
+    all(feature = "stm-success-standby", feature = "stm-success-idle")
+))]
+compile_error!("select only one successful STM power request per Dolphin run");
+
 #[cfg(not(feature = "stm-api-probe"))]
 unsafe extern "C" fn probe_event_handler(_event: u32) {}
 
@@ -33,7 +40,14 @@ pub fn run(logger: &mut ProbeLogger) {
     logger.record("STM try LED mode call accepts mode zero", try_led);
 }
 
-#[cfg(feature = "stm-api-probe")]
+#[cfg(all(
+    feature = "stm-api-probe",
+    not(any(
+        feature = "stm-success-reboot",
+        feature = "stm-success-standby",
+        feature = "stm-success-idle"
+    ))
+))]
 pub fn run_close(logger: &mut ProbeLogger) {
     logger.section("STM CLOSE API PROBE");
 
@@ -123,4 +137,47 @@ pub fn run_close(logger: &mut ProbeLogger) {
         "STM try idle preserves the closed-interface error",
         idle_try == Err(stm::ErrorCode::new(stm::STM_ENOTINIT)),
     );
+}
+
+#[cfg(any(
+    feature = "stm-success-reboot",
+    feature = "stm-success-standby",
+    feature = "stm-success-idle"
+))]
+pub fn run_success(logger: &mut ProbeLogger) {
+    logger.section("STM SUCCESSFUL POWER REQUEST PROBE");
+    let initialized = stm::init();
+    logger.note_i32("STM init before selected power request", initialized);
+    if initialized <= 0 {
+        logger.record("STM opens before selected power request", false);
+        return;
+    }
+
+    let name = if cfg!(feature = "stm-success-reboot") {
+        "reboot_system"
+    } else if cfg!(feature = "stm-success-standby") {
+        "shutdown_to_standby"
+    } else {
+        "shutdown_to_idle"
+    };
+    logger.note(match name {
+        "reboot_system" => "STM_REQUEST_ISSUED api=reboot_system",
+        "shutdown_to_standby" => "STM_REQUEST_ISSUED api=shutdown_to_standby",
+        _ => "STM_REQUEST_ISSUED api=shutdown_to_idle",
+    });
+    let result = if cfg!(feature = "stm-success-reboot") {
+        stm::reboot_system()
+    } else if cfg!(feature = "stm-success-standby") {
+        stm::shutdown_to_standby()
+    } else {
+        stm::shutdown_to_idle()
+    };
+
+    logger.note_i32("STM selected request result", result);
+    logger.note(match name {
+        "reboot_system" => "STM_EFFECT_PENDING api=reboot_system",
+        "shutdown_to_standby" => "STM_EFFECT_PENDING api=shutdown_to_standby",
+        _ => "STM_EFFECT_PENDING api=shutdown_to_idle",
+    });
+    logger.record("STM selected request was accepted", result == 0);
 }

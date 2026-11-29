@@ -18,6 +18,8 @@ pub fn run(logger: &mut ProbeLogger) {
     probe_es_open_content(logger);
     probe_es_crypto_inputs(logger);
     probe_es_crypto_vector(logger);
+    #[cfg(feature = "es-set-uid-probe")]
+    probe_es_set_uid_effect(logger);
     probe_wpad_speaker_encoder(logger);
     probe_bluetooth_idle_host(logger);
     probe_break_callback(logger);
@@ -56,6 +58,90 @@ pub fn run(logger: &mut ProbeLogger) {
         "console footer write",
         crate::probe_support::screen_write(b"general probe uses direct runtime calls\n").is_ok(),
     );
+}
+
+#[cfg(feature = "es-set-uid-probe")]
+fn probe_es_set_uid_effect(logger: &mut ProbeLogger) {
+    const HOME_BREW_CHANNEL: u64 = 0x0001_0001_4f48_4243;
+    const TMD_SIZE: usize = 556;
+    #[repr(align(32))]
+    struct Aligned<const N: usize>([u8; N]);
+
+    logger.section("ES SET UID EFFECT PROBE");
+    let initialized = es::init();
+    logger.note_i32("ES set_uid init", initialized);
+    if initialized != 0 {
+        logger.record("ES opens before set_uid", false);
+        return;
+    }
+
+    let path = c"/title/00010001/4f484243/content/title.tmd";
+    let before = ogc_filesystem::open(path, ogc_filesystem::ISFS_OPEN_READ);
+    let before_access = if let Ok(file) = before {
+        file.close() == 0
+    } else {
+        false
+    };
+    logger.note(if before_access {
+        "ISFS HBC TMD access before set_uid: allowed"
+    } else {
+        "ISFS HBC TMD access before set_uid: denied"
+    });
+
+    let mut reference = Aligned([0; TMD_SIZE]);
+    // SAFETY: the aligned buffer has the exact size of the matched HBC TMD.
+    let reference_result = unsafe {
+        es::get_stored_tmd(
+            HOME_BREW_CHANNEL,
+            reference.0.as_mut_ptr().cast(),
+            TMD_SIZE as u32,
+        )
+    };
+    logger.note_i32("ES stored HBC TMD result", reference_result);
+    if reference_result != 0 {
+        logger.record("ES reads the matched HBC TMD before set_uid", false);
+        let _ = es::close();
+        return;
+    }
+
+    let set_uid = es::set_uid(HOME_BREW_CHANNEL);
+    logger.note_i32("ES set_uid HBC result", set_uid);
+    if set_uid < 0 {
+        logger.note("ES_SET_UID_EFFECT_UNVERIFIED: IOS rejected the installed HBC title");
+        let _ = es::close();
+        return;
+    }
+    logger.record("ES set_uid accepts the installed HBC title", true);
+
+    let mut observed = Aligned([0; TMD_SIZE]);
+    let after = ogc_filesystem::open(path, ogc_filesystem::ISFS_OPEN_READ);
+    let after_read = after.and_then(|file| {
+        let result = file.read(&mut observed.0);
+        let close = file.close();
+        result.and_then(|count| if close == 0 { Ok(count) } else { Err(close) })
+    });
+    logger.note_i32(
+        "ISFS HBC TMD read after set_uid",
+        after_read
+            .map(|count| count as i32)
+            .unwrap_or_else(|error| error),
+    );
+    let exact_tmd = after_read == Ok(TMD_SIZE) && observed.0.as_slice() == reference.0.as_slice();
+    logger.record(
+        "ISFS reads exact HBC TMD bytes after set_uid refresh",
+        exact_tmd,
+    );
+    if !before_access {
+        logger.record(
+            "ISFS access changes from denied to allowed after set_uid",
+            exact_tmd,
+        );
+    } else {
+        logger.note(
+            "ISFS access was already allowed before set_uid; permission transition is unverified",
+        );
+    }
+    logger.record("ES closes after set_uid", es::close() == 0);
 }
 
 // Stock Dolphin rejects direct PPC identity verification. Exercise the actual

@@ -704,7 +704,20 @@ pub fn run_stm_api_probe_bin() -> i32 {
     configure_probe_app_dir("stm-api-probe");
     let mut logger = init_probe_logger();
     #[cfg(feature = "stm-api-probe")]
-    stm_api_probe::run_close(&mut logger);
+    {
+        #[cfg(any(
+            feature = "stm-success-reboot",
+            feature = "stm-success-standby",
+            feature = "stm-success-idle"
+        ))]
+        stm_api_probe::run_success(&mut logger);
+        #[cfg(not(any(
+            feature = "stm-success-reboot",
+            feature = "stm-success-standby",
+            feature = "stm-success-idle"
+        )))]
+        stm_api_probe::run_close(&mut logger);
+    }
     #[cfg(not(feature = "stm-api-probe"))]
     stm_api_probe::run(&mut logger);
     logger.summary();

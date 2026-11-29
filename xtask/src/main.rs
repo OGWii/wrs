@@ -1453,6 +1453,20 @@ impl ProbeBuildMode {
                 features.push(',');
             }
             features.push_str("ogc-system-probe/stm-api-probe");
+            match std::env::var("LIBOGC_DOLPHIN_STM_POWER_API").as_deref() {
+                Ok("reboot") => features.push_str(",ogc-system-probe/stm-success-reboot"),
+                Ok("standby") => features.push_str(",ogc-system-probe/stm-success-standby"),
+                Ok("idle") => features.push_str(",ogc-system-probe/stm-success-idle"),
+                _ => {}
+            }
+        }
+        if selected.is_some_and(|names| names.contains(&"general_probe"))
+            && std::env::var("LIBOGC_DOLPHIN_ES_OPERATION").as_deref() == Ok("set_uid")
+        {
+            if !features.is_empty() {
+                features.push(',');
+            }
+            features.push_str("ogc-system-probe/es-set-uid-probe");
         }
         (!features.is_empty()).then_some(features)
     }
