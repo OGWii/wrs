@@ -25,6 +25,15 @@ The reboot result stays open. The IOS log confirms the request, but that alone
 does not prove a reboot. The runner now reports this as `unverified`; it needs
 to observe a later System Menu boot before it can pass.
 
+The diagnostic rerun used `LIBOGC_DOLPHIN_STM_POWER_API=reboot` with the same
+Dolphin version and DOL hash. The only executable boot log was the initial
+probe boot. The IOS log then recorded `IOCTL_STM_HOTRESET`, and the probe
+reported a return value of 0 and completed its summary with 8 passes.
+[Dolphin 2609a's STM hot reset handler](https://github.com/dolphin-emu/dolphin/blob/2609a/Source/Core/Core/IOS/STM/STM.cpp#L17-L43)
+logs this request and returns without resetting the guest. Reboot effect
+verification requires a backend that performs hot reset and a verified
+destination boot image.
+
 The Rust methods match the pinned C input words and ioctl numbers:
 
 - `reboot_system`: ioctl `0x2001`, zero input word, 32-byte input and output.

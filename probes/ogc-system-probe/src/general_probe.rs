@@ -64,6 +64,7 @@ pub fn run(logger: &mut ProbeLogger) {
 fn probe_es_set_uid_effect(logger: &mut ProbeLogger) {
     const HOME_BREW_CHANNEL: u64 = 0x0001_0001_4f48_4243;
     const TMD_SIZE: usize = 556;
+    const ISFS_ACCESS_DENIED: i32 = -102;
     #[repr(align(32))]
     struct Aligned<const N: usize>([u8; N]);
 
@@ -76,17 +77,17 @@ fn probe_es_set_uid_effect(logger: &mut ProbeLogger) {
     }
 
     let path = c"/title/00010001/4f484243/content/title.tmd";
-    let before = ogc_filesystem::open(path, ogc_filesystem::ISFS_OPEN_READ);
-    let before_access = if let Ok(file) = before {
-        file.close() == 0
-    } else {
-        false
+    let before_result = match ogc_filesystem::open(path, ogc_filesystem::ISFS_OPEN_READ) {
+        Ok(file) => {
+            logger.record("ES closes the baseline ISFS file", file.close() == 0);
+            Ok(())
+        }
+        Err(error) => Err(error),
     };
-    logger.note(if before_access {
-        "ISFS HBC TMD access before set_uid: allowed"
-    } else {
-        "ISFS HBC TMD access before set_uid: denied"
-    });
+    logger.note_i32(
+        "ISFS HBC TMD open before set_uid",
+        before_result.err().unwrap_or(0),
+    );
 
     let mut reference = Aligned([0; TMD_SIZE]);
     // SAFETY: the aligned buffer has the exact size of the matched HBC TMD.
@@ -113,8 +114,15 @@ fn probe_es_set_uid_effect(logger: &mut ProbeLogger) {
     }
     logger.record("ES set_uid accepts the installed HBC title", true);
 
+    // A successful set_uid can close the shared ISFS descriptor.
+    let refreshed = ogc_filesystem::initialize();
+    logger.note_i32("ISFS initialize after set_uid", refreshed);
     let mut observed = Aligned([0; TMD_SIZE]);
-    let after = ogc_filesystem::open(path, ogc_filesystem::ISFS_OPEN_READ);
+    let after = if refreshed == 0 {
+        ogc_filesystem::open(path, ogc_filesystem::ISFS_OPEN_READ)
+    } else {
+        Err(refreshed)
+    };
     let after_read = after.and_then(|file| {
         let result = file.read(&mut observed.0);
         let close = file.close();
@@ -131,14 +139,14 @@ fn probe_es_set_uid_effect(logger: &mut ProbeLogger) {
         "ISFS reads exact HBC TMD bytes after set_uid refresh",
         exact_tmd,
     );
-    if !before_access {
+    if before_result == Err(ISFS_ACCESS_DENIED) {
         logger.record(
             "ISFS access changes from denied to allowed after set_uid",
             exact_tmd,
         );
     } else {
         logger.note(
-            "ISFS access was already allowed before set_uid; permission transition is unverified",
+            "ISFS baseline did not return access denied; permission transition is unverified",
         );
     }
     logger.record("ES closes after set_uid", es::close() == 0);

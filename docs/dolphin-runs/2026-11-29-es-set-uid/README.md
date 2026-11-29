@@ -28,3 +28,21 @@ INFO ES set_uid HBC result=-1017
 INFO ES_SET_UID_EFFECT_UNVERIFIED: IOS rejected the installed HBC title
 PASS summary passes=94 fails=0
 ```
+
+The diagnostic rerun used the same fixture and Dolphin version. Its DOL
+SHA-256 was
+`983b52935772a95e6536f9ba0deb02771941761ad27606edeab1796815bf7c23`.
+The runner enabled IOS_ES logging and recorded `unverified`:
+
+```text
+INFO ISFS HBC TMD open before set_uid=0
+INFO ES set_uid HBC result=-1017
+E[IOS_ES]: SetUID: Permission check failed with error -1017
+PASS summary passes=95 fails=0
+```
+
+[Dolphin 2609a ES checks the caller before looking up the target title](https://github.com/dolphin-emu/dolphin/blob/2609a/Source/Core/Core/IOS/ES/ES.cpp#L253-L307).
+A different target title by itself cannot resolve this rejection. The positive
+case needs an authorized caller and a title-owned file that returns ISFS
+access denied (`-102`) before the call. The probe now requires that exact
+error and initializes ISFS after a successful call before it checks the read.

@@ -2674,6 +2674,8 @@ fn dolphin_arguments(
         "-C".to_string(),
         "Logger.Logs.IOS_FS=True".to_string(),
         "-C".to_string(),
+        "Logger.Logs.IOS_ES=True".to_string(),
+        "-C".to_string(),
         "Logger.Logs.IOS_STM=True".to_string(),
         "-C".to_string(),
         "Dolphin.Core.SIDevice0=6".to_string(),
