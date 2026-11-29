@@ -1,0 +1,10 @@
+{"sequence":1,"stage":0,"stage_name":"unknown","text":"INFO acceptance network before system init\nINFO acceptance network before async init\nINFO acceptance network submission=0\nINFO acceptance network final=0\nINFO dev system init returned\nINFO dev_recovery=armed deadline_ms=10000 loader_stub=true\nINFO dev application entry ready\nINFO development wrapper probe entered main\n","truncated":false,"identity_verified":true}
+{"sequence":2,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":3,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":4,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":5,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":6,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":7,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":8,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":9,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}
+{"sequence":10,"stage":0,"stage_name":"unknown","text":"INFO dev report worker alive; application progress not measured\n","truncated":false,"identity_verified":true}

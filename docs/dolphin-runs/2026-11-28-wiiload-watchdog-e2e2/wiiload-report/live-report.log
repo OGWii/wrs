@@ -1,0 +1,27 @@
+1 INFO acceptance network before system init
+INFO acceptance network before async init
+INFO acceptance network submission=0
+INFO acceptance network final=0
+INFO dev system init returned
+INFO dev_recovery=armed deadline_ms=10000 loader_stub=true
+INFO dev application entry ready
+INFO development wrapper probe entered main
+
+2 INFO dev report worker alive; application progress not measured
+
+3 INFO dev report worker alive; application progress not measured
+
+4 INFO dev report worker alive; application progress not measured
+
+5 INFO dev report worker alive; application progress not measured
+
+6 INFO dev report worker alive; application progress not measured
+
+7 INFO dev report worker alive; application progress not measured
+
+8 INFO dev report worker alive; application progress not measured
+
+9 INFO dev report worker alive; application progress not measured
+
+10 INFO dev report worker alive; application progress not measured
+

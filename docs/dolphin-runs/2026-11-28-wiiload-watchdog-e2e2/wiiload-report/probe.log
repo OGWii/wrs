@@ -1,0 +1,14 @@
+INFO acceptance network before system init
+INFO acceptance network before async init
+INFO acceptance network submission=0
+INFO acceptance network final=0
+INFO dev system init returned
+INFO dev_recovery=armed deadline_ms=10000 loader_stub=true
+INFO dev application entry ready
+INFO development wrapper probe entered main
+FAIL dev application deadline expired
+INFO dev retained earlier result=-2147483647
+INFO dev main exit status=-124
+INFO dev log_lost_bytes=0 log_contention=0
+FAIL application return or development log loss
+FAIL summary passes=0 fails=1

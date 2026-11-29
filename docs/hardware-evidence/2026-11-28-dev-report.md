@@ -111,3 +111,26 @@ same DOL with a 60-second watchdog. The listener accepted zero report
 connections in 125 seconds. The upload port came back after 70.201 seconds
 and passed the final readiness check. This run did not reach the final
 report exchange. HBC identity and physical report delivery remain open.
+
+### Production Wiiload receiver in Dolphin
+
+The development probe DOL SHA-256 was
+`ad5dacb562b9f6725f722783a1cc8b7dc31562d06a28dcfa0018b853b80a75ec`.
+The extended recovery runner used the production Wiiload receiver and a
+private NAND copy. The [normal exit](../dolphin-runs/2026-11-28-wiiload-normal-e2e/result.json)
+saved 649 bytes and returned reporter result 0. The
+[watchdog exit](../dolphin-runs/2026-11-28-wiiload-watchdog-e2e2/result.json)
+saved a complete failure report and returned reporter result 0.
+Both checked run and build identities and restored the caller stub.
+
+The test receiver returned an [invalid acknowledgment](../dolphin-runs/2026-11-28-ack-invalid-e2e/result.json)
+and a [partial acknowledgment](../dolphin-runs/2026-11-28-ack-partial-e2e/result.json).
+The reporter returned -71 and -110, respectively. The existing
+[stalled finish](../dolphin-runs/2026-11-28-finish-wait-e2e/result.json),
+[send failure](../dolphin-runs/2026-11-28-report-disconnect-e2e/result.json),
+and [legacy normal exit](../dolphin-runs/2026-11-28-return-zero-e2e/result.json)
+cases restored the caller stub. Host CLI tests also verified that stale
+identity and a failed report write receive no acknowledgment.
+
+The Dolphin runner stops at the restored stub. It does not establish physical
+Wii recovery or delivery. `cargo xtask audit-stubs` reports 126 open entries.

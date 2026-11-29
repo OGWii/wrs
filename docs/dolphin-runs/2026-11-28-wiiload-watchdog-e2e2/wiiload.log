@@ -1,0 +1,28 @@
+report listener ready
+stage 1: INFO acceptance network before system init
+INFO acceptance network before async init
+INFO acceptance network submission=0
+INFO acceptance network final=0
+INFO dev system init returned
+INFO dev_recovery=armed deadline_ms=10000 loader_stub=true
+INFO dev application entry ready
+INFO development wrapper probe entered main
+
+stage 2: INFO dev report worker alive; application progress not measured
+
+stage 3: INFO dev report worker alive; application progress not measured
+
+stage 4: INFO dev report worker alive; application progress not measured
+
+stage 5: INFO dev report worker alive; application progress not measured
+
+stage 6: INFO dev report worker alive; application progress not measured
+
+stage 7: INFO dev report worker alive; application progress not measured
+
+stage 8: INFO dev report worker alive; application progress not measured
+
+stage 9: INFO dev report worker alive; application progress not measured
+
+stage 10: INFO dev report worker alive; application progress not measured
+

@@ -1,0 +1,165 @@
+{
+  "checkpoints": [],
+  "schema_version": 1,
+  "run_id": "network-dev-recovery",
+  "status": "failed",
+  "error": {
+    "category": "probe_failure",
+    "message": "probe reported failures or sent no passing summary",
+    "suggested_action": "Inspect probe.log and report.wir, then fix the reported probe failure.",
+    "exit_code": 7
+  },
+  "tool_version": "0.1.0",
+  "wii_ip": "",
+  "host_ip": "192.168.2.1",
+  "report_port": 4298,
+  "destination": "",
+  "dol_path": "",
+  "dol_sha256": null,
+  "app_arguments": [],
+  "transmitted_app_arguments": [],
+  "started_unix_ms": 1795912820709,
+  "ended_unix_ms": 1795912831574,
+  "elapsed_ms": 0,
+  "timeout_seconds": 60,
+  "readiness_checks": [],
+  "transfer": null,
+  "upload_endpoint_went_offline": false,
+  "upload_endpoint_returned": false,
+  "upload_endpoint_offline_ms": null,
+  "upload_endpoint_return_ms": null,
+  "restart_after_probe": false,
+  "report_log_bytes": 555,
+  "screen_text": "INFO acceptance network before system init\nINFO acceptance network before async init\nINFO acceptance network submission=0\nINFO acceptance network final=0\nINFO dev system init returned\nINFO dev_recovery=armed deadline_ms=10000 loader_stub=true\nINFO dev application entry ready\nINFO development wrapper probe entered main\nFAIL dev application deadline expired\nINFO dev retained earlier result=-2147483647\nINFO dev main exit status=-124\nINFO dev log_lost_bytes=0 log_contention=0\nFAIL application return or development log loss\nFAIL summary passes=0 fails=1\n",
+  "screen_text_truncated": false,
+  "boot_progress": [
+    {
+      "sequence": 1,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO acceptance network before system init\nINFO acceptance network before async init\nINFO acceptance network submission=0\nINFO acceptance network final=0\nINFO dev system init returned\nINFO dev_recovery=armed deadline_ms=10000 loader_stub=true\nINFO dev application entry ready\nINFO development wrapper probe entered main\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 2,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 3,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 4,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 5,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 6,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 7,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 8,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 9,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    },
+    {
+      "sequence": 10,
+      "stage": 0,
+      "stage_name": "unknown",
+      "text": "INFO dev report worker alive; application progress not measured\n",
+      "truncated": false,
+      "identity_verified": true
+    }
+  ],
+  "probe_checks": [
+    {
+      "status": "failed",
+      "label": "dev application deadline expired"
+    },
+    {
+      "status": "failed",
+      "label": "application return or development log loss"
+    }
+  ],
+  "framebuffer_bytes": 0,
+  "framebuffer_width": 0,
+  "framebuffer_height": 0,
+  "probe_summary": "FAIL summary passes=0 fails=1",
+  "probe_passes": 0,
+  "probe_failures": 1,
+  "probe_passed": false,
+  "probe_run_id": "network-dev-recovery",
+  "probe_build_id": "ad5dacb562b9f6725f722783a1cc8b7dc31562d06a28dcfa0018b853b80a75ec",
+  "performance": {
+    "elapsed_us": 0,
+    "frame_count": 0,
+    "heap_used_bytes": 0,
+    "warmup_frames": 0,
+    "sample_frames": 0,
+    "frame_time_average_us": 0,
+    "frame_time_min_us": 0,
+    "frame_time_max_us": 0
+  },
+  "recovery_reset_ms": null,
+  "recovery_watchdog_status": null,
+  "recovery_boot_status": null,
+  "warmup_frames": 0,
+  "sample_frames": 0,
+  "hardware_id": null,
+  "artifacts": {
+    "directory": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/docs/dolphin-runs/2026-11-28-wiiload-watchdog-e2e2/wiiload-report",
+    "result_json": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/docs/dolphin-runs/2026-11-28-wiiload-watchdog-e2e2/wiiload-report/result.json",
+    "probe_log": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/docs/dolphin-runs/2026-11-28-wiiload-watchdog-e2e2/wiiload-report/probe.log",
+    "raw_report": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/docs/dolphin-runs/2026-11-28-wiiload-watchdog-e2e2/wiiload-report/report.wir",
+    "partial_report": null,
+    "progress_log": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/docs/dolphin-runs/2026-11-28-wiiload-watchdog-e2e2/wiiload-report/progress.jsonl",
+    "framebuffer_xfb": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/docs/dolphin-runs/2026-11-28-wiiload-watchdog-e2e2/wiiload-report/framebuffer.xfb",
+    "framebuffer_png": null,
+    "missing": [
+      "framebuffer.png"
+    ]
+  }
+}
