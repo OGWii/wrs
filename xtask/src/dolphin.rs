@@ -95,6 +95,31 @@ struct ProbeSpec {
     input_pipe: bool,
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum InputPipeMode {
+    GameCubePad,
+    WiiRemote,
+}
+
+impl InputPipeMode {
+    fn config_file(self) -> &'static str {
+        match self {
+            Self::GameCubePad => "GCPadNew.ini",
+            Self::WiiRemote => "WiimoteNew.ini",
+        }
+    }
+}
+
+fn input_pipe_mode(spec: ProbeSpec) -> Option<InputPipeMode> {
+    if spec.input_pipe {
+        Some(InputPipeMode::GameCubePad)
+    } else if spec.name == "wpad_probe" {
+        Some(InputPipeMode::WiiRemote)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn is_known_probe(name: &str) -> bool {
     matches!(
         name,
@@ -1607,11 +1632,10 @@ fn run_probe(
             .map(|symbol| symbol.address)
     });
 
-    let mut input_pipe = if spec.input_pipe {
-        Some(setup_input_pipe(&user_dir)?)
-    } else {
-        None
-    };
+    let input_mode = input_pipe_mode(spec);
+    let mut input_pipe = input_mode
+        .map(|mode| setup_input_pipe(&user_dir, mode))
+        .transpose()?;
     let stdout_path = probe_dir.join("stdout.log");
     let stderr_path = probe_dir.join("stderr.log");
     let transport_bytes_path = probe_dir.join("probe-transport.bin");
@@ -2196,10 +2220,14 @@ fn run_probe(
         sd_image,
         user_directory: user_dir.display().to_string(),
         dolphin_arguments: arguments,
-        input_config: spec
-            .input_pipe
-            .then(|| user_dir.join("Config/GCPadNew.ini").display().to_string()),
-        input_commands: if spec.input_pipe {
+        input_config: input_mode.map(|mode| {
+            user_dir
+                .join("Config")
+                .join(mode.config_file())
+                .display()
+                .to_string()
+        }),
+        input_commands: if input_mode.is_some() {
             input_commands
                 .iter()
                 .map(|line| line.trim().to_string())
@@ -3518,16 +3546,17 @@ fn spawn_usb_gecko_reader(mut stream: TcpStream) -> Result<Receiver<UsbGeckoRead
     Ok(receiver)
 }
 
-fn setup_input_pipe(user_dir: &Path) -> Result<File, String> {
+fn setup_input_pipe(user_dir: &Path, mode: InputPipeMode) -> Result<File, String> {
     let config_dir = user_dir.join("Config");
     let pipes_dir = user_dir.join("Pipes");
     fs::create_dir_all(&config_dir).map_err(|err| format!("{}: {err}", config_dir.display()))?;
     fs::create_dir_all(&pipes_dir).map_err(|err| format!("{}: {err}", pipes_dir.display()))?;
-    let config = format!(
-        "[GCPad1]\nDevice = Pipe/0/{INPUT_PIPE_NAME}\nButtons/A = `Pipe/0/{INPUT_PIPE_NAME}:Button A`\nButtons/B = `Pipe/0/{INPUT_PIPE_NAME}:Button B`\nButtons/Start = `Pipe/0/{INPUT_PIPE_NAME}:Button START`\nMain Stick/Up = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN Y -`\nMain Stick/Down = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN Y +`\nMain Stick/Left = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN X -`\nMain Stick/Right = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN X +`\nD-Pad/Up = `Pipe/0/{INPUT_PIPE_NAME}:Button D_UP`\nD-Pad/Down = `Pipe/0/{INPUT_PIPE_NAME}:Button D_DOWN`\nD-Pad/Left = `Pipe/0/{INPUT_PIPE_NAME}:Button D_LEFT`\nD-Pad/Right = `Pipe/0/{INPUT_PIPE_NAME}:Button D_RIGHT`\nTriggers/L = `Pipe/0/{INPUT_PIPE_NAME}:Button L`\nTriggers/R = `Pipe/0/{INPUT_PIPE_NAME}:Button R`\nOptions/Always Connected = True\n"
-    );
-    fs::write(config_dir.join("GCPadNew.ini"), config)
-        .map_err(|err| format!("failed to write GCPadNew.ini: {err}"))?;
+    let (config_file, config) = match mode {
+        InputPipeMode::GameCubePad => ("GCPadNew.ini", gamecube_pipe_configuration()),
+        InputPipeMode::WiiRemote => ("WiimoteNew.ini", wiimote_pipe_configuration()),
+    };
+    fs::write(config_dir.join(config_file), config)
+        .map_err(|err| format!("failed to write {config_file}: {err}"))?;
     let pipe_path = pipes_dir.join(INPUT_PIPE_NAME);
     let c_path = CString::new(pipe_path.as_os_str().as_bytes())
         .map_err(|_| "input pipe path contains a NUL byte".to_string())?;
@@ -3544,6 +3573,18 @@ fn setup_input_pipe(user_dir: &Path) -> Result<File, String> {
         .write(true)
         .open(&pipe_path)
         .map_err(|err| format!("failed to open {}: {err}", pipe_path.display()))
+}
+
+fn gamecube_pipe_configuration() -> String {
+    format!(
+        "[GCPad1]\nDevice = Pipe/0/{INPUT_PIPE_NAME}\nButtons/A = `Pipe/0/{INPUT_PIPE_NAME}:Button A`\nButtons/B = `Pipe/0/{INPUT_PIPE_NAME}:Button B`\nButtons/Start = `Pipe/0/{INPUT_PIPE_NAME}:Button START`\nMain Stick/Up = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN Y -`\nMain Stick/Down = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN Y +`\nMain Stick/Left = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN X -`\nMain Stick/Right = `Pipe/0/{INPUT_PIPE_NAME}:Axis MAIN X +`\nD-Pad/Up = `Pipe/0/{INPUT_PIPE_NAME}:Button D_UP`\nD-Pad/Down = `Pipe/0/{INPUT_PIPE_NAME}:Button D_DOWN`\nD-Pad/Left = `Pipe/0/{INPUT_PIPE_NAME}:Button D_LEFT`\nD-Pad/Right = `Pipe/0/{INPUT_PIPE_NAME}:Button D_RIGHT`\nTriggers/L = `Pipe/0/{INPUT_PIPE_NAME}:Button L`\nTriggers/R = `Pipe/0/{INPUT_PIPE_NAME}:Button R`\nOptions/Always Connected = True\n"
+    )
+}
+
+fn wiimote_pipe_configuration() -> String {
+    format!(
+        "[Wiimote1]\nDevice = Pipe/0/{INPUT_PIPE_NAME}\nButtons/A = `Pipe/0/{INPUT_PIPE_NAME}:Button A`\nButtons/B = `Pipe/0/{INPUT_PIPE_NAME}:Button B`\nButtons/1 = `Pipe/0/{INPUT_PIPE_NAME}:Button X`\nButtons/2 = `Pipe/0/{INPUT_PIPE_NAME}:Button Y`\nD-Pad/Up = `Pipe/0/{INPUT_PIPE_NAME}:Button D_UP`\nD-Pad/Down = `Pipe/0/{INPUT_PIPE_NAME}:Button D_DOWN`\nD-Pad/Left = `Pipe/0/{INPUT_PIPE_NAME}:Button D_LEFT`\nD-Pad/Right = `Pipe/0/{INPUT_PIPE_NAME}:Button D_RIGHT`\nOptions/Always Connected = True\n"
+    )
 }
 
 fn stop_child(child: &mut Child) -> Result<Option<i32>, String> {
@@ -3713,6 +3754,31 @@ fn unix_seconds() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wiimote_pipe_config_maps_buttons_and_stays_connected() {
+        let config = super::wiimote_pipe_configuration();
+
+        assert!(config.contains("[Wiimote1]\n"));
+        assert!(config.contains("Device = Pipe/0/libogc-validation\n"));
+        assert!(config.contains("Buttons/A = `Pipe/0/libogc-validation:Button A`\n"));
+        assert!(config.contains("D-Pad/Right = `Pipe/0/libogc-validation:Button D_RIGHT`\n"));
+        assert!(config.contains("Options/Always Connected = True\n"));
+    }
+
+    #[test]
+    fn wpad_probe_uses_a_wiimote_input_pipe() {
+        let probe = super::PROBES
+            .iter()
+            .find(|probe| probe.name == "wpad_probe")
+            .copied()
+            .unwrap();
+
+        assert_eq!(
+            super::input_pipe_mode(probe),
+            Some(super::InputPipeMode::WiiRemote)
+        );
+    }
+
     #[test]
     fn tmd_fixture_check_requires_exact_content_size_and_sha1() {
         use sha2::Digest;
