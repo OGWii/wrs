@@ -52,12 +52,54 @@ static SI_TYPE_CALLBACK_CHANNEL: AtomicI32 = AtomicI32::new(-1);
 #[cfg(feature = "dolphin-automation")]
 static SI_TYPE_CALLBACK_VALUE: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "dolphin-automation")]
+static USB_CHANGE_CALLBACK_COUNT: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "dolphin-automation")]
+static USB_CHANGE_CALLBACK_RESULT: AtomicI32 = AtomicI32::new(i32::MIN);
+#[cfg(feature = "dolphin-automation")]
+static USB_CHANGE_CALLBACK_USERDATA: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "dolphin-automation")]
+static USB_CHANGE_USERDATA_TOKEN: u8 = 0;
+#[cfg(feature = "dolphin-automation")]
+static USB_REMOVAL_CALLBACK_COUNT: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "dolphin-automation")]
+static USB_REMOVAL_CALLBACK_RESULT: AtomicI32 = AtomicI32::new(i32::MIN);
+#[cfg(feature = "dolphin-automation")]
+static USB_REMOVAL_CALLBACK_USERDATA: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "dolphin-automation")]
+static USB_REMOVAL_USERDATA_TOKEN: u8 = 0;
 
 #[cfg(feature = "dolphin-automation")]
 unsafe extern "C" fn probe_si_type_callback(chan: i32, value: u32) {
     SI_TYPE_CALLBACK_CHANNEL.store(chan, Ordering::Release);
     SI_TYPE_CALLBACK_VALUE.store(value, Ordering::Release);
     SI_TYPE_CALLBACK_COUNT.fetch_add(1, Ordering::Release);
+}
+
+#[cfg(feature = "dolphin-automation")]
+unsafe extern "C" fn probe_usb_change_callback(
+    result: i32,
+    userdata: *mut core::ffi::c_void,
+) -> i32 {
+    USB_CHANGE_CALLBACK_RESULT.store(result, Ordering::Release);
+    USB_CHANGE_CALLBACK_USERDATA.store(userdata as usize, Ordering::Release);
+    USB_CHANGE_CALLBACK_COUNT.fetch_add(1, Ordering::AcqRel);
+    result
+}
+
+#[cfg(feature = "dolphin-automation")]
+unsafe extern "C" fn probe_usb_removal_callback(
+    result: i32,
+    userdata: *mut core::ffi::c_void,
+) -> i32 {
+    USB_REMOVAL_CALLBACK_RESULT.store(result, Ordering::Release);
+    USB_REMOVAL_CALLBACK_USERDATA.store(userdata as usize, Ordering::Release);
+    USB_REMOVAL_CALLBACK_COUNT.fetch_add(1, Ordering::AcqRel);
+    result
 }
 
 #[cfg(feature = "dolphin-automation")]
@@ -9397,6 +9439,7 @@ fn probe_usb_mouse_lifecycle(logger: &mut ProbeLogger) {
 #[cfg(feature = "dolphin-automation")]
 fn probe_usb_raw_invalid_handle_operations(logger: &mut ProbeLogger) {
     use ogc_usb as usb;
+    probe_usb_device_notifications(logger);
     // SAFETY: The descriptor buffer points to writable storage. A zero
     // capacity prevents the driver from reading or writing that entry.
     let mut unused_entry = core::mem::MaybeUninit::<usb::UsbDeviceEntry>::uninit();
@@ -9492,6 +9535,165 @@ fn probe_usb_raw_invalid_handle_operations(logger: &mut ProbeLogger) {
     logger.record(
         "USB configuration query rejects invalid handle",
         usb::configuration(-1).is_err(),
+    );
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_usb_device_notifications(logger: &mut ProbeLogger) {
+    use ogc_usb as usb;
+
+    let change_userdata = core::ptr::addr_of!(USB_CHANGE_USERDATA_TOKEN)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    let removal_userdata = core::ptr::addr_of!(USB_REMOVAL_USERDATA_TOKEN)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    logger.report_step("USB device change and removal notifications");
+
+    let initialize = usb::initialize();
+    logger.note_i32("USB notification service initialize result", initialize);
+    if initialize != usb::USB_OK {
+        logger.record("USB notification service initializes", false);
+        return;
+    }
+
+    let mut entries = [usb::UsbDeviceEntry::default(); 8];
+    let device_count = match usb::device_list(&mut entries, 0) {
+        Ok(count) => {
+            logger.note_u32("USB notification guest device count", count as u32);
+            for (index, entry) in entries.iter().take(count).enumerate() {
+                logger.note_i32_index("USB notification device id", index as i32, entry.device_id);
+                logger.note_hex32_index(
+                    "USB notification device VID",
+                    index as i32,
+                    u32::from(entry.vid),
+                );
+                logger.note_hex32_index(
+                    "USB notification device PID",
+                    index as i32,
+                    u32::from(entry.pid),
+                );
+            }
+            count
+        }
+        Err(error) => {
+            logger.note_i32("USB notification guest list result", error.raw());
+            0
+        }
+    };
+
+    USB_CHANGE_CALLBACK_COUNT.store(0, Ordering::Release);
+    USB_CHANGE_CALLBACK_RESULT.store(i32::MIN, Ordering::Release);
+    USB_CHANGE_CALLBACK_USERDATA.store(0, Ordering::Release);
+    // SAFETY: The callback and opaque userdata use static storage for the
+    // entire USB service lifetime.
+    let change_result = unsafe {
+        usb::device_change_notify_async(
+            usb::USB_CLASS_HID,
+            Some(probe_usb_change_callback),
+            change_userdata,
+        )
+    };
+    logger.note_i32("USB HID device change registration result", change_result);
+    if let Some((stage, error)) = usb::sys::v5_failure_status() {
+        logger.note_u32("USB notification watcher failure stage", stage as u32);
+        logger.note_i32("USB notification watcher failure result", error);
+    }
+    logger.record(
+        "USB HID device change registration accepted",
+        change_result == usb::USB_OK,
+    );
+
+    let mut removal_result = None;
+    if let Some(entry) = entries.first().filter(|_| device_count > 0) {
+        USB_REMOVAL_CALLBACK_COUNT.store(0, Ordering::Release);
+        USB_REMOVAL_CALLBACK_RESULT.store(i32::MIN, Ordering::Release);
+        USB_REMOVAL_CALLBACK_USERDATA.store(0, Ordering::Release);
+        // SAFETY: The callback and opaque userdata use static storage. The
+        // listed device id remains the removal-notify registration key.
+        let result = unsafe {
+            usb::device_removal_notify_async(
+                entry.device_id,
+                Some(probe_usb_removal_callback),
+                removal_userdata,
+            )
+        };
+        logger.note_i32("USB device removal registration result", result);
+        logger.note_i32("USB device removal registration identity", entry.device_id);
+        logger.record(
+            "USB guest device removal registration accepted",
+            result == usb::USB_OK,
+        );
+        removal_result = Some(result);
+    } else {
+        logger.note("USB removal registration skipped because the guest has no device identity");
+    }
+
+    for _ in 0..30 {
+        let _ = ogc_ipc::poll();
+        logger.display().wait_vsync();
+    }
+    let change_count = USB_CHANGE_CALLBACK_COUNT.load(Ordering::Acquire);
+    logger.note_u32("USB device change callback count", change_count);
+    if change_result < 0 {
+        logger.record(
+            "USB rejected change submission produces no callback",
+            change_count == 0,
+        );
+    }
+    if change_count > 0 {
+        let result = USB_CHANGE_CALLBACK_RESULT.load(Ordering::Acquire);
+        let userdata = USB_CHANGE_CALLBACK_USERDATA.load(Ordering::Acquire);
+        logger.note_i32("USB device change callback result", result);
+        logger.note_hex32("USB device change callback userdata", userdata as u32);
+        logger.record(
+            "USB device change callback is one shot and preserves userdata",
+            change_count == 1 && userdata == change_userdata as usize,
+        );
+    } else {
+        logger.note("USB device change event was not observed in this guest");
+    }
+
+    if device_count == 0 {
+        USB_REMOVAL_CALLBACK_COUNT.store(0, Ordering::Release);
+        // SAFETY: The callback and userdata use static probe storage. The
+        // invalid device id must be rejected before callback registration.
+        let rejected = unsafe {
+            usb::device_removal_notify_async(-1, Some(probe_usb_removal_callback), removal_userdata)
+        };
+        logger.note_i32("USB invalid removal registration result", rejected);
+        for _ in 0..2 {
+            let _ = ogc_ipc::poll();
+            logger.display().wait_vsync();
+        }
+        let callback_count = USB_REMOVAL_CALLBACK_COUNT.load(Ordering::Acquire);
+        logger.note_u32("USB rejected removal callback count", callback_count);
+        logger.record(
+            "USB invalid removal submission is rejected without a callback",
+            rejected < 0 && callback_count == 0,
+        );
+    } else if removal_result == Some(usb::USB_OK) {
+        let callback_count = USB_REMOVAL_CALLBACK_COUNT.load(Ordering::Acquire);
+        logger.note_u32("USB device removal callback count", callback_count);
+        if callback_count > 0 {
+            let result = USB_REMOVAL_CALLBACK_RESULT.load(Ordering::Acquire);
+            let userdata = USB_REMOVAL_CALLBACK_USERDATA.load(Ordering::Acquire);
+            logger.note_i32("USB device removal callback result", result);
+            logger.note_hex32("USB device removal callback userdata", userdata as u32);
+            logger.record(
+                "USB device removal callback is one shot and preserves userdata",
+                callback_count == 1 && userdata == removal_userdata as usize,
+            );
+        } else {
+            logger.note("USB guest device was not removed during the observation window");
+        }
+    }
+
+    let deinitialize = usb::deinitialize();
+    logger.note_i32("USB notification service deinitialize result", deinitialize);
+    logger.record(
+        "USB notification service deinitializes",
+        deinitialize == usb::USB_OK,
     );
 }
 

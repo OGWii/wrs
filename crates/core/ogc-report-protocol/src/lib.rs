@@ -363,10 +363,11 @@ mod tests {
         let header = final_header(&id, 0, false);
         assert_eq!(header[6..8], FINAL_REPORT_ACK_FLAG.to_be_bytes());
 
-        let duplicate = [
-            args[0], args[1], args[2], args[3], args[4], args[4],
-        ];
-        assert_eq!(parse(&duplicate), Err("duplicate report acknowledgment option"));
+        let duplicate = [args[0], args[1], args[2], args[3], args[4], args[4]];
+        assert_eq!(
+            parse(&duplicate),
+            Err("duplicate report acknowledgment option")
+        );
         assert!(!identity().report_ack_required);
     }
     #[test]

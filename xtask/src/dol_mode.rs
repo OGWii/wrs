@@ -30,7 +30,12 @@ pub fn diagnostic_launcher(sdk_root: &Path) -> PathBuf {
     sdk_root
         .ancestors()
         .skip(1)
-        .flat_map(|parent| [parent.join(relative), parent.join("Devtools").join(relative)])
+        .flat_map(|parent| {
+            [
+                parent.join(relative),
+                parent.join("Devtools").join(relative),
+            ]
+        })
         .find(|path| path.is_file())
         .unwrap_or_else(|| sdk_root.join(relative))
 }

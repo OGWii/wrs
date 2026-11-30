@@ -1,0 +1,74 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/xtask clippy`
+clippy 0.1.97 (2d8144b788 2026-07-07)
+cargo clippy: action-event-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+cargo clippy: action-input-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+cargo clippy: input-event-line-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+cargo clippy: input-identity-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: libdb-clock-host-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: libmad-rs
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: mad-sys-host-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: modplay
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+cargo clippy: modplay-capi
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-alloc
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-bt-sync
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-card-metadata
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-controller
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.02s
+cargo clippy: ogc-di-host-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: ogc-exfat
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-gu-host-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: ogc-gx-host-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: ogc-sys
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-ui
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-usb-events
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-usbstorage-lifecycle
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-video-host-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: ogc-wiilaunch-state
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: ogc-wiisd-host-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: probe-capture-append-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: probe-log-state-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: sudoku-action-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+cargo clippy: ui-input-probe-tests
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+cargo clippy: wiiuse-rs
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.01s
+cargo clippy: xtask
+    Checking xtask v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/xtask)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.51s
+checking 85 Wii runtime package(s) for all-runtime
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+   Compiling examples v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/examples)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s

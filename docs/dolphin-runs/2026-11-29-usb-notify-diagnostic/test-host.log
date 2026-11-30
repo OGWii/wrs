@@ -1,0 +1,1430 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running `target/debug/xtask test-host`
+rustc 1.97.0 (2d8144b78 2026-07-07)
+Python 3.15.2
+cargo test: action-event-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running tests.rs (examples/action-event-tests/target/debug/deps/action_event-9a81b3e4e36e7d7f)
+
+running 5 tests
+test event_line::tests::exact_capacity_line_is_preserved ... ok
+test event_line::tests::json_string_escapes_quotes_slashes_and_control_bytes ... ok
+test event_line::tests::maximum_sized_usb_raw_event_fits_and_has_complete_json_shape ... ok
+test event_line::tests::overflow_is_reported_and_partial_json_cannot_be_read ... ok
+test tests::action_event_is_valid_json_with_escaped_app_strings_and_unknown_identity ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: action-input-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running unittests lib.rs (examples/action-input-tests/target/debug/deps/action_input_tests-9781b0967c973ab9)
+
+running 11 tests
+test action_input::tests::a_missing_identity_contributor_makes_source_attribution_unknown ... ok
+test action_input::tests::merged_actions_do_not_claim_one_source ... ok
+test action_input::tests::projection_keeps_scan_timestamp_edges_and_does_not_guess_missing_identity ... ok
+test action_input::tests::reset_source_stays_attributed_when_an_unrelated_live_controller_is_neutral ... ok
+test action_input::tests::unused_axes_from_another_controller_do_not_change_attribution ... ok
+test half_controller_input::tests::empty_snapshot_projection_keeps_timestamp_and_is_neutral ... ok
+test half_controller_input::tests::left_half_profiles_map_only_approved_buttons ... ok
+test half_controller_input::tests::left_half_reset_release_keeps_reset_identity_and_button_mapping ... ok
+test half_controller_input::tests::right_half_projection_reports_gated_direction_edges_and_identity ... ok
+test half_controller_input::tests::right_half_requires_neutral_then_releases_on_disconnect_and_replacement ... ok
+test half_controller_input::tests::right_half_without_snapshot_identity_returns_an_error ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests action_input_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: input-event-line-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running unittests ../ogc-system-probe/src/event_line.rs (probes/input-event-line-tests/target/debug/deps/input_event_line_tests-c03762b8484860a7)
+
+running 4 tests
+test tests::exact_capacity_line_is_preserved ... ok
+test tests::json_string_escapes_quotes_slashes_and_control_bytes ... ok
+test tests::maximum_sized_usb_raw_event_fits_and_has_complete_json_shape ... ok
+test tests::overflow_is_reported_and_partial_json_cannot_be_read ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests input_event_line_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: input-identity-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests ../ogc-system-probe/src/input_identity.rs (probes/input-identity-tests/target/debug/deps/input_identity_tests-d4fa338eb2583699)
+
+running 3 tests
+test tests::accepts_bounded_ascii_run_id_and_sha256_hex ... ok
+test tests::rejects_empty_or_oversized_run_id ... ok
+test tests::rejects_invalid_utf8_and_malformed_build_hash ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests input_identity_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: libdb-clock-host-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running tcp_clock.rs (tests/libdb-clock-host-tests/target/debug/deps/tcp_clock-9ec52677466ebc15)
+
+running 19 tests
+test close_state_expiry_uses_c_timeout_boundaries ... ok
+test closing_a_queued_connection_does_not_shift_other_accepts ... ok
+test completed_tcp_connections_are_accepted_in_fifo_order ... ok
+test crossed_fin_waits_for_local_fin_ack_before_time_wait ... ok
+test gdb_packet::tests::exception_signals_match_the_c_hard_trap_table ... ok
+test gdb_packet::tests::variable_hex_accepts_one_to_eight_digits_and_leaves_delimiter ... ok
+test gdb_packet::tests::variable_hex_rejects_empty_and_non_hex_fields ... ok
+test gdb_packet::tests::variable_hex_rejects_more_than_eight_digits ... ok
+test handshake_and_peer_close_transitions_match_tcp_states ... ok
+test last_ack_closes_after_the_peer_ack ... ok
+test local_fin_ack_enters_fin_wait_two_and_peer_fin_enters_time_wait ... ok
+test running_time_handles_tick_counter_wrap ... ok
+test simultaneous_close_enters_time_wait ... ok
+test stopped_time_does_not_advance_tcp_retransmission_clock ... ok
+test tcp_connection_limit_matches_four_c_control_blocks ... ok
+test tcp_poll_processes_all_queued_frames_before_timers ... ok
+test tcp_poll_runs_timers_after_a_frame_error_and_keeps_draining ... ok
+test tcp_state::tests::syn_received_expires_after_the_libogc_timeout ... ok
+test time_wait_receive_next_preserves_duplicates_and_consumes_new_sequence_space ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: libmad-rs
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/lib.rs (vendor/libmad-rs/target/debug/deps/libmad_rs-a7c3a9f814225f8e)
+
+running 109 tests
+test bit::tests::bit_distances_preserve_partial_bytes_and_signed_results ... ok
+test bit::tests::read_failure_does_not_advance_cursor ... ok
+test bit::tests::reads_cross_byte_boundaries_and_tracks_c_cursor ... ok
+test bit::tests::writes_and_crc_match_mpeg_bit_order ... ok
+test decoder::driver::tests::recoverable_errors_keep_failed_frames_only_after_decode_ignore ... ok
+test decoder::driver::tests::stage_flows_skip_or_stop_at_the_correct_boundary ... ok
+test decoder::driver::tests::terminal_errors_fail_and_buffer_exhaustion_requests_input ... ok
+test decoder::tests::buffer_exhaustion_refills_input_and_resumes_frame_output ... ok
+test decoder::tests::default_bad_crc_handler_mutes_repeated_bad_frame ... ok
+test decoder::tests::header_ignore_skips_frame_decode_and_filtering ... ok
+test decoder::tests::recoverable_decode_flows_preserve_callback_frame_changes_and_original_error ... ok
+test decoder::tests::successful_frame_resets_default_crc_mute_history ... ok
+test decoder::tests::sync_driver_keeps_callback_order_and_stops_cleanly ... ok
+test decoder::tests::terminal_decode_errors_stop_before_filter_and_synthesis ... ok
+test decoder::tests::terminal_header_error_is_reported_as_failure ... ok
+test fixed::tests::fixed_multiply_and_divide_keep_fractional_bits ... ok
+test fixed::tests::fixed_parts_match_twos_complement_format ... ok
+test fixed::tests::fpm_default_multiply_matches_rounded_operand_macro_and_order ... ok
+test fixed::tests::fpm_default_rounding_additions_do_not_wrap_at_fixed_limits ... ok
+test frame::tests::detects_free_format_bitrate_from_following_sync ... ok
+test frame::tests::parses_mpeg1_layer3_header_and_frame_boundary ... ok
+test frame::tests::protected_header_reads_crc_word_and_flags ... ok
+test frame::tests::rejects_reserved_layer_rate_and_sampling_index ... ok
+test frame::tests::scanning_retries_after_a_false_frame_boundary ... ok
+test layer::decode::tests::crc_error_is_reported_after_side_information_parse ... ok
+test layer::decode::tests::decodes_complete_zeroed_mpeg1_and_lsf_frames ... ok
+test layer::decode::tests::mute_overlap_clears_saved_imdct_history ... ok
+test layer::decode::tests::nonzero_mpeg1_mono_frame_runs_the_full_decode_path ... ok
+test layer::decode::tests::real_mpeg1_frame_matches_compiled_c_default_samples ... ok
+test layer::decode::tests::rejects_short_side_information_and_resets_reservoir ... ok
+test layer::decode::tests::reservoir_capacity_overflow_loses_sync_and_overrides_crc_error ... ok
+test layer::huffdecode::tests::count1_quad_uses_selected_table_and_requantizes_nonzero_values ... ok
+test layer::huffdecode::tests::exhausted_part3_leaves_remaining_big_values_zero ... ok
+test layer::huffdecode::tests::region_boundary_selects_next_pair_table_and_zero_fills_tail ... ok
+test layer::huffdecode::tests::rejects_part_lengths_big_values_and_reserved_tables ... ok
+test layer::huffdecode::tests::truncated_count1_stuffing_ends_successfully ... ok
+test layer::huffman::tests::double_linbits_escape_reads_x_sign_before_y_extension ... ok
+test layer::huffman::tests::pair_linbits_escape_adds_extension_before_sign ... ok
+test layer::huffman::tests::pair_zero_code_consumes_one_bit_and_reserved_tables_fail ... ok
+test layer::huffman::tests::quad_table_b_decodes_each_value_sign_in_order ... ok
+test layer::huffman::tests::table_one_pair_reads_code_then_x_and_y_sign_bits ... ok
+test layer::imdct::tests::fpm_default_mla_accumulates_low_32_bits_after_each_product ... ok
+test layer::imdct::tests::fpm_default_rounds_operands_before_multiplication ... ok
+test layer::imdct::tests::long_impulse_uses_c_factorized_default_arithmetic ... ok
+test layer::imdct::tests::long_start_and_stop_apply_c_window_regions ... ok
+test layer::imdct::tests::short_impulse_has_c_guard_regions_and_signal ... ok
+test layer::imdct::tests::zero_input_produces_zero_for_each_block_type ... ok
+test layer::layer12::tests::allocated_samples_cannot_read_guard_bytes_past_frame_end ... ok
+test layer::layer12::tests::decodes_silence_into_subband_samples ... ok
+test layer::layer12::tests::rejects_reserved_bit_allocation ... ok
+test layer::layer12::tests::requantizes_an_allocated_subband_for_each_sample_slot ... ok
+test layer::layer12::tests::sign_extension_and_sign_bit_inversion_match_c ... ok
+test layer::layer2::tests::decodes_layer2_silence_and_clears_unused_subbands ... ok
+test layer::layer2::tests::grouped_samples_are_degrouped_and_scaled ... ok
+test layer::layer2::tests::rejects_invalid_bitrate_and_channel_mode_combination ... ok
+test layer::layer3::tests::parses_zeroed_lsf_mono_side_info ... ok
+test layer::layer3::tests::parses_zeroed_mpeg1_stereo_side_info ... ok
+test layer::layer3::tests::private_widths_cover_mpeg_versions_and_channel_counts ... ok
+test layer::layer3::tests::rejects_truncated_side_info_without_advancing_failed_read ... ok
+test layer::layer3::tests::reservoir_carries_main_data_across_frame_boundary ... ok
+test layer::layer3::tests::reservoir_rejects_data_that_exceeds_guarded_capacity ... ok
+test layer::layer3::tests::reservoir_underflow_reports_error_and_keeps_following_frame_bytes ... ok
+test layer::overlap::tests::frequency_inversion_negates_odd_lines_only_in_selected_subband ... ok
+test layer::overlap::tests::overlap_add_combines_current_and_previous_samples_then_saves_tail ... ok
+test layer::overlap::tests::zero_and_impulse_overlap_inputs_match_expected_samples ... ok
+test layer::overlap::tests::zero_overlap_emits_tail_once_and_clears_it ... ok
+test layer::requantize::tests::long_exponents_apply_scalefactor_scale_and_preemphasis ... ok
+test layer::requantize::tests::requantization_matches_table_power_and_rejects_invalid_values ... ok
+test layer::requantize::tests::short_exponents_use_window_gains_and_zero_coefficients_stay_zero ... ok
+test layer::scalefactor::tests::lsf_budget_and_buffer_errors_preserve_read_cursor ... ok
+test layer::scalefactor::tests::lsf_long_block_and_intensity_values_match_zero_width_case ... ok
+test layer::scalefactor::tests::lsf_sets_preflag_for_compress_values_at_least_500 ... ok
+test layer::scalefactor::tests::mpeg1_budget_error_keeps_cursor_at_last_complete_value ... ok
+test layer::scalefactor::tests::mpeg1_long_block_reads_both_slen_groups ... ok
+test layer::scalefactor::tests::mpeg1_scfsi_copies_the_selected_granule_zero_groups ... ok
+test layer::spectral::tests::alias_reduction_rejects_a_line_count_outside_the_spectral_buffer ... ok
+test layer::spectral::tests::alias_reduction_uses_c_coefficients_and_boundary_equations ... ok
+test layer::spectral::tests::alias_reduction_wraps_negation_of_minimum_fixed_value ... ok
+test layer::spectral::tests::mixed_reorder_preserves_first_two_subbands ... ok
+test layer::spectral::tests::short_reorder_places_window_lines_in_subband_order ... ok
+test layer::stereo::tests::combined_stereo_keeps_all_bands_through_last_nonzero_right_band_in_ms ... ok
+test layer::stereo::tests::lsf_intensity_stereo_honors_illegal_position_and_scale ... ok
+test layer::stereo::tests::middle_side_converts_mid_and_side_to_left_and_right ... ok
+test layer::stereo::tests::mpeg1_intensity_stereo_uses_right_scalefactor_position ... ok
+test layer::tests::bounded_read_rejects_bits_past_partial_byte_end ... ok
+test layer::tests::bounded_reads_accept_exact_end_and_reject_one_extra_bit_at_every_offset ... ok
+test layer::transform::tests::invalid_block_type_is_reported ... ok
+test layer::transform::tests::long_impulse_produces_signal_in_first_two_bands ... ok
+test layer::transform::tests::short_mixed_and_nonmixed_paths_accept_valid_band_widths ... ok
+test layer::transform::tests::zero_long_granule_drains_all_saved_overlap ... ok
+test stream::error_definition_tests::error_codes_round_trip_and_c_text_matches ... ok
+test stream::tests::distinguishes_unset_buffer_from_empty_buffer ... ok
+test stream::tests::recoverable_errors_use_c_error_class_mask ... ok
+test stream::tests::skip_accumulates_with_c_unsigned_wrapping ... ok
+test stream::tests::sync_requires_guard_and_preserves_cursor_on_failure ... ok
+test synth::tests::factorized_dct_stores_q16_shifted_samples ... ok
+test synth::tests::fpm_default_multiply_uses_split_operand_rounding ... ok
+test synth::tests::half_rate_halves_sample_rate_and_output_length ... ok
+test synth::tests::half_rate_selects_every_second_full_rate_sample ... ok
+test synth::tests::mirrored_polyphase_pairs_filter_values_in_c_order ... ok
+test synth::tests::polyphase_sso_accumulator_wraps_in_32_bits_and_truncates ... ok
+test synth::tests::silence_stays_silent_and_advances_phase ... ok
+test synth::tests::sso_window_is_preshifted_to_q14_with_c_rounding ... ok
+test tables::bands::tests::all_sfbwidth_layouts_cover_576_lines ... ok
+test tables::bands::tests::hz_44100_rows_match_mpeg1_reference_data ... ok
+test tables::bands::tests::lsf_alias_rows_follow_the_c_samplerate_mapping ... ok
+test timer::tests::formats_seconds_and_fraction_fields ... ok
+test timer::tests::negate_uses_borrowed_fraction_representation ... ok
+test timer::tests::set_add_and_count_preserve_fractional_time ... ok
+
+test result: ok. 109 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/bit_write.rs (vendor/libmad-rs/target/debug/deps/bit_write-e734f69a773900be)
+
+running 5 tests
+test excessive_width_is_rejected_before_input_or_cursor_changes ... ok
+test full_width_write_spans_five_bytes_without_losing_high_bits ... ok
+test write_keeps_bits_outside_the_requested_range ... ok
+test write_that_runs_out_of_input_keeps_bytes_and_cursor_unchanged ... ok
+test zero_width_operations_at_buffer_end_do_not_access_input ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/synth_state.rs (vendor/libmad-rs/target/debug/deps/synth_state-4cc6501d542e75c0)
+
+running 3 tests
+test full_half_full_transitions_preserve_history_and_select_the_correct_samples ... ok
+test mute_keeps_phase_and_pcm_but_clears_history_before_next_frame ... ok
+test stereo_to_mono_clears_unused_pcm_and_keeps_right_channel_history ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests libmad_rs
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: mad-sys-host-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/lib.rs (tests/mad-sys-host-tests/target/debug/deps/mad_sys_host_tests-d6ebb51d506ec7e5)
+
+running 35 tests
+test abi::tests::version_metadata_matches_the_c_reference ... ok
+test bit::tests::bit_cursor_and_crc_match_reference_examples ... ok
+test decoder::tests::async_mode_is_rejected_without_allocating_sync_state ... ok
+test decoder::tests::decoder_driver_snapshots_error_callback_and_data_at_run_entry ... ok
+test decoder::tests::decoder_finish_inside_sync_callback_is_a_noop ... ok
+test decoder::tests::decoder_message_reports_unsupported_without_modifying_data ... ok
+test decoder::tests::input_ignore_retries_with_non_buffer_error ... ok
+test decoder::tests::input_ignore_with_buffer_length_error_retries_input ... ok
+test decoder::tests::run_uses_original_error_callback_and_data_after_input_replaces_both ... ok
+test decoder::tests::sync_run_stop_returns_success_and_releases_state ... ok
+test decoder::tests::sync_run_without_input_skips_nested_state_cleanup ... ok
+test decoder::tests::synchronous_callbacks_keep_c_order_and_filter_subbands_before_synthesis ... ok
+test decoder::tests::terminal_buffer_pointer_error_fails_and_releases_sync_state ... ok
+test error::tests::classifies_recoverable_errors_by_high_byte ... ok
+test error::tests::includes_bad_mode_error ... ok
+test error::tests::public_error_codes_and_text_match_fixed_abi_values ... ok
+test error::tests::unknown_and_out_of_range_codes_do_not_alias_known_error_text ... ok
+test fixed::tests::fixed_helpers_match_28_bit_format ... ok
+test frame::tests::frame_init_mute_and_finish_clear_owned_state ... ok
+test frame::tests::header_decode_reads_fixed_mpeg_header_and_reports_truncation ... ok
+test frame::tests::layer1_decode_sets_ancillary_range_after_audio_bits ... ok
+test frame::tests::layer3_exposes_reservoir_and_overlap_and_mute_clears_overlap ... ok
+test frame::tests::layer_error_clears_ancillary_bits_and_recoverable_error_keeps_next_frame ... ok
+test frame::tests::nonrecoverable_layer_error_rewinds_to_frame_start ... ok
+test stream::tests::imported_errors_preserve_low_word_conversion_and_unknown_fallback ... ok
+test stream::tests::stream_buffer_skip_and_sync_preserve_real_cursor_state ... ok
+test stream::tests::stream_error_strings_preserve_bad_mode_exception_and_unknown_values ... ok
+test stream::tests::stream_finish_releases_allocated_owner ... ok
+test synth::tests::changed_filter_samples_change_pcm ... ok
+test synth::tests::filter_changes_survive_frame_conversion ... ok
+test synth::tests::synth_init_and_mute_reset_filter_and_preserve_pcm_on_mute ... ok
+test synth::tests::synth_uses_abi_subband_samples_and_persists_core_filter_state ... ok
+test timer::tests::timer_arithmetic_preserves_fixed_duration_and_order ... ok
+test timer::tests::timer_operations_match_common_c_cases ... ok
+test timer::tests::timer_string_writes_expected_text_and_rejects_invalid_units ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mad_sys_host_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: modplay
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running unittests src/lib.rs (target/debug/deps/modplay-07d75f5dc4d56c04)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/tables.rs (target/debug/deps/tables-b01d930275f8a20f)
+
+running 2 tests
+test frequency_values_have_expected_big_endian_serialization ... ok
+test table_lengths_and_anchor_values_match_review_expectations ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests modplay
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: modplay-capi
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/modplay_capi-e2f2908e73c7add3)
+
+running 15 tests
+test tests::caller_owned_setmod_buffer_survives_free ... ok
+test tests::fallible_unload_stops_playback_before_freeing_module ... ok
+test tests::fixture_write_rejects_existing_file ... ok
+test tests::init_and_unload_reset_public_state ... ok
+test tests::initial_audio_buffers_are_zeroed_before_dma ... ok
+test tests::layout_snapshot_and_exports_are_stable ... ok
+test tests::loaded_mod_is_freed_and_cleared_by_mod_free ... ok
+test tests::null_and_basic_control_paths_return_expected_values ... ok
+test tests::player_mixes_only_after_a_worker_signal_and_uses_fixed_dma_size ... ok
+test tests::player_shutdown_keeps_queue_open_if_join_fails ... ok
+test tests::player_shutdown_stops_dma_signals_joins_then_closes_queue ... ok
+test tests::player_worker_exits_when_queue_wait_fails ... ok
+test tests::stop_reports_worker_error_after_cleanup_and_keeps_state_on_join_error ... ok
+test tests::worker_error_during_join_is_reported_after_join_completes ... ok
+test tests::worker_failure_still_stops_dma_and_removes_callback_before_join ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/parser.rs (target/debug/deps/parser-dda058bdfe0e2e24)
+
+running 3 tests
+test mod_set_mod_falls_back_to_15_instrument_legacy_layout ... ok
+test mod_set_mod_parses_31_instrument_metadata_and_patterns ... ok
+test mod_set_mod_rejects_truncated_images ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/state.rs (target/debug/deps/state-c1ac28fb4869a860)
+
+running 20 tests
+test alloc_sfx_channels_clamps_and_sets_shiftval ... ok
+test effect_handler_applies_arpeggio_on_tick ... ok
+test effect_handler_clamps_slides_and_handles_negative_vibrato ... ok
+test free_state_clears_runtime_fields ... ok
+test mod_free_preserves_caller_owned_mod_set_mod_buffer ... ok
+test mod_free_releases_loaded_buffer_and_tolerates_repeated_free ... ok
+test mod_load_reads_file_and_marks_owned_buffer ... ok
+test mod_player_mixes_samples_and_invokes_callback ... ok
+test mod_start_resets_runtime_state_and_sets_timing_tables ... ok
+test modplay_active_format_changes_reset_playback_phase ... ok
+test modplay_debug_timing_accessors_stay_zero_initially ... ok
+test modplay_load_alloc_and_trigger_route_through_mod_state ... ok
+test modplay_mix_callback_respects_manual_polling_and_pause ... ok
+test modplay_public_wrappers_update_state ... ok
+test modplay_state_helpers_update_embedded_mod ... ok
+test modplay_unload_preserves_caller_owned_set_mod_buffer ... ok
+test process_state_handles_pattern_break ... ok
+test process_uses_pattern_note_semantics ... ok
+test restart_preserves_pause_after_stop ... ok
+test trigger_note_updates_sfx_voice_state ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests modplay_capi
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-alloc
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_alloc-368a52562185c240)
+
+running 13 tests
+test tests::adjacent_frees_coalesce_to_fit_a_larger_request ... ok
+test tests::allocation_fails_cleanly_when_capacity_is_exhausted ... ok
+test tests::allocations_are_aligned_and_reused_after_free ... ok
+test tests::failed_resize_preserves_the_live_allocation ... ok
+test tests::free_bytes_tracks_real_free_blocks_and_returns_to_baseline ... ok
+test tests::interrupt_state_is_saved_before_lock_and_restored_after_unlock ... ok
+test tests::invalid_or_overflowing_allocations_preserve_the_arena ... ok
+test tests::region_reports_only_the_initialized_reserved_range ... ok
+test tests::rejects_invalid_region_sizes_and_alignments ... ok
+test tests::repeated_initialization_does_not_reset_live_allocations ... ok
+test tests::reports_live_allocation_bytes ... ok
+test tests::resize_preserves_bytes_alignment_and_releases_old_storage ... ok
+test tests::zeroed_allocation_clears_reused_dirty_bytes ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_alloc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-bt-sync
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_bt_sync-bc60dc97fe46b946)
+
+running 113 tests
+test hid_host::tests::acl_connection_failure_preserves_all_events_when_queue_has_one_slot ... ok
+test hid_host::tests::adapter_patch_command_failure_stops_host_initialization ... ok
+test hid_host::tests::adapter_patch_requires_command_complete_not_command_status ... ok
+test hid_host::tests::authentication_request_failure_and_completion_failure_remove_only_that_link ... ok
+test hid_host::tests::configuration_error_preserves_opcode_status_and_failed_stage ... ok
+test hid_host::tests::configuration_reply_queue_failure_does_not_access_removed_link ... ok
+test hid_host::tests::connected_event_can_be_stale_when_disconnect_is_processed_first ... ok
+test hid_host::tests::connected_event_keeps_calibration_after_later_disconnect ... ok
+test hid_host::tests::connection_reply_queue_failure_does_not_access_removed_link ... ok
+test hid_host::tests::continued_configuration_request_accumulates_unknown_options ... ok
+test hid_host::tests::continued_configuration_response_sends_empty_request ... ok
+test hid_host::tests::continued_non_success_configuration_response_does_not_disconnect ... ok
+test hid_host::tests::controller_allocator_uses_all_six_wpad_slots ... ok
+test hid_host::tests::controller_family_requires_complete_known_names ... ok
+test hid_host::tests::credits_prevent_unbounded_acl_writes ... ok
+test hid_host::tests::disconnect_clears_only_the_matching_slot ... ok
+test hid_host::tests::disconnect_ignores_out_of_range_slots ... ok
+test hid_host::tests::disconnect_request_waits_for_adapter_completion ... ok
+test hid_host::tests::echo_request_returns_empty_response_and_keeps_channels ... ok
+test hid_host::tests::event_backpressure_retains_events_until_the_consumer_makes_space ... ok
+test hid_host::tests::foreign_command_status_does_not_fail_startup ... ok
+test hid_host::tests::foreign_or_duplicate_completions_do_not_create_acl_credits ... ok
+test hid_host::tests::fragmented_acl_reassembles_before_report_decode ... ok
+test hid_host::tests::full_outgoing_queue_still_closes_peer_disconnection_channel ... ok
+test hid_host::tests::general_search_keeps_giac_and_normal_pin_and_finishes_after_one_cycle ... ok
+test hid_host::tests::general_search_still_expires_after_fifteen_seconds ... ok
+test hid_host::tests::guest_periodic_search_does_not_expire_after_fifteen_seconds ... ok
+test hid_host::tests::guest_search_clears_guest_key_cache_and_preserves_registered_keys ... ok
+test hid_host::tests::guest_search_disconnects_wii_remotes_before_periodic_inquiry ... ok
+test hid_host::tests::guest_search_preserves_other_hid_links_and_fails_without_partial_queueing ... ok
+test hid_host::tests::guest_search_uses_liac_and_peer_pin_even_after_search_ends ... ok
+test hid_host::tests::host_reset_keeps_guest_keys_in_volatile_cache ... ok
+test hid_host::tests::inactive_reserved_peer_cid_gets_invalid_cid_reject ... ok
+test hid_host::tests::inbound_guest_remote_authenticates_and_exposes_key_only_when_ready ... ok
+test hid_host::tests::inbound_hid_channel_gets_a_connection_and_config_response ... ok
+test hid_host::tests::incoming_request_during_guest_search_cannot_replace_outgoing_link ... ok
+test hid_host::tests::invalid_configuration_cid_rejects_before_flags_or_options ... ok
+test hid_host::tests::joycon_left_ignores_malformed_calibration_for_unused_right_stick ... ok
+test hid_host::tests::link_key_notification_updates_the_cached_key ... ok
+test hid_host::tests::malformed_discovery_completion_reports_failure_without_host_timeout ... ok
+test hid_host::tests::malformed_packets_and_foreign_handles_do_not_change_buttons ... ok
+test hid_host::tests::malformed_stored_key_completion_does_not_start_adapter_patch ... ok
+test hid_host::tests::normal_pairing_writes_registered_key_without_guest_config_event ... ok
+test hid_host::tests::outbound_interrupt_waits_for_complete_control_configuration ... ok
+test hid_host::tests::output_data_uses_interrupt_channel_for_switch_and_xbox ... ok
+test hid_host::tests::output_queue_failure_is_not_submission_success ... ok
+test hid_host::tests::paired_remote_reconnects_with_non_peripheral_class ... ok
+test hid_host::tests::peek_event_preserves_event_until_processing_succeeds ... ok
+test hid_host::tests::peer_channel_disconnect_queues_response_and_keeps_acl_link ... ok
+test hid_host::tests::rejected_disconnect_request_preserves_the_live_link ... ok
+test hid_host::tests::required_unknown_configuration_option_gets_unknown_response ... ok
+test hid_host::tests::response_identifiers_match_live_requests_and_consume_final_responses ... ok
+test hid_host::tests::retains_all_registered_and_guest_keys_for_later_wii_remote_reconnects ... ok
+test hid_host::tests::signalling_identifier_wrap_skips_outstanding_requests ... ok
+test hid_host::tests::simple_pairing_is_enabled_only_when_adapter_supports_it ... ok
+test hid_host::tests::six_byte_scan_completion_is_valid ... ok
+test hid_host::tests::ssp_confirmation_rejects_unknown_addresses ... ok
+test hid_host::tests::startup_timeout_is_terminal_and_idempotent_start_does_not_duplicate_reset ... ok
+test hid_host::tests::stored_key_event_rejects_zero_record_count ... ok
+test hid_host::tests::stored_key_read_counts_return_event_without_using_its_zeroed_keys ... ok
+test hid_host::tests::stored_key_read_rejects_count_above_capacity ... ok
+test hid_host::tests::stored_key_read_times_out_if_return_events_are_missing ... ok
+test hid_host::tests::stored_key_read_uses_legacy_adapter_key_bytes_when_present ... ok
+test hid_host::tests::stored_key_records_may_arrive_before_command_complete ... ok
+test hid_host::tests::switch_bad_spi_echo_and_invalid_present_user_data_fail_protocol ... ok
+test hid_host::tests::switch_calibration_getter_waits_for_the_applicable_single_joycon_stick ... ok
+test hid_host::tests::switch_nack_and_setup_timeout_retry_then_fail_without_ready ... ok
+test hid_host::tests::switch_reads_factory_data_only_when_user_magic_is_absent ... ok
+test hid_host::tests::switch_ready_waits_for_calibration_and_exposes_user_axes ... ok
+test hid_host::tests::unallocated_incoming_remote_during_guest_search_uses_guest_pin ... ok
+test hid_host::tests::unknown_l2cap_signal_gets_not_understood_command_reject ... ok
+test hid_host::tests::unknown_non_peripheral_peer_is_still_rejected ... ok
+test hid_host::tests::unmatched_peer_channel_disconnect_gets_invalid_cid_reject ... ok
+test hid_host::tests::unsolicited_configuration_responses_leave_channel_unchanged ... ok
+test hid_host::tests::wii_pin_uses_adapter_address_and_cached_keys_reply ... ok
+test protocol::tests::builds_and_parses_l2cap_connection_request ... ok
+test protocol::tests::builds_and_parses_l2cap_hid_data ... ok
+test protocol::tests::builds_l2cap_configuration_request_with_hid_mtu ... ok
+test protocol::tests::class_of_device_extracts_major_bits ... ok
+test protocol::tests::disconnection_response_preserves_request_cid_order ... ok
+test protocol::tests::hci_endpoint_addresses_validate_direction_and_address_bits ... ok
+test protocol::tests::hid_l2cap_state_tracks_control_and_interrupt_readiness ... ok
+test protocol::tests::internal_path_is_short_enough_for_ipc ... ok
+test protocol::tests::opcode_encoding_matches_bluetooth_spec_examples ... ok
+test protocol::tests::parses_command_status_event ... ok
+test protocol::tests::parses_connection_complete_event ... ok
+test protocol::tests::parses_connection_request_event ... ok
+test protocol::tests::parses_inquiry_event ... ok
+test protocol::tests::parses_link_key_events ... ok
+test protocol::tests::parses_multiple_inquiry_results_from_field_arrays ... ok
+test protocol::tests::parses_multiple_inquiry_results_with_rssi_field_arrays ... ok
+test protocol::tests::parses_multiple_signals_from_one_l2cap_payload ... ok
+test protocol::tests::parses_pin_request_event ... ok
+test report_queue::tests::connection_event_preserves_switch_calibration ... ok
+test report_queue::tests::full_queue_backpressures_without_changing_connection_state ... ok
+test report_queue::tests::generations_are_independent_per_slot_and_duplicate_connect_is_rejected ... ok
+test report_queue::tests::generations_fence_reports_after_disconnect_and_reconnect ... ok
+test report_queue::tests::preserves_paired_controller_report_order_between_scans ... ok
+test report_queue::tests::rejects_reports_without_a_live_connection ... ok
+test report_queue::tests::report_length_limit_is_transactional ... ok
+test request::tests::detached_timeout_keeps_ios_owner_alive ... ok
+test request::tests::errors_and_oversized_results_are_not_reports ... ok
+test request::tests::pending_and_immediate_completion_preserve_owned_data ... ok
+test switch::tests::absent_user_magic_is_distinct_from_malformed_calibration ... ok
+test switch::tests::ack_and_nack_are_distinct_and_short_replies_are_rejected ... ok
+test switch::tests::hidp_input_and_standard_report_check_headers_lengths_and_values ... ok
+test switch::tests::hidp_output_writes_fixed_packet_and_preserves_short_buffer ... ok
+test switch::tests::initialization_and_rumble_have_independent_expected_bytes ... ok
+test switch::tests::shared_setup_ignores_wrong_ack_and_rejects_nack_or_bad_spi_echo ... ok
+test switch::tests::shared_setup_retry_is_bounded_and_keeps_the_pending_step ... ok
+test switch::tests::shared_setup_waits_for_ack_and_valid_factory_calibration ... ok
+test switch::tests::spi_calibration_read_packet_has_fixed_little_endian_fixture ... ok
+test switch::tests::user_and_factory_calibration_fixtures_decode_without_defaults ... ok
+
+test result: ok. 113 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_bt_sync
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-card-metadata
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_card_metadata-65cfff336072fb4d)
+
+running 18 tests
+test card_types::tests::create_completion_only_exposes_a_file_on_success ... ok
+test card_types::tests::metadata_completion_accessors_keep_failed_payloads_unavailable ... ok
+test card_types::tests::owned_completion_accessors_preserve_status_and_payloads ... ok
+test tests::card_identifiers_round_trip_and_report_invalid_bytes ... ok
+test tests::checksum_uses_fixed_known_vector ... ok
+test tests::copy_selection_recovers_and_handles_wrap ... ok
+test tests::directory_and_fat_validation_use_persisted_bytes ... ok
+test tests::failed_create_never_publishes_an_entry_without_allocated_blocks ... ok
+test tests::failed_delete_never_leaves_an_entry_pointing_to_freed_blocks ... ok
+test tests::failed_status_commit_remounts_to_an_old_or_new_valid_directory ... ok
+test tests::fat_preparation_produces_known_checksum_and_rejects_corruption ... ok
+test tests::format_sequence_stops_at_every_failed_media_boundary ... ok
+test tests::malformed_metadata_inputs_fail_without_mutation ... ok
+test tests::protocol_apis_are_exercised_directly ... ok
+test tests::verified_commit_persists_exact_bytes ... ok
+test tests::verified_commit_rejects_corrupt_readback ... ok
+test tests::verified_commit_rejects_invalid_buffers_before_media_changes ... ok
+test tests::verified_commit_reports_each_transport_failure ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests ogc_card_metadata
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-controller
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_controller-defc7e12c984fdc1)
+
+running 83 tests
+test digital_stick::tests::direction_bits_and_button_projection_are_stable ... ok
+test digital_stick::tests::direction_edges_hold_and_release_across_samples ... ok
+test digital_stick::tests::generation_exhaustion_keeps_old_state_and_release_observable ... ok
+test digital_stick::tests::held_direction_is_gated_until_release_after_connect ... ok
+test digital_stick::tests::invalid_inputs_fail_before_changing_mapper_state ... ok
+test digital_stick::tests::multiple_sources_have_independent_directions ... ok
+test digital_stick::tests::removal_and_reconnect_emit_old_release_and_gate_new_generation ... ok
+test digital_stick::tests::reordered_sources_keep_identity_and_edges ... ok
+test digital_stick::tests::replacement_emits_release_then_connection_gate_for_new_generation ... ok
+test digital_stick::tests::strict_thresholds_endpoints_and_diagonals_match_direction_contract ... ok
+test model::bluetooth_raw_observer_receives_payload_and_returns_its_error ... ok
+test model::tests::button_bits_preserve_unknown_flags_and_remove_only_requested_bits ... ok
+test model::tests::capabilities_are_conservative_for_unknown_layouts_and_complete_for_pad ... ok
+test model::tests::empty_controller_and_metadata_have_no_input_or_capabilities ... ok
+test model::tests::merged_edges_include_press_accumulated_before_disconnect ... ok
+test model::tests::normalized_axes_use_symmetric_signed_endpoints ... ok
+test model::tests::pointer_metadata_rejects_invalid_geometry_and_preserves_sample_bits ... ok
+test model::tests::resets_keep_release_and_error_evidence_without_a_connected_controller ... ok
+test model::tests::snapshot_tracks_capacity_players_and_distinct_button_edges ... ok
+test reports::tests::bluetooth_stage_text_identifies_each_lifecycle_stage ... ok
+test reports::tests::calibrated_axes_use_symmetric_endpoints_from_fixed_samples ... ok
+test reports::tests::calibrated_mapping_rejects_missing_or_invalid_required_calibration ... ok
+test reports::tests::calibrated_single_joycon_uses_only_its_axes_and_controls ... ok
+test reports::tests::calibrated_switch_report_clamps_to_calibrated_endpoints ... ok
+test reports::tests::calibrated_switch_report_preserves_trigger_mapping ... ok
+test reports::tests::calibrated_switch_report_uses_asymmetric_axes_and_fixed_raw_fixture ... ok
+test reports::tests::detects_switch_controller_names ... ok
+test reports::tests::known_xbox_bluetooth_report_keeps_its_explicit_mapping ... ok
+test reports::tests::parses_switch_standard_report_fields ... ok
+test reports::tests::parses_switch_subcommand_ack ... ok
+test reports::tests::pokken_face_buttons_and_hat_use_fixed_offsets ... ok
+test reports::tests::rejects_malformed_reports ... ok
+test reports::tests::third_party_names_do_not_select_nintendo_protocols ... ok
+test reports::tests::uncalibrated_bluetooth_switch_reports_are_rejected ... ok
+test reports::tests::unknown_bluetooth_and_switch_reports_are_not_guessed ... ok
+test transitions::tests::a_quick_tap_between_frames_keeps_both_edges ... ok
+test transitions::tests::disconnect_preserves_accumulated_press_and_release_edges ... ok
+test transitions::tests::disconnect_releases_and_reconnect_has_a_new_identity ... ok
+test transitions::tests::held_at_connect_does_not_activate_and_rearms_after_release ... ok
+test transitions::tests::identity_tracks_disconnect_reconnect_and_invalid_slots ... ok
+test transitions::tests::raw_masks_use_the_same_connect_gate_and_disconnect_release ... ok
+test transitions::tests::replacement_preserves_the_old_release_and_bounds_are_checked ... ok
+test usb_hid::tests::aliased_usages_remain_held_until_all_bound_usages_release ... ok
+test usb_hid::tests::button_bindings_reject_invalid_usages_and_empty_buttons ... ok
+test usb_hid::tests::descriptor_capabilities_are_stable_across_split_report_ids ... ok
+test usb_hid::tests::descriptor_capabilities_ignore_keyboard_and_mouse_collection_fields ... ok
+test usb_hid::tests::gamecube_adapter_decodes_four_port_records_and_releases_disconnected_ports ... ok
+test usb_hid::tests::gamecube_adapter_initialization_checks_interrupt_result ... ok
+test usb_hid::tests::gamecube_adapter_ports_have_independent_transition_identity_and_disconnect_release ... ok
+test usb_hid::tests::gamecube_adapter_rejects_short_reports ... ok
+test usb_hid::tests::gamecube_adapter_rejects_wrong_report_id_and_padded_reports ... ok
+test usb_hid::tests::generic_axis_defaults_preserve_z_and_map_rx_ry_to_right_stick ... ok
+test usb_hid::tests::hat_and_dpad_sources_do_not_clear_each_other ... ok
+test usb_hid::tests::hid_map_exposes_controller_application_and_report_capabilities ... ok
+test usb_hid::tests::interface_selector_lifecycle_reports_selection_and_decoder ... ok
+test usb_hid::tests::interface_selector_propagates_descriptor_transport_errors ... ok
+test usb_hid::tests::interface_selector_reports_a_bad_descriptor_when_no_controller_is_found ... ok
+test usb_hid::tests::interface_selector_skips_non_controller_and_preserves_selected_altsetting ... ok
+test usb_hid::tests::keyboard_or_mouse_only_descriptors_are_rejected ... ok
+test usb_hid::tests::malformed_and_unknown_reports_clear_state_before_returning_error ... ok
+test usb_hid::tests::merges_partial_reports_and_uses_only_explicit_button_bindings ... ok
+test usb_hid::tests::mixed_keyboard_report_does_not_establish_or_change_controller_state ... ok
+test usb_hid::tests::rebinding_a_held_usage_recomputes_the_logical_state ... ok
+test usb_hid::tests::reconnect_clears_decoder_and_uses_the_transition_held_input_gate ... ok
+test usb_hid::tests::switch_pro_usb_requires_exact_64_byte_in_and_out_endpoints ... ok
+test usb_hid::tests::usb_input_length_rejects_empty_and_out_of_bounds_completions ... ok
+test usb_report_state::tests::bus_owner_is_exclusive_until_retirement_is_released ... ok
+test usb_report_state::tests::completion_cannot_overwrite_idle_or_a_ready_result ... ok
+test usb_report_state::tests::delayed_report_does_not_block_or_allow_buffer_reuse ... ok
+test usb_report_state::tests::immediate_completion_and_errors_are_consumed_once ... ok
+test usb_report_state::tests::only_one_retirement_worker_can_progress_at_a_time ... ok
+test usb_report_state::tests::open_descriptor_keeps_device_id_owned_after_disconnect ... ok
+test usb_report_state::tests::ownership_stays_reserved_while_retirement_markers_are_cleared ... ok
+test usb_switch::tests::early_handshake_reply_waits_for_successful_output_completion ... ok
+test usb_switch::tests::ready_dispatch_ignores_only_validated_status_and_ack_reports ... ok
+test usb_switch::tests::switch_pro_usb_handshake_matches_each_response_before_advancing ... ok
+test usb_switch::tests::switch_pro_usb_retries_timeouts_once_using_ticks ... ok
+test usb_switch::tests::switch_pro_usb_transport_errors_nack_and_bad_echo_fail ... ok
+test usb_switch::tests::switch_pro_usb_waits_for_valid_calibration_and_accepts_padded_64_byte_reports ... ok
+test xbox_report::tests::axes_triggers_and_hat_use_fixed_offsets ... ok
+test xbox_report::tests::guide_and_unknown_reports_do_not_replace_other_input ... ok
+test xbox_report::tests::old_and_new_button_layouts_match_the_same_semantics ... ok
+test xbox_report::tests::report_bounds_and_numeric_endpoints_are_checked ... ok
+
+test result: ok. 83 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/hid_descriptor.rs (target/debug/deps/hid_descriptor-f47c4350decaafd3)
+
+running 12 tests
+test arrays_map_selectors_through_declared_usages ... ok
+test button_array_presence_includes_all_declared_usages ... ok
+test decodes_fields_packed_at_nibble_offsets ... ok
+test decodes_keyboard_usages_and_rejects_rollover ... ok
+test decodes_mouse_buttons_and_relative_motion_without_gamepad_axes ... ok
+test decodes_unsigned_buttons_and_signed_axes ... ok
+test hat_null_value_is_absent_and_usage_controls_are_preserved ... ok
+test keeps_report_ids_separate_and_requires_the_id_prefix ... ok
+test output_only_ids_have_no_input_length_or_decode_success ... ok
+test rejects_all_keyboard_array_error_usages ... ok
+test rejects_truncated_oversize_mixed_id_and_bad_push_pop_descriptors ... ok
+test relative_gamepad_axes_keep_the_raw_delta ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_controller
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-di-host-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/lib.rs (tests/ogc-di-host-tests/target/debug/deps/ogc_di_host_tests-341cfa91f16ea204)
+
+running 2 tests
+test tests::retries_after_transient_failure_and_stops_on_success ... ok
+test tests::stops_after_maximum_attempts ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_di_host_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-exfat
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_exfat-45915a3a3d347bef)
+
+running 23 tests
+test reader::boot::tests::test_read_boot_checks_geometry_and_checksum ... ok
+test reader::directory::tests::test_entry_set_checks_checksum_and_stream_fields ... ok
+test reader::directory::tests::test_new_file_set_encodes_name_and_valid_checksum ... ok
+test reader::directory::tests::test_root_metadata_descriptor ... ok
+test reader::metadata::tests::test_allocation_bits_check_only_selected_clusters ... ok
+test reader::metadata::tests::test_upcase_decodes_compressed_table_and_checks_bytes ... ok
+test reader::mount::tests::test_create_write_and_remount_new_file ... ok
+test reader::mount::tests::test_fat_cursor_follows_reallocated_chain ... ok
+test reader::mount::tests::test_growth_without_space_does_not_modify_image ... ok
+test reader::mount::tests::test_mount_rejects_free_root_cluster ... ok
+test reader::mount::tests::test_readonly_file_rejects_write_and_truncate ... ok
+test reader::mount::tests::test_truncate_frees_clusters_and_persists_empty_file ... ok
+test reader::mount::tests::test_writable_mount_ignores_stale_backup_dirty_flag ... ok
+test reader::mount::tests::test_write_failure_leaves_volume_dirty_and_blocks_more_writes ... ok
+test reader::mount::tests::test_write_grows_contiguous_file_and_survives_remount ... ok
+test reader::mount::tests::test_write_growth_converts_contiguous_file_to_fragmented_chain ... ok
+test reader::partition::tests::test_locate_bounds_mbr_and_checks_backup ... ok
+test reader::partition::tests::test_locate_sector_zero ... ok
+test reader::stream::tests::test_read_stream_follows_fat_and_rejects_a_cycle ... ok
+test reader::stream::tests::test_read_stream_large_offset_and_uninitialized_tail ... ok
+test reader::stream::tests::test_write_stream_preserves_neighbor_bytes_and_persists ... ok
+test reader::stream::tests::test_write_stream_rejects_read_only_and_out_of_range_writes ... ok
+test reader::stream::tests::test_write_stream_returns_device_failure ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests ogc_exfat
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-gu-host-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/lib.rs (tests/ogc-gu-host-tests/target/debug/deps/ogc_gu_host_tests-9787c2a3779e9bc5)
+
+running 21 tests
+test math::tests::half_angle_supports_in_place_output ... ok
+test math::tests::matrix_helpers_work ... ok
+test math::tests::matrix_operations_support_in_place_outputs ... ok
+test math::tests::projection_helpers_work ... ok
+test math::tests::quaternion_operations_support_in_place_outputs ... ok
+test math::tests::vector_helpers_work ... ok
+test math::tests::vector_operations_support_in_place_outputs ... ok
+test scalar::tests::math_constants_match_c_double_precision ... ok
+test scalar::tests::matrix_types_have_expected_sizes ... ok
+test scalar::tests::scalar_helpers_match_c_macros ... ok
+test tests::affine_builders_and_distinct_copy_write_all_elements ... ok
+test tests::affine_concat_and_inverse_support_both_aliases ... ok
+test tests::affine_transpose_and_inverse_transpose_clear_translation ... ok
+test tests::camera_and_reflection_include_plane_position ... ok
+test tests::full_matrix_copy_concat_and_inverse ... ok
+test tests::full_matrix_inverse_checks_off_diagonal_cofactors ... ok
+test tests::light_projections_apply_scale_and_offset ... ok
+test tests::projections_have_fixed_clip_coordinates ... ok
+test tests::quaternion_zero_and_matrix_conversion ... ok
+test tests::rotations_accept_axis_case_and_normalize_arbitrary_axis ... ok
+test tests::vector_norm_dot_and_opposite_half_angle ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_gu_host_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-gx-host-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/lib.rs (tests/ogc-gx-host-tests/target/debug/deps/ogc_gx_host_tests-950ca97c3c9cabc2)
+
+running 5 tests
+test tests::fifo_wrapped_distance_keeps_both_addresses_in_the_buffer ... ok
+test tests::impossible_scale_returns_without_looping ... ok
+test tests::out_of_range_dimensions_are_rejected ... ok
+test tests::scale_enable_matches_wrapping_c_arithmetic ... ok
+test tests::valid_scale_matches_reference_register_values ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_gx_host_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-sys
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_sys-d9621f5fb1122473)
+
+running 10 tests
+test tests::critical_section_restores_only_saved_interrupt_and_fp_bits ... ok
+test tests::detects_only_the_hbc_reload_stub_signature ... ok
+test tests::exit_callback_can_be_registered_and_cleared ... ok
+test tests::irq_dispatch_callback_round_trips ... ok
+test tests::malformed_or_oversized_arguments_leave_destination_unchanged ... ok
+test tests::runtime_interrupt_setup_enables_ee_and_ri_and_preserves_other_bits ... ok
+test tests::sheltered_arguments_preserve_non_utf8_bytes ... ok
+test tests::shelters_overlapping_hbc_arguments_before_bss_clear ... ok
+test tests::status_helpers_convert_c_return_codes ... ok
+test tests::vector_snapshot_restores_exact_original_bytes_after_reinstall ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_sys
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-ui
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_ui-5ac2d4a5e266610c)
+
+running 25 tests
+test canvas::public_api_tests::clipped_canvas_draw_text_intersects_and_propagates_errors ... ok
+test canvas::public_api_tests::clipped_canvas_fill_rect_intersects_and_propagates_errors ... ok
+test canvas::public_api_tests::color_constructors_preserve_channels_and_alpha ... ok
+test canvas::public_api_tests::rectangle_contains_uses_exclusive_edges_without_overflow ... ok
+test font::tests::percent_glyph_has_its_own_shape ... ok
+test repeat::tests::a_changed_key_starts_a_new_sequence ... ok
+test repeat::tests::reset_blocks_a_reconnected_held_key_until_release_and_new_press ... ok
+test repeat::tests::waits_for_a_press_then_repeats_at_configured_frames_and_resets ... ok
+test tree::tests::a_pointer_press_cannot_also_activate_the_focused_widget ... ok
+test tree::tests::a_stationary_pointer_does_not_undo_controller_navigation ... ok
+test tree::tests::built_in_controls_draw_state_and_progress_width ... ok
+test tree::tests::checkbox_activation_changes_and_reports_state ... ok
+test tree::tests::controls_at_their_limit_allow_focus_navigation ... ok
+test tree::tests::custom_content_draws_and_does_not_take_focus_by_default ... ok
+test tree::tests::focus_scope_keeps_navigation_and_pointer_activation_inside_modal ... ok
+test tree::tests::focus_scope_rejects_non_container_widgets ... ok
+test tree::tests::focusable_custom_widget_receives_input_and_reports_changes ... ok
+test tree::tests::list_navigates_selects_and_rejects_invalid_options ... ok
+test tree::tests::pointer_target_uses_focus_scope_and_skips_disabled_widgets_without_state_change ... ok
+test tree::tests::progress_and_slider_inputs_are_validated ... ok
+test tree::tests::public_layout_helpers_produce_exact_child_bounds ... ok
+test tree::tests::radio_selection_is_exclusive_within_its_parent_group ... ok
+test tree::tests::slider_keyboard_and_pointer_use_the_real_range ... ok
+test tree::tests::text_and_color_updates_reach_the_drawing_boundary ... ok
+test tree::tests::visibility_and_enable_changes_remove_and_restore_activation ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_ui
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-usb-events
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_usb_events-876955120bf8c4c8)
+
+running 10 tests
+test tests::change_callbacks_are_one_shot_and_can_register_again ... ok
+test tests::change_callbacks_run_in_reverse_registration_order ... ok
+test tests::close_failure_and_stop_complete_each_registration_once ... ok
+test tests::full_registries_report_capacity_errors ... ok
+test tests::invalid_removal_registrations_fail ... ok
+test tests::removal_registration_keeps_callback_and_userdata_until_device_leaves ... ok
+test tests::silent_stop_discards_registered_callbacks ... ok
+test tests::stale_and_oversized_events_do_not_change_current_state ... ok
+test tests::stale_events_preserve_callbacks_for_current_generation ... ok
+test tests::state_accessors_report_current_lifecycle_and_devices ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_usb_events
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-usbstorage-lifecycle
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_usbstorage_lifecycle-91eaa1831b855980)
+
+running 22 tests
+test bulk::tests::armed_completion_cancels_alarm_before_publishing_result ... ok
+test bulk::tests::completion_before_alarm_arm_is_preserved_and_alarm_is_canceled ... ok
+test bulk::tests::failed_alarm_cancel_blocks_reuse_until_alarm_callback_finishes ... ok
+test bulk::tests::failed_alarm_setup_waits_for_request_callback_without_arming_timer ... ok
+test bulk::tests::timeout_keeps_handle_busy_until_late_request_callback_finishes ... ok
+test deinitialize::tests::deinitialization_result_stays_visible_until_next_attempt ... ok
+test drives::tests::identical_models_remain_distinct_by_ios_id ... ok
+test drives::tests::new_drive_starts_unmounted_and_unclaimed ... ok
+test drives::tests::removal_during_mount_cannot_be_published_as_ready ... ok
+test drives::tests::removing_or_closing_one_drive_preserves_the_other ... ok
+test tests::close_operations_report_luns_and_run_requested_actions ... ok
+test tests::each_flush_boundary_failure_still_closes_transport ... ok
+test tests::first_flush_failure_is_preserved_when_later_close_also_fails ... ok
+test tests::flush_failure_does_not_prevent_transport_close ... ok
+test tests::flushes_each_mounted_lun_then_closes ... ok
+test tests::handle_without_mounted_luns_still_closes_transport ... ok
+test tests::transport_close_failure_is_returned_after_flushes ... ok
+test transport::tests::csw_validates_signature_before_copying_and_tag_after_copying ... ok
+test transport::tests::reset_preserves_the_first_error ... ok
+test transport::tests::reset_reports_each_failure_and_completes_recovery_in_order ... ok
+test transport::tests::reset_success_requires_all_recovery_steps ... ok
+test transport::tests::suspend_failure_preserves_state_and_allows_retry ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_usbstorage_lifecycle
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-video-host-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/lib.rs (tests/ogc-video-host-tests/target/debug/deps/ogc_video_host_tests-b095b145b0fce9d6)
+
+running 6 tests
+test tests::current_line_wraps_at_the_half_line_field_boundary ... ok
+test tests::current_tv_mode_returns_the_video_standard ... ok
+test tests::framebuffer_getters_advance_at_flush_and_retrace ... ok
+test tests::next_field_accounts_for_current_field_and_y_origin_parity ... ok
+test tests::right_framebuffer_waits_for_flushed_progressive_3d_mode ... ok
+test tests::scan_mode_change_waits_for_the_c_field_boundary ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_video_host_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-wiilaunch-state
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/ogc_wiilaunch_state-810238d1a8f6a469)
+
+running 11 tests
+test tests::arguments_are_serialized_at_the_end_of_the_buffer ... ok
+test tests::corrupt_or_different_readback_is_rejected ... ok
+test tests::every_file_error_stops_verification ... ok
+test tests::layouts_and_title_format_match_the_wii_contract ... ok
+test tests::oversized_arguments_do_not_modify_the_buffer ... ok
+test tests::plain_transaction_skips_stateflags_and_forwards_launch_result ... ok
+test tests::protocol_apis_are_exercised_directly ... ok
+test tests::short_write_and_short_read_are_rejected ... ok
+test tests::transaction_commits_stateflags_then_nandboot_then_launches ... ok
+test tests::transaction_never_launches_after_a_persistence_failure ... ok
+test tests::verified_write_checks_every_persistence_step ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_wiilaunch_state
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ogc-wiisd-host-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests src/lib.rs (tests/ogc-wiisd-host-tests/target/debug/deps/ogc_wiisd_host_tests-c6b268338c7126f6)
+
+running 6 tests
+test sdio_rules::tests::accepts_aligned_read_ranges_at_page_edges ... ok
+test sdio_rules::tests::command_types_match_the_libogc_sdio_contract ... ok
+test sdio_rules::tests::empty_and_other_commands_keep_their_existing_range_rules ... ok
+test sdio_rules::tests::rejects_a_read_transfer_that_crosses_a_page ... ok
+test sdio_rules::tests::rejects_null_oversized_and_wrapping_read_ranges ... ok
+test sdio_rules::tests::rejects_transfer_length_overflow_before_pointer_access ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ogc_wiisd_host_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: probe-capture-append-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests ../ogc-system-probe/src/capture_append.rs (probes/probe-capture-append-tests/target/debug/deps/probe_capture_append_tests-ca9c9e202475263b)
+
+running 4 tests
+test tests::accepts_full_line_at_exact_capacity ... ok
+test tests::incomplete_append_is_not_visible_until_copy_finishes ... ok
+test tests::rejects_integer_overflow ... ok
+test tests::rejects_overflow_without_advancing_the_capture_length ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests probe_capture_append_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: probe-log-state-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running unittests ../ogc-system-probe/src/log_state.rs (probes/probe-log-state-tests/target/debug/deps/probe_log_state_tests-3385c15d2a9caff3)
+
+running 8 tests
+test tests::candidate_write_failure_publishes_fail_after_sync_attempt ... ok
+test tests::capacity_loss_is_counted_and_sticky ... ok
+test tests::failed_write_retains_all_pending_bytes ... ok
+test tests::first_failure_is_preserved ... ok
+test tests::late_sync_failure_keeps_log_unhealthy_for_final_summary ... ok
+test tests::successful_backend_write_commits_all_pending_bytes ... ok
+test tests::successful_partial_commit_retains_unwritten_tail ... ok
+test tests::successful_summary_publishes_only_after_candidate_sync ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests probe_log_state_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: sudoku-action-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s
+     Running ../shared/sudoku_action.rs (examples/sudoku-action-tests/target/debug/deps/sudoku_action-6cdabb6ac751d4a2)
+
+running 2 tests
+test tests::actual_cell_edit_is_reported ... ok
+test tests::cursor_only_move_between_different_cell_values_is_not_an_edit ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: ui-input-probe-tests
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running unittests src/lib.rs (probes/ui-input-probe-tests/target/debug/deps/ui_input_probe_tests-fd3b989891120397)
+
+running 13 tests
+test controller_cleanup_state::tests::shutdown_submission_does_not_stand_in_for_completion ... ok
+test controller_cleanup_state::tests::transport_or_cleanup_errors_keep_verdict_failed_after_completion ... ok
+test event_line::tests::exact_capacity_line_is_preserved ... ok
+test event_line::tests::json_string_escapes_quotes_slashes_and_control_bytes ... ok
+test event_line::tests::maximum_sized_usb_raw_event_fits_and_has_complete_json_shape ... ok
+test event_line::tests::overflow_is_reported_and_partial_json_cannot_be_read ... ok
+test ui_input_probe_core::json_tests::controller_error_json_escapes_strings_and_uses_null_or_numeric_cleanup ... ok
+test ui_input_probe_core::json_tests::observation_json_parses_for_every_ui_event_and_optional_metadata ... ok
+test ui_input_probe_core::json_tests::shared_trace_source_names_and_slots_match_source_identity ... ok
+test ui_input_probe_core::tests::directional_input_uses_the_same_real_focus_path ... ok
+test ui_input_probe_core::tests::modal_buttons_remain_visible_and_hittable_at_selected_video_sizes ... ok
+test ui_input_probe_core::tests::pointer_action_reports_target_and_modal_focus_after_scope_change ... ok
+test ui_input_probe_core::tests::real_ui_update_opens_and_closes_modal_scope_on_controller_actions ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ui_input_probe_tests
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: wiiuse-rs
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/wiiuse_rs-6129477472bf17f1)
+
+running 55 tests
+test adapter_patch::tests::adapter_patch_rejects_wrong_completion_and_nonzero_status ... ok
+test adapter_patch::tests::adapter_patch_uses_exact_payloads_and_command_order ... ok
+test balance_board::tests::decodes_calibration_and_interpolates_each_sensor ... ok
+test balance_board::tests::rejects_truncated_calibration_and_sensor_reports ... ok
+test balance_board::tests::signed_sensor_values_match_c_and_invalid_calibration_is_finite ... ok
+test balance_board::tests::skips_repeated_calibration_prefix_and_flags_retry_for_repeated_invalid_blocks ... ok
+test balance_board::tests::valid_calibration_extrapolates_on_both_sides ... ok
+test buttons::tests::decodes_active_low_classic_and_guitar_button_word_transitions ... ok
+test buttons::tests::decodes_active_low_nunchuk_button_transitions ... ok
+test buttons::tests::decodes_big_endian_buttons_and_tracks_pressed_held_and_released ... ok
+test buttons::tests::masks_non_button_bits_and_rejects_truncated_data ... ok
+test calibration::tests::decodes_low_bits_into_independent_zero_and_one_g_values ... ok
+test calibration::tests::fallback_calibration_has_expected_values ... ok
+test calibration::tests::malformed_one_g_values_do_not_wrap_below_zero ... ok
+test calibration::tests::rejects_truncated_calibration_blocks ... ok
+test calibration::tests::zero_values_use_existing_wpad_defaults ... ok
+test classic::tests::applies_invalid_range_defaults_and_wii_u_pro_calibration ... ok
+test classic::tests::decodes_scaled_classic_stick_calibration ... ok
+test classic::tests::decodes_standard_classic_sticks_triggers_and_buttons ... ok
+test classic::tests::decodes_wii_u_pro_sticks_buttons_and_status ... ok
+test classic::tests::rejects_short_classic_calibration_reads ... ok
+test classic::tests::tracks_wii_u_pro_extra_button_edges ... ok
+test classic::tests::uses_offset_sixteen_for_prefixed_classic_calibration ... ok
+test classic::tests::wpad_buttons_pack_classic_and_pro_bits_with_fixed_values ... ok
+test command_queue::tests::ack_decoder_reads_command_and_error_after_both_button_bytes ... ok
+test command_queue::tests::commands_wait_for_ack_status_and_read_completion_in_order ... ok
+test command_queue::tests::expansion_memory_commands_use_fixed_wire_addresses_and_lengths ... ok
+test command_queue::tests::expansion_setup_queues_each_exact_operation_after_its_ack_and_recovery_status ... ok
+test command_queue::tests::expansion_setup_waits_for_each_write_ack_before_the_next_operation ... ok
+test command_queue::tests::failed_ack_keeps_pending_commands_and_appends_recovery_when_queue_is_full ... ok
+test command_queue::tests::malformed_and_full_enqueues_leave_the_active_command_intact ... ok
+test guitar_hero_3::tests::decodes_complete_guitar_report_with_independent_expected_values ... ok
+test guitar_hero_3::tests::guitar_report_rejects_short_payloads_and_masks_unused_button_bits ... ok
+test guitar_hero_3::tests::maps_touch_bar_ranges_to_wiiuse_codes ... ok
+test guitar_hero_3::tests::preserves_c_whammy_arithmetic_below_and_above_calibration_range ... ok
+test initial_handshake::tests::invalid_order_is_returned_and_failed_request_can_retry ... ok
+test initial_handshake::tests::remote_without_expansion_reads_calibration_before_ready ... ok
+test initial_handshake::tests::standard_remote_reads_expansion_id_then_calibration ... ok
+test initial_handshake::tests::wii_u_pro_completes_without_calibration_read ... ok
+test motion_plus::tests::decodes_axis_words_and_status_bits ... ok
+test motion_plus::tests::rejects_short_reports ... ok
+test nunchuk::tests::decodes_nunchuk_calibration_and_applies_wiiuse_defaults ... ok
+test nunchuk::tests::decodes_stick_and_packed_ten_bit_accelerometer_values ... ok
+test nunchuk::tests::handles_nunchuk_calibration_prefix_and_retry_marker ... ok
+test nunchuk::tests::preserves_c_unsigned_calibration_subtraction ... ok
+test nunchuk::tests::rejects_short_nunchuk_report ... ok
+test read_assembly::tests::calibration_report_keeps_both_button_bytes_out_of_read_header ... ok
+test read_assembly::tests::conflicting_overlap_fails_without_changing_assembled_bytes ... ok
+test read_assembly::tests::duplicate_fragments_do_not_claim_missing_bytes ... ok
+test read_assembly::tests::failed_initial_calibration_read_restarts_status_handshake ... ok
+test read_assembly::tests::fragments_outside_the_requested_range_are_rejected ... ok
+test read_assembly::tests::out_of_order_fragments_complete_when_all_requested_bytes_arrive ... ok
+test status::tests::absent_flags_remain_clear ... ok
+test status::tests::decodes_each_status_flag_and_battery_byte ... ok
+test status::tests::rejects_wrong_report_ids_and_short_reports ... ok
+
+test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests wiiuse_rs
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo test: xtask
+   Compiling xtask v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/xtask)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.80s
+     Running unittests src/main.rs (target/debug/deps/xtask-87104c9bdbe38bf8)
+
+running 195 tests
+test aesnd_output_evidence_tests::tests::native_pcm_checks_right_then_left_and_every_sample ... ok
+test aesnd_output_evidence_tests::tests::retains_actual_pcm_and_distinguishes_silence ... ok
+test blockfs_extent_tests::tests::candidate_boot_bytes_are_not_treated_as_partition_entries ... ok
+test blockfs_extent_tests::tests::later_exfat_partition_is_found_after_non_exfat_candidate ... ok
+test blockfs_extent_tests::tests::partition_geometry_and_read_errors_are_not_fat_fallback ... ok
+test blockfs_extent_tests::tests::sector_zero_and_fat_fallback_keep_existing_behavior ... ok
+test card_metadata_submit_error_tests::tests::error_preserves_status_and_original_payload ... ok
+test card_metadata_submit_error_tests::tests::taking_error_value_transfers_ownership_once ... ok
+test check_group_tests::probe_group_separates_standalone_manifests_from_workspace_packages ... ok
+test dol_mode::tests::generated_launcher_checks_actual_dol_identity_and_quotes_shell_data ... ok
+test dol_mode::tests::normal_is_default_and_modes_are_explicit_boolean_flags ... ok
+test dolphin::tests::agent_report_dol_requires_matching_system_probe_and_elf ... ok
+test dolphin::tests::aggregate_requires_explicit_probe_selection ... ok
+test dolphin::tests::card_format_evidence_requires_marker_removal_and_cleanup ... ok
+test dolphin::tests::card_hotplug_boot_arguments_select_the_opt_in_probe ... ok
+test dolphin::tests::completed_probe_still_fails_when_page_evidence_is_missing ... ok
+test dolphin::tests::completion_rejects_inconsistent_or_empty_summaries ... ok
+test dolphin::tests::completion_requires_valid_capture_and_a_passing_summary ... ok
+test dolphin::tests::copies_a_valid_wii_nand_into_the_isolated_profile ... ok
+test dolphin::tests::copies_card_template_into_private_profile_without_changing_source ... ok
+test dolphin::tests::dolphin_args_attach_an_explicit_disc_image ... ok
+test dolphin::tests::dolphin_args_can_attach_a_memory_card_in_the_private_profile ... ok
+test dolphin::tests::dolphin_args_disable_virtual_sd_only_when_requested ... ok
+test dolphin::tests::dolphin_args_enable_cpu_efb_access_for_readback_probes ... ok
+test dolphin::tests::dolphin_args_enable_efb_copy_to_ram_for_texture_probes ... ok
+test dolphin::tests::exfat_probe_requires_a_private_read_only_sd_image ... ok
+test dolphin::tests::exited_process_keeps_signal_detail ... ok
+test dolphin::tests::locates_dolphin_symbols_in_the_probe_build_directory ... ok
+test dolphin::tests::parses_pass_and_fail_summaries ... ok
+test dolphin::tests::polling_consumes_complete_lines_once ... ok
+test dolphin::tests::private_card_format_requires_explicit_isolated_probe ... ok
+test dolphin::tests::refuses_to_overwrite_or_copy_inside_the_nand_source ... ok
+test dolphin::tests::rejects_a_nand_without_system_menu_content ... ok
+test dolphin::tests::rejects_blank_green_pages_but_accepts_visible_content ... ok
+test dolphin::tests::rejects_incomplete_or_trailing_summary_data ... ok
+test dolphin::tests::rejects_non_raw_card_template_sizes ... ok
+test dolphin::tests::rejects_unknown_stock_menu_tmd_without_replacing_private_files ... ok
+test dolphin::tests::relaunch_api_selection_accepts_only_built_probe_variants ... ok
+test dolphin::tests::resolves_boot_stage_from_big_endian_powerpc_elf_symbols ... ok
+test dolphin::tests::selects_named_probes_in_requested_order ... ok
+test dolphin::tests::selects_the_standard_fat_probe_with_its_own_dol_and_symbols ... ok
+test dolphin::tests::selects_the_standard_thread_probe_with_its_own_dol_and_elf ... ok
+test dolphin::tests::stm_reboot_needs_a_system_menu_boot_after_the_request ... ok
+test dolphin::tests::stm_shutdown_needs_ios_acceptance_and_clean_emulator_exit ... ok
+test dolphin::tests::timeout_status_takes_priority_over_missing_page_captures ... ok
+test dolphin::tests::tmd_fixture_check_requires_exact_content_size_and_sha1 ... ok
+test dolphin::tests::white_framebuffer_pixels_are_not_gdb_error_packets ... ok
+test dolphin::tests::wii_state_checksum_requires_complete_big_endian_words ... ok
+test dolphin::usb_read_selection_tests::passthrough_requires_explicit_read_probe_and_valid_identifier ... ok
+test dolphin::wpad_probe_selection_tests::headless_frontend_uses_null_backend_without_batch ... ok
+test dolphin::wpad_probe_selection_tests::ios_reload_probe_requires_explicit_selection ... ok
+test dolphin::wpad_probe_selection_tests::loader_fixture_only_narrows_reserved_bounds ... ok
+test dolphin::wpad_probe_selection_tests::menu_return_handoff_requires_the_selected_api_without_an_error ... ok
+test dolphin::wpad_probe_selection_tests::panic_alert_override_is_limited_to_explicit_relaunch_diagnostics ... ok
+test dolphin::wpad_probe_selection_tests::relaunch_backend_override_does_not_change_other_probes ... ok
+test dolphin::wpad_probe_selection_tests::relaunch_probe_requires_explicit_selection ... ok
+test dolphin::wpad_probe_selection_tests::relaunch_requires_guest_handoff_without_failure ... ok
+test dolphin::wpad_probe_selection_tests::selects_wpad_probe ... ok
+test dsp_mailbox_tests::tests::read_preserves_message_and_acknowledges_low_half ... ok
+test dsp_mailbox_tests::tests::shutdown_consumes_pending_message_before_mailbox_becomes_empty ... ok
+test es_completion_tests::tests::set_uid_only_refreshes_isfs_on_the_c_conditions ... ok
+test es_completion_tests::tests::verify_releases_before_reopen_and_preserves_result ... ok
+test es_consumption_tests::tests::copies_count_and_preserves_ios_result_on_success_and_failure ... ok
+test fat_file_transfer_tests::tests::clean_file_still_reports_transport_flush_failure ... ok
+test fat_file_transfer_tests::tests::clean_usb_disconnection_does_not_dirty_metadata ... ok
+test fat_file_transfer_tests::tests::close_releases_ownership_after_success_and_flush_failures ... ok
+test fat_file_transfer_tests::tests::empty_io_does_not_use_the_transport ... ok
+test fat_file_transfer_tests::tests::failed_allocation_without_a_state_change_preserves_metadata ... ok
+test fat_file_transfer_tests::tests::first_failure_does_not_become_success ... ok
+test fat_file_transfer_tests::tests::metadata_failure_preserves_dirty_state_and_stops_transport ... ok
+test fat_file_transfer_tests::tests::new_allocation_is_not_lost_after_a_later_failure ... ok
+test fat_file_transfer_tests::tests::offline_flush_preserves_clean_and_dirty_state_without_writes ... ok
+test fat_file_transfer_tests::tests::read_failure_returns_only_completed_bytes_and_cursor ... ok
+test fat_file_transfer_tests::tests::readonly_close_flushes_transport_and_releases_after_disconnection ... ok
+test fat_file_transfer_tests::tests::readonly_flush_preserves_metadata_and_clean_state ... ok
+test fat_file_transfer_tests::tests::rejects_zero_and_excessive_transfer_counts ... ok
+test fat_file_transfer_tests::tests::successful_and_first_failed_transfers_clear_prior_partial_error ... ok
+test fat_file_transfer_tests::tests::successful_metadata_flush_survives_reload_and_skips_repeat_writes ... ok
+test fat_file_transfer_tests::tests::transport_failure_preserves_dirty_state_for_retry ... ok
+test fat_file_transfer_tests::tests::write_failure_preserves_completed_bytes_after_medium_reload ... ok
+test fat_media_presence_tests::tests::absent_media_releases_a_started_device ... ok
+test fat_media_presence_tests::tests::cleanup_failure_reaches_the_mount_caller ... ok
+test fat_media_presence_tests::tests::mounted_devices_are_not_restarted_or_closed ... ok
+test fat_media_presence_tests::tests::startup_failure_does_not_probe_or_close_an_unstarted_device ... ok
+test fat_rename_transaction_tests::tests::every_commit_failure_restores_persisted_references ... ok
+test fat_rename_transaction_tests::tests::failed_recovery_is_visible_and_keeps_an_alias_to_source_data ... ok
+test fat_rename_transaction_tests::tests::successful_commit_preserves_data_references_and_changes_parent ... ok
+test fat_sector_cache_tests::tests::different_sector_or_sector_size_requires_new_io ... ok
+test fat_sector_cache_tests::tests::failure_never_publishes_partial_sector_data ... ok
+test fat_sector_cache_tests::tests::sequential_fat_entries_read_one_real_sector_then_writes_force_reload ... ok
+test fat_timestamps_tests::tests::calendar_matches_independent_epoch_and_leap_day_fields ... ok
+test fat_timestamps_tests::tests::calendar_rejects_bad_fields_and_values_outside_fat_range ... ok
+test host_tests::tests::every_standalone_test_suite_is_selected ... ok
+test host_tests::tests::role_manifest_selects_all_host_test_packages ... ok
+test host_tests::tests::tinysmb_backend_regressions_are_each_registered_once ... ok
+test inventory::tests::accepts_target_gated_unit_tests_as_evidence_sources ... ok
+test inventory::tests::api_call_outside_named_test_is_not_evidence ... ok
+test inventory::tests::api_name_in_comment_or_string_is_not_evidence ... ok
+test inventory::tests::api_path_can_name_the_public_facade_for_an_internal_symbol ... ok
+test inventory::tests::api_path_must_match_a_method_receiver ... ok
+test inventory::tests::api_path_normalizes_indexed_receivers ... ok
+test inventory::tests::completeness_json_counts_each_api_once_and_keeps_all_reasons ... ok
+test inventory::tests::constant_success_is_source_derived_fake_success ... ok
+test inventory::tests::contracts_require_explicit_coverage_runner_and_matching_identity ... ok
+test inventory::tests::discarded_result_is_source_review_not_fake_success ... ok
+test inventory::tests::duplicate_evidence_function_names_are_rejected ... ok
+test inventory::tests::evidence_api_path_must_be_present_in_the_named_function ... ok
+test inventory::tests::evidence_classification_must_match_declaration ... ok
+test inventory::tests::formatter_assembly_inventory_matches_the_repository_source ... ok
+test inventory::tests::formatter_assembly_scan_rejects_an_unlisted_global ... ok
+test inventory::tests::formatter_status_report_keeps_hardware_blocked_separate ... ok
+test inventory::tests::global_assembly_exports_keep_their_dolphin_scope_limitations ... ok
+test inventory::tests::hardware_classification_rejects_host_test_evidence ... ok
+test inventory::tests::host_evidence_requires_a_test_function ... ok
+test inventory::tests::ignored_argument_is_source_derived_stub ... ok
+test inventory::tests::parsed_evidence_cache_parses_each_source_once ... ok
+test inventory::tests::partial_evidence_keeps_production_verification_open ... ok
+test inventory::tests::public_function_scan_excludes_formatter_probe_only_hooks ... ok
+test inventory::tests::public_function_scan_excludes_restricted_visibility ... ok
+test inventory::tests::public_function_scan_honors_cfg_across_doc_comments ... ok
+test inventory::tests::public_function_scan_ignores_braces_and_comment_markers_in_raw_strings ... ok
+test inventory::tests::public_function_scan_keeps_existing_production_methods_visible ... ok
+test inventory::tests::qualified_api_path_and_call_in_named_function_are_accepted ... ok
+test inventory::tests::runtime_driver_trait_rejects_unqualified_name_collision ... ok
+test inventory::tests::target_forwarding_ignores_unreachable_host_fallback ... ok
+test inventory::tests::underscore_argument_is_intentionally_ignored ... ok
+test inventory::tests::valid_forwarding_function_has_no_source_finding ... ok
+test inventory::tests::valid_qualified_api_call_in_named_test_is_accepted ... ok
+test ios_reload_logic_tests::tests::initialization_attempts_both_subsystems_and_returns_last_error ... ok
+test ios_reload_logic_tests::tests::ios_buffers_have_32_byte_alignment_for_packed_data ... ok
+test ios_reload_logic_tests::tests::ipc_control_accepts_either_ready_bit ... ok
+test ios_reload_logic_tests::tests::preferred_ios_version_uses_c_supported_range ... ok
+test ios_reload_logic_tests::tests::preferred_scan_keeps_zero_size_tmd_calls_within_c_limit ... ok
+test ios_reload_logic_tests::tests::reload_keeps_the_most_recent_error ... ok
+test ios_reload_logic_tests::tests::replacement_finishes_before_reporting_version_mismatch ... ok
+test ios_reload_logic_tests::tests::replacement_finishes_before_returning_matching_version ... ok
+test ios_reload_logic_tests::tests::zero_ticket_views_remain_valid_and_excess_views_fail ... ok
+test ios_reload_scope_tests::tests::worker_is_quiescent_after_join_or_reported_completion ... ok
+test ipc_raw_contract_tests::submission_tests::final_reply_and_transport_errors_keep_their_code_spaces ... ok
+test ipc_raw_contract_tests::tests::buffer_validation_keeps_protocol_addresses_for_empty_vectors ... ok
+test ipc_raw_contract_tests::tests::cancellation_vector_layout_allows_empty_null_array_and_checks_ranges ... ok
+test ipc_raw_contract_tests::tests::ipc_bounds_use_each_nonzero_loader_override ... ok
+test ipc_raw_contract_tests::tests::relaunch_acknowledgements_match_c_mailbox_count ... ok
+test ipc_raw_contract_tests::tests::request_address_preserves_empty_vector_values_and_maps_dma_buffers ... ok
+test ipc_raw_contract_tests::tests::vector_addresses_restore_replies_and_preserve_cancelled_empty_values ... ok
+test ipc_raw_contract_tests::tests::vector_layout_checks_counts_and_aligned_storage ... ok
+test ipc_raw_contract_tests::tests::zero_sized_heap_error_matches_c_slot_and_memory_order ... ok
+test ipc_replacement_logic_tests::tests::failed_handshake_preserves_requests_and_delivers_no_callbacks ... ok
+test ipc_replacement_logic_tests::tests::successful_handshake_retires_each_request_once ... ok
+test network_startup_tests::tests::dhcp_can_assign_192_168_after_zero_host_ids ... ok
+test network_startup_tests::tests::negative_startup_and_query_errors_remain_failures ... ok
+test network_startup_tests::tests::startup_checks_signed_unicast_addresses_after_startup ... ok
+test network_startup_tests::tests::zero_address_still_times_out_with_the_existing_retry_bound ... ok
+test preflight::tests::fixture_requires_an_existing_file_with_the_expected_digest ... ok
+test probe_artifact_tests::aram_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::bluetooth_dispatch_probe_is_in_the_dol_output_list ... ok
+test probe_artifact_tests::bluetooth_probe_is_in_the_dol_output_list ... ok
+test probe_artifact_tests::fat_sd_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::focused_dvd_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::focused_libdb_diagnostics_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::gamecube_probes_use_the_separate_target_build ... ok
+test probe_artifact_tests::hid_descriptor_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::ios_reload_probe_feature_is_enabled_only_when_selected ... ok
+test probe_artifact_tests::libmad_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::libmad_rs_decode_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::mad_decode_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::modes_preserve_the_dol_output_sets ... ok
+test probe_artifact_tests::modes_select_the_expected_features_and_output_directories ... ok
+test probe_artifact_tests::modplay_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::mp3player_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::physical_audio_and_usb_probes_are_built_as_dols ... ok
+test probe_artifact_tests::probe_builds_isolate_packages_with_different_startup_providers ... ok
+test probe_artifact_tests::relaunch_probe_feature_is_enabled_only_when_selected ... ok
+test probe_artifact_tests::selected_dolphin_packages_keep_separate_startup_features ... ok
+test probe_artifact_tests::stm_probe_adds_the_startup_bypass_only_to_its_selected_build ... ok
+test probe_artifact_tests::tinysmb_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::usbstorage_capacity_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::wd_probe_is_built_as_a_dol ... ok
+test probe_artifact_tests::wii_remote_stability_probe_is_in_the_dol_output_list ... ok
+test probe_framebuffer_copy_tests::tests::snapshot_preserves_pixel_pairs_and_source ... ok
+test probe_framebuffer_selection_tests::tests::displayed_xfb_must_match_vi_and_console_targets ... ok
+test probe_report_send_tests::tests::does_not_retry_other_network_errors ... ok
+test probe_report_send_tests::tests::empty_payload_does_not_touch_the_socket ... ok
+test probe_report_send_tests::tests::operation_failure_after_partial_write_is_returned ... ok
+test probe_report_send_tests::tests::partial_writes_and_retries_preserve_exact_bytes ... ok
+test probe_report_send_tests::tests::retries_ios_timeout_and_returns_the_first_success ... ok
+test probe_report_send_tests::tests::retry_does_not_restart_the_original_deadline ... ok
+test probe_report_send_tests::tests::stops_after_three_ios_timeouts_and_preserves_the_error ... ok
+test probe_report_send_tests::tests::wire_flags_distinguish_streaming_pages_from_final_reports ... ok
+test probe_report_send_tests::tests::zero_and_oversized_completion_counts_are_errors ... ok
+test usbgecko_command_tests::tests::command_waits_once_and_returns_the_device_reply ... ok
+test usbgecko_command_tests::tests::transfer_and_cleanup_failures_are_not_success ... ok
+test workspace::tests::detects_direct_non_powerpc_guard ... ok
+test workspace::tests::detects_host_guard_with_test_exception ... ok
+test workspace::tests::rejects_target_checks_without_compile_error ... ok
+
+test result: ok. 195 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.38s
+
+testing tests/ogc-ipc-ioctl-buffers.rs
+
+running 12 tests
+test ioctl_buffers::tests::absent_and_empty_buffers_both_encode_null_and_zero ... ok
+test ioctl_buffers::tests::raw_buffers_keep_c_addresses_and_lengths ... ok
+test ioctl_buffers::tests::real_buffers_keep_their_exact_addresses_and_lengths ... ok
+test raw_contract::submission_tests::final_reply_and_transport_errors_keep_their_code_spaces ... ok
+test raw_contract::tests::buffer_validation_keeps_protocol_addresses_for_empty_vectors ... ok
+test raw_contract::tests::cancellation_vector_layout_allows_empty_null_array_and_checks_ranges ... ok
+test raw_contract::tests::ipc_bounds_use_each_nonzero_loader_override ... ok
+test raw_contract::tests::relaunch_acknowledgements_match_c_mailbox_count ... ok
+test raw_contract::tests::request_address_preserves_empty_vector_values_and_maps_dma_buffers ... ok
+test raw_contract::tests::vector_addresses_restore_replies_and_preserve_cancelled_empty_values ... ok
+test raw_contract::tests::vector_layout_checks_counts_and_aligned_storage ... ok
+test raw_contract::tests::zero_sized_heap_error_matches_c_slot_and_memory_order ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+testing tests/wii-std-errors/mappings.rs
+
+running 16 tests
+test callback_errno_is_read_immediately_and_not_used_on_success ... ok
+test close_releases_once_and_returns_and_records_the_flush_failure ... ok
+test error::tests::messages_describe_real_failures_and_unknown_codes_stay_unknown ... ok
+test error::tests::uses_newlib_values_without_treating_them_as_linux_or_ios_codes ... ok
+test fat_errors_have_independent_expected_newlib_codes ... ok
+test initialization_reports_close_failure_and_retains_secondary_errors ... ok
+test ipc_and_ios_codes_remain_distinct_and_keep_original_details ... ok
+test lwp_failures_keep_cancellation_distinct_from_cleanup_io ... ok
+test partial_writes_preserve_bytes_and_stop_at_the_real_failure ... ok
+test thread::tests::invalid_names_preserve_existing_metadata ... ok
+test thread::tests::stack_sizes_are_bounded_and_aligned ... ok
+test thread::tests::truncation_keeps_utf8_and_replacing_a_name_clears_old_bytes ... ok
+test tls::tests::destructor_value_is_removed_before_callback_and_can_be_reinitialized ... ok
+test tls::tests::exhausted_registry_keeps_existing_keys_and_can_reuse_deleted_slots ... ok
+test tls::tests::generation_exhaustion_does_not_revive_old_handles ... ok
+test tls::tests::values_are_isolated_and_deleted_keys_cannot_read_reused_storage ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+testing tests/wii-std-identity/settings.rs
+
+running 1 test
+test model_field_preserves_settings_and_rejects_truncation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+testing tests/wii-std-ntlm/vectors.rs
+
+running 3 tests
+test ntlm::tests::des_matches_known_vector ... ok
+test ntlm::tests::md4_matches_known_vectors ... ok
+test ntlm::tests::ntlm_response_matches_microsoft_ntlmv1_example ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+testing tests/wii-std-paths/adapter.rs
+
+running 13 tests
+test environment_supports_non_utf8_empty_values_and_thread_visibility ... ok
+test environment_updates_values_and_snapshots_without_duplicate_keys ... ok
+test fs_abi::tests::copy_preserves_bytes_with_short_reads_and_writes ... ok
+test fs_abi::tests::copy_reports_transfer_errors_and_invalid_counts ... ok
+test fs_abi::tests::copy_requires_both_closes_and_preserves_error_priority ... ok
+test fs_abi::tests::directory_names_preserve_bytes_and_reject_invalid_entries ... ok
+test fs_abi::tests::directory_reads_skip_dots_and_preserve_end_and_failures ... ok
+test fs_abi::tests::mounted_paths_and_bytes ... ok
+test fs_abi::tests::open_options_exact_flags_and_invalid_combinations ... ok
+test fs_abi::tests::seek_width_and_signed_bounds ... ok
+test invalid_environment_inputs_fail_without_mutation ... ok
+test no_loader_path_has_an_explicit_error ... ok
+test path_lists_preserve_mount_colons_empty_parts_and_raw_bytes ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+testing tests/wii-std-stdio/adapter.rs
+
+running 4 tests
+test default_panic_sink_uses_the_same_checked_transport ... ok
+test stdin_has_no_false_input_success ... ok
+test write_and_flush_preserve_transport_errors ... ok
+test writes_pass_actual_bytes_and_partial_counts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+testing Python suite scripts/tests
+.....................TCP request targets 127.0.0.1:50531
+TCP callback connected
+TCP callback exchanged payload
+UDP received 9 bytes from ('127.0.0.1', 57071)
+UDP received 0 bytes from ('127.0.0.1', 57071)
+.
+----------------------------------------------------------------------
+Ran 22 tests in 1.142s
+
+OK
+testing Python suite tests/modplay-target-table
+..
+----------------------------------------------------------------------
+Ran 2 tests in 0.001s
+
+OK
