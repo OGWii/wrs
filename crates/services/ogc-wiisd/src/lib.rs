@@ -1122,6 +1122,111 @@ pub fn sector_count() -> Option<u64> {
     }
 }
 
+/// A block-device view of an initialized Wii SD interface.
+pub struct SdBlockDevice {
+    sector_count: u64,
+    reported_capacity: bool,
+    write_failed: bool,
+}
+
+impl SdBlockDevice {
+    /// Create a view over the currently initialized SD card.
+    ///
+    /// # Safety
+    /// The caller must keep the same initialized card present and prevent other
+    /// callers from using or shutting down the interface while this view exists.
+    pub unsafe fn from_initialized() -> Result<Self, ogc_runtime::WiiError> {
+        if !unsafe { is_inserted() } {
+            return Err(ogc_runtime::WiiError::Disconnected);
+        }
+        let count = sector_count().ok_or(ogc_runtime::WiiError::UnsupportedByHardware)?;
+        if count == 0 || count > u64::from(u32::MAX) + 1 {
+            return Err(ogc_runtime::WiiError::UnsupportedByHardware);
+        }
+        Ok(Self {
+            sector_count: count,
+            reported_capacity: true,
+            write_failed: false,
+        })
+    }
+
+    /// Create a view using an independently verified sector count.
+    ///
+    /// # Safety
+    /// The caller must verify the actual capacity and keep the same initialized
+    /// card present. No other caller may use or shut down the SD interface while
+    /// this view exists.
+    pub unsafe fn from_initialized_with_capacity(
+        count: u64,
+    ) -> Result<Self, ogc_runtime::WiiError> {
+        if count == 0 || count > u64::from(u32::MAX) + 1 {
+            return Err(ogc_runtime::WiiError::InvalidArgument);
+        }
+        if !unsafe { is_inserted() } {
+            return Err(ogc_runtime::WiiError::Disconnected);
+        }
+        let reported = sector_count();
+        if reported.is_some_and(|actual| actual != count) {
+            return Err(ogc_runtime::WiiError::InvalidArgument);
+        }
+        Ok(Self {
+            sector_count: count,
+            reported_capacity: reported.is_some(),
+            write_failed: false,
+        })
+    }
+
+    fn online(&self) -> Result<(), ogc_runtime::WiiError> {
+        if !unsafe { is_inserted() }
+            || (self.reported_capacity && sector_count() != Some(self.sector_count))
+        {
+            return Err(ogc_runtime::WiiError::Disconnected);
+        }
+        Ok(())
+    }
+}
+
+impl ogc_runtime::BlockDevice for SdBlockDevice {
+    fn block_size(&self) -> u32 {
+        512
+    }
+
+    fn block_count(&self) -> u64 {
+        self.sector_count
+    }
+
+    fn read_blocks(&mut self, lba: u64, blocks: &mut [u8]) -> Result<(), ogc_runtime::WiiError> {
+        let (start, count) = sdio_rules::block_range(lba, blocks.len(), self.sector_count)
+            .ok_or(ogc_runtime::WiiError::InvalidArgument)?;
+        self.online()?;
+        if !unsafe { read_sectors(start, count, blocks.as_mut_ptr().cast()) } {
+            return Err(ogc_runtime::WiiError::ProtocolError);
+        }
+        Ok(())
+    }
+
+    fn write_blocks(&mut self, lba: u64, blocks: &[u8]) -> Result<(), ogc_runtime::WiiError> {
+        let (start, count) = sdio_rules::block_range(lba, blocks.len(), self.sector_count)
+            .ok_or(ogc_runtime::WiiError::InvalidArgument)?;
+        self.online()?;
+        if !unsafe { write_sectors(start, count, blocks.as_ptr().cast()) } {
+            self.write_failed = true;
+            return Err(ogc_runtime::WiiError::ProtocolError);
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), ogc_runtime::WiiError> {
+        // Sector writes complete synchronously. There is no separate SD flush
+        // command in this backend, so verify that the same medium is online.
+        self.online()?;
+        if self.write_failed {
+            return Err(ogc_runtime::WiiError::ProtocolError);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(all(test, target_arch = "powerpc"))]
 mod tests {
     use super::*;

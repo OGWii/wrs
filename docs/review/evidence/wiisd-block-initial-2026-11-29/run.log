@@ -1,0 +1,14 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running `target/debug/xtask dolphin-validate --probe wiisd_probe --dolphin /Applications/Dolphin.app/Contents/MacOS/Dolphin --sd-image /private/tmp/libogc-sd-block-20261129/sd.raw --allow-sd-image-writes --artifact-dir /private/tmp/libogc-sd-block-20261129/artifacts --timeout-seconds 120`
+Artifact filesystem has 4112632 KiB available at /private/tmp/libogc-sd-block-20261129
+   Compiling ogc-wiisd v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/crates/services/ogc-wiisd)
+   Compiling ogc-fat v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/crates/services/ogc-fat)
+   Compiling ogc v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/crates/compatibility/ogc)
+   Compiling ogc-blockfs v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/crates/services/ogc-blockfs)
+   Compiling ogc-system-probe v0.1.0 (/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/probes/ogc-system-probe)
+    Finished `release` profile [optimized] target(s) in 4.12s
+wrote probe DOLs under /Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/probes-dolphin
+Dolphin probe: wiisd_probe
+  status=probe_fail frames=0
+Dolphin validation report: /private/tmp/libogc-sd-block-20261129/artifacts/suite.json
+Error: "Dolphin validation failed; see suite.json and probe artifacts"

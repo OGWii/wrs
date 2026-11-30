@@ -12,6 +12,16 @@ pub(crate) fn transfer_length(block_count: u32, block_size: u32) -> Option<usize
         .map(|length| length as usize)
 }
 
+pub(crate) fn block_range(lba: u64, length: usize, capacity: u64) -> Option<(u32, u32)> {
+    if length == 0 || !length.is_multiple_of(512) {
+        return None;
+    }
+    let count = u32::try_from(length / 512).ok()?;
+    let start = u32::try_from(lba).ok()?;
+    let end = lba.checked_add(u64::from(count))?;
+    (end <= capacity && end <= u64::from(u32::MAX) + 1).then_some((start, count))
+}
+
 /// Return whether one read transfer stays within a single 4 KiB page.
 ///
 /// Empty transfers have no DMA range. Other commands do not use this
@@ -85,6 +95,27 @@ mod tests {
         assert_eq!(transfer_length(1, 64), Some(64));
         assert_eq!(transfer_length(u32::MAX, 1), Some(u32::MAX as usize));
         assert_eq!(transfer_length(u32::MAX, 2), None);
+    }
+
+    #[test]
+    fn block_device_ranges_match_geometry_and_sector_size() {
+        assert_eq!(super::block_range(0, 512, 2048), Some((0, 1)));
+        assert_eq!(super::block_range(2046, 1024, 2048), Some((2046, 2)));
+        assert_eq!(super::block_range(2048, 512, 2048), None);
+        assert_eq!(super::block_range(2047, 1024, 2048), None);
+        assert_eq!(super::block_range(0, 513, 2048), None);
+        assert_eq!(super::block_range(0, 0, 2048), None);
+        assert_eq!(super::block_range(u64::MAX, 512, 2048), None);
+        let maximum = u64::from(u32::MAX) + 1;
+        assert_eq!(
+            super::block_range(u64::from(u32::MAX), 512, maximum),
+            Some((u32::MAX, 1))
+        );
+        assert_eq!(super::block_range(maximum, 512, maximum + 1), None);
+        assert_eq!(
+            super::block_range(u64::from(u32::MAX), 1024, maximum + 1),
+            None
+        );
     }
 
     #[test]

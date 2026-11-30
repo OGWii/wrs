@@ -1,0 +1,109 @@
+
+
+BOOT 1/3: system and video initialized
+INFO Wiiload arguments source=entry count=0
+PASS SYS_Init completed
+INFO startup stage=0 completed_mask=0x7ff failed_stage=0
+BOOT watchdog arm starting
+INFO recovery reset watchdog not armed
+BOOT watchdog arm complete
+BOOT Wiiload report argument check
+INFO Wiiload report check disabled for this probe build
+BOOT before first vsync
+BOOT 2/3: entering IOS pre-main
+PRE 0/7: closing inherited IOS descriptors
+IPC: sync state ready
+IPC: command=0x00000002 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000002 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0fc0
+PRE 1/7: IOS startup
+PRE 2/7: IOS subsystems
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0fc0
+PRE 3/7: STM handler
+PRE 4/7: STM devices
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+PRE 5/7: configuration
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+IPC: IOS reply ready
+PRE 6/7: Wii launch state
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+PRE 7/7: complete
+-- page 2 --
+BOOT 3/3: IOS pre-main completed
+PASS Video console_init_framebuffer initializes the buffered console
+PASS pre-main progress callback reports stages in order
+PASS system pre-main completes without a failed stage
+PASS display initialized
+INFO boot stage: system/video initialized
+INFO boot stage: IOS pre-main completed
+INFO log backend disabled
+INFO argv0 unavailable
+INFO argv raw magic=0x00000000 len=0 argc=0 cmd=0x00000000 argv=0x00000000 end=0x00000000
+PASS power button callback installed
+INFO power-button STM actions deferred until shutdown
+INFO fat mount sd=not-selected usb=not-selected
+INFO previous stm handler chained=0
+INFO previous power callback replaced
+
+== WII SD DISC INTERFACE ==
+INFO Write callback test uses an unaligned zero-sector request; it sends no data command.
+INFO Wii SD startup result=1
+INFO Wii SD inserted result=1
+PASS Wii SD startup and inserted state agree
+-- page 3 --
+INFO Wii SD sector zero read result=1
+PASS Wii SD read result matches card presence and updates its output
+INFO Dolphin-only write check uses sector zero and restores its original bytes.
+PASS Wii SD one-sector write completes
+PASS Wii SD read returns the written sector bytes
+PASS Wii SD original sector bytes are restored
+INFO Dolphin-only nine-sector check crosses the eight-sector transfer buffer and restores its data.
+PASS Wii SD nine-sector write crosses the transfer buffer boundary
+PASS Wii SD nine-sector read returns the written bytes
+PASS Wii SD nine-sector original bytes are restored
+INFO Wii SD zero-sector write result=1
+PASS Wii SD zero-sector write does not change the buffer
+
+== SD BLOCK DEVICE ==
+PASS SD BlockDevice reports fixture geometry
+PASS SD BlockDevice reads original sector
+PASS SD BlockDevice writes known bytes
+PASS SD BlockDevice flushes synchronous writes
+PASS SD BlockDevice rejects out-of-range access
+PASS SD BlockDevice shuts down and reopens interface
+PASS SD BlockDevice retains exact bytes after reopen
+-- page 4 --
+PASS SD BlockDevice restores original sector
+PASS Wii SD shutdown releases the interface and is one-shot
+PASS Wii SD restart restores and then releases interface state
+PASS probe VI retraces complete within 100 ms
+PASS Dolphin screen-data transport completed
+INFO summary_candidate passes=26 fails=0
+PASS summary passes=26 fails=0

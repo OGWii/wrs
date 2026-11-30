@@ -42,6 +42,7 @@ ogc-controller = { path = "../../crates/services/ogc-controller" }
 # core
 libmad-rs = { path = "../../vendor/libmad-rs" }
 ogc-core = { path = "../../crates/core/ogc-core" }
+ogc-runtime = { path = "../../crates/core/ogc-runtime" }
 ogc-alloc = { path = "../../crates/core/ogc-alloc" }
 ogc = { path = "../../crates/compatibility/ogc" }
 

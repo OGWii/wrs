@@ -202,6 +202,9 @@ pub fn run(logger: &mut ProbeLogger) {
         write == inserted && sector.0 == before_write,
     );
 
+    #[cfg(feature = "dolphin-automation")]
+    probe_sd_block_device(logger, started);
+
     // SAFETY: The registered interface owns its open state and shutdown closes it.
     let stopped = unsafe { shutdown() };
     // SAFETY: The shutdown callback has returned.
@@ -225,4 +228,85 @@ pub fn run(logger: &mut ProbeLogger) {
             && inserted_after_restart == inserted
             && stopped_after_restart == restarted,
     );
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_sd_block_device(logger: &mut ProbeLogger, started: bool) {
+    use ogc_runtime::{BlockDevice, WiiError};
+    use ogc_wiisd::SdBlockDevice;
+
+    let Some(expected) = option_env!("LIBOGC_DOLPHIN_SD_EXPECTED_SECTORS") else {
+        logger.note("SD BlockDevice check requires a disposable image and expected geometry");
+        return;
+    };
+    let Ok(expected) = expected.parse::<u64>() else {
+        logger.record("SD BlockDevice fixture geometry is valid", false);
+        return;
+    };
+    logger.section("SD BLOCK DEVICE");
+    if !started {
+        logger.record("SD BlockDevice opens initialized card", false);
+        return;
+    }
+    let pattern = Sector(core::array::from_fn(|index| {
+        (index as u8).wrapping_mul(19).wrapping_add(0x37)
+    }));
+    let (saved, written, original) = {
+        // SAFETY: This probe owns the private Dolphin SD interface until it closes.
+        let Ok(mut device) = (unsafe { SdBlockDevice::from_initialized_with_capacity(expected) })
+        else {
+            logger.record("SD BlockDevice opens initialized card", false);
+            return;
+        };
+        logger.record(
+            "SD BlockDevice reports fixture geometry",
+            device.block_size() == 512 && device.block_count() == expected && expected > 16,
+        );
+        let mut original = Sector([0; 512]);
+        let saved = device.read_blocks(16, &mut original.0).is_ok();
+        logger.record("SD BlockDevice reads original sector", saved);
+        let written = saved && device.write_blocks(16, &pattern.0).is_ok();
+        logger.record("SD BlockDevice writes known bytes", written);
+        logger.record(
+            "SD BlockDevice flushes synchronous writes",
+            written && device.flush().is_ok(),
+        );
+        let mut invalid = Sector([0xa5; 512]);
+        let before = invalid.0;
+        logger.record(
+            "SD BlockDevice rejects out-of-range access",
+            device.read_blocks(expected, &mut invalid.0) == Err(WiiError::InvalidArgument)
+                && invalid.0 == before
+                && device.write_blocks(expected, &pattern.0) == Err(WiiError::InvalidArgument),
+        );
+        (saved, written, original)
+    };
+    // SAFETY: The block view has been dropped and this probe owns the interface.
+    let reopened = match (WII_SD_INTERFACE.shutdown, WII_SD_INTERFACE.startup) {
+        (Some(stop), Some(start)) => unsafe { stop() && start() },
+        _ => false,
+    };
+    logger.record("SD BlockDevice shuts down and reopens interface", reopened);
+    if !reopened {
+        return;
+    }
+    // SAFETY: The restarted private SD interface is still owned by this probe.
+    let Ok(mut device) = (unsafe { SdBlockDevice::from_initialized_with_capacity(expected) })
+    else {
+        logger.record("SD BlockDevice reopens initialized card", false);
+        return;
+    };
+    let mut observed = Sector([0; 512]);
+    logger.record(
+        "SD BlockDevice retains exact bytes after reopen",
+        written && device.read_blocks(16, &mut observed.0).is_ok() && observed.0 == pattern.0,
+    );
+    if saved {
+        let restored = device.write_blocks(16, &original.0).is_ok() && device.flush().is_ok();
+        let mut verify = Sector([0; 512]);
+        logger.record(
+            "SD BlockDevice restores original sector",
+            restored && device.read_blocks(16, &mut verify.0).is_ok() && verify.0 == original.0,
+        );
+    }
 }

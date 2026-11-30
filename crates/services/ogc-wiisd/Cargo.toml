@@ -9,6 +9,7 @@ ogc-cache = { path = "../../core/ogc-cache" }
 ogc-filesystem-sys = { path = "../ogc-filesystem-sys" }
 ogc-ipc = { path = "../../core/ogc-ipc" }
 ogc-lwp-sys = { path = "../../core/ogc-lwp-sys" }
+ogc-runtime = { path = "../../core/ogc-runtime" }
 ogc-sys = { path = "../../abi/ogc-sys" }
 
 [dev-dependencies]
