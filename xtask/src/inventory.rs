@@ -105,6 +105,8 @@ enum EvidenceScope {
     StmClosedPowerGuard,
     StmRebootBlocked,
     StmShutdownDolphin,
+    SdBlockDeviceDolphin,
+    StdStartupDolphin,
     StdNetworkSnapshot,
     EsBootImportArguments,
     LaunchRejection,
@@ -149,6 +151,8 @@ impl EvidenceScope {
             "stm-closed-power-guard" => Self::StmClosedPowerGuard,
             "stm-reboot-blocked" => Self::StmRebootBlocked,
             "stm-shutdown-dolphin" => Self::StmShutdownDolphin,
+            "sd-block-device-dolphin" => Self::SdBlockDeviceDolphin,
+            "std-startup-dolphin" => Self::StdStartupDolphin,
             "std-network-snapshot" => Self::StdNetworkSnapshot,
             "es-boot-import-arguments" => Self::EsBootImportArguments,
             "launch-rejection" => Self::LaunchRejection,
@@ -248,6 +252,12 @@ impl EvidenceScope {
             Self::StdNetworkSnapshot => {
                 "UDP live-socket count and close-failure count pass in Dolphin. Other snapshot fields and physical Wii behavior remain unverified."
             }
+            Self::SdBlockDeviceDolphin => {
+                "The production Wii SD adapter passes the named block checks on a private Dolphin SD image with explicit fixture capacity. Automatic CSD capacity discovery and physical Wii SD behavior remain unverified."
+            }
+            Self::StdStartupDolphin => {
+                "Normal startup before Rust main succeeds in Dolphin. Startup failure paths and physical Wii behavior remain unverified."
+            }
             Self::EsBootImportArguments => {
                 "Null and zero-length boot-import rejection only in Dolphin. Successful persistent boot import remains unverified until a disposable fixture and recovery path are qualified."
             }
@@ -314,6 +324,8 @@ impl EvidenceScope {
             | Self::LaunchHandoffArgs
             | Self::MenuHandoff
             | Self::StmShutdownDolphin
+            | Self::SdBlockDeviceDolphin
+            | Self::StdStartupDolphin
             | Self::StdNetworkSnapshot => "dolphin-partial",
             Self::EsBootImportArguments => "unverified",
             Self::LaunchRejection => "unverified",
@@ -686,11 +698,23 @@ fn collect_inventory(root: &Path) -> Result<Vec<ApiEntry>, String> {
                         let item = &evidence[index];
                         validate_evidence_classification(item, &declared_classification)?;
                         validate_contracts(item, &probe, &coverage, &contracts)?;
-                        let cached =
-                            parsed_evidence.get_or_parse(&root.join(&item.evidence_path))?;
-                        verify_evidence_cached(item, &declared_classification, cached)?;
+                        if item.scope == Some(EvidenceScope::StdStartupDolphin) {
+                            verify_std_startup_evidence(root, item, &mut parsed_evidence)?;
+                        } else {
+                            let cached =
+                                parsed_evidence.get_or_parse(&root.join(&item.evidence_path))?;
+                            verify_evidence_cached(item, &declared_classification, cached)?;
+                        }
                         used_evidence[index] = true;
                         evidence_summary = match &item.api_path {
+                            Some(api_path)
+                                if item.scope == Some(EvidenceScope::StdStartupDolphin) =>
+                            {
+                                format!(
+                                    "{}:{}::{} observes {} through `{api_path}`",
+                                    item.kind, item.evidence_path, item.function, item.symbol
+                                )
+                            }
                             Some(api_path) => format!(
                                 "{}:{}::{} calls {} through `{api_path}`",
                                 item.kind, item.evidence_path, item.function, item.symbol
@@ -1168,6 +1192,69 @@ fn verify_evidence(root: &Path, evidence: &Evidence, declared: &str) -> Result<(
         )
     })?;
     verify_evidence_cached(evidence, declared, &ParsedEvidence { source, syntax })
+}
+
+// Startup runs before the probe enters main. Validate the production call
+// chain and its observable result without calling initialization twice.
+fn verify_std_startup_evidence(
+    root: &Path,
+    item: &Evidence,
+    cache: &mut ParsedEvidenceCache,
+) -> Result<(), String> {
+    const STARTUP: &str = "crates/abi/ogc-sys/src/lib.rs";
+    const RUNTIME: &str = "crates/services/ogc-std-runtime/src/lib.rs";
+    const PROBE: &str = "probes/lwp-probe/src/std_thread_lifecycle.rs";
+    if item.crate_name != "ogc-std-runtime"
+        || item.path != "src/lib.rs"
+        || !matches!(item.symbol.as_str(), "__wii_std_initialize" | "initialize")
+        || item.kind != "hardware-probe"
+        || item.evidence_path != PROBE
+        || item.function != "check_entry_and_arguments"
+        || item.api_path.as_deref() != Some("ogc_sys::std_startup_result")
+    {
+        return Err(
+            "std startup evidence must identify the production startup and its probe".into(),
+        );
+    }
+    let mut link = item.clone();
+    for (path, function, symbol, api_path) in [
+        (
+            STARTUP,
+            "_start_rust",
+            "__wii_std_initialize",
+            "__wii_std_initialize",
+        ),
+        (STARTUP, "_start_rust", "store", "STD_STARTUP_RESULT.store"),
+        (
+            STARTUP,
+            "std_startup_result",
+            "load",
+            "STD_STARTUP_RESULT.load",
+        ),
+        (RUNTIME, "__wii_std_initialize", "initialize", "initialize"),
+        (
+            PROBE,
+            "check_entry_and_arguments",
+            "std_startup_result",
+            "ogc_sys::std_startup_result",
+        ),
+        (
+            PROBE,
+            "check_entry_and_arguments",
+            "heap_capacity",
+            "runtime::heap_capacity",
+        ),
+    ] {
+        link.function = function.into();
+        link.symbol = symbol.into();
+        link.api_path = Some(api_path.into());
+        verify_evidence_file(
+            &cache.get_or_parse(&root.join(path))?.syntax,
+            &link,
+            Path::new(path),
+        )?;
+    }
+    Ok(())
 }
 
 fn verify_evidence_cached(
@@ -2581,6 +2668,34 @@ mod tests {
                 .map(|function| (&function.name, function.line))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn std_startup_evidence_requires_the_wrapper_to_call_initialize() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let evidence = load_evidence(root).unwrap();
+        let item = evidence
+            .iter()
+            .find(|item| item.scope == Some(EvidenceScope::StdStartupDolphin))
+            .unwrap();
+        assert_eq!(
+            EvidenceScope::StdStartupDolphin.classification("compatibility-forwarder"),
+            "dolphin-partial"
+        );
+        assert_eq!(
+            EvidenceScope::SdBlockDeviceDolphin.classification("pure"),
+            "dolphin-partial"
+        );
+        let mut cache = ParsedEvidenceCache::default();
+        verify_std_startup_evidence(root, item, &mut cache).unwrap();
+
+        let runtime = cache
+            .files
+            .get_mut(&root.join("crates/services/ogc-std-runtime/src/lib.rs"))
+            .unwrap();
+        runtime.syntax = syn::parse_str("fn __wii_std_initialize() -> i32 { 0 }").unwrap();
+        let error = verify_std_startup_evidence(root, item, &mut cache).unwrap_err();
+        assert!(error.contains("does not call the API"), "{error}");
     }
 
     #[test]

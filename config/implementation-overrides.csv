@@ -228,3 +228,10 @@ ogc-dsp-sys,src/lib.rs,add_task,hardware,bus-probe,Dolphin boots the AESND DSP f
 ogc-dsp-sys,src/lib.rs,cancel_task,hardware,bus-probe,Dolphin checks cancellation flags and task removal after completion
 ogc-dsp-sys,src/lib.rs,assert_task,hardware,bus-probe,Dolphin checks the no-current-task result while the scheduler is idle
 ogc-ipc,src/lib.rs,__ogc_ipc_ioctlv_format_bridge,ios,ipc-format-probe,Formatter bridge; partial Dolphin coverage only
+ogc-runtime,src/driver.rs,block_size,pure,wiisd-probe,Production SD implementation via SdBlockDevice
+ogc-runtime,src/driver.rs,block_count,pure,wiisd-probe,Production SD implementation via SdBlockDevice
+ogc-runtime,src/driver.rs,read_blocks,pure,wiisd-probe,Production SD implementation via SdBlockDevice
+ogc-runtime,src/driver.rs,write_blocks,pure,wiisd-probe,Production SD implementation via SdBlockDevice
+ogc-runtime,src/driver.rs,flush,pure,wiisd-probe,Production SD implementation via SdBlockDevice
+ogc-std-runtime,src/lib.rs,__wii_std_initialize,compatibility-forwarder,wii-std-startup-probe,Observed through the normal Wii std entry path
+ogc-std-runtime,src/lib.rs,initialize,compatibility-forwarder,wii-std-startup-probe,Observed through the normal Wii std entry path

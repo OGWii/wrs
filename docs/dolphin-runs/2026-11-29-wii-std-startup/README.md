@@ -18,10 +18,11 @@ PASS Rust main is the initial LWP thread
 PASS summary passes=64 fails=0
 ```
 
-This evidence covers the successful startup path in Dolphin. The inventory
-currently requires a direct API call in the evidence function, so the
-`initialize` inventory entry remains unverified. Its error paths and physical
-Wii behavior remain open. The generated run report is
+This evidence covers the successful startup path in Dolphin for
+`__wii_std_initialize` and `initialize`. The inventory checks the production
+call chain and the probe's startup result and heap checks. Startup failures
+and physical Wii behavior remain open. See the [saved probe output](startup-probe.log).
+The generated run report was
 `target/dolphin-validation/1795976628-e15c32665bea-12765/suite.json`.
 
 A second run added network snapshot checks to the same probe. The DOL SHA-256
