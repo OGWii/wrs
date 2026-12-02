@@ -200,3 +200,25 @@ finding by merely queuing raw slot indexes; slot reuse can make stale setup
 work act on a new PCB. `lwbt-sys` remains `parity_blocked` until the dispatcher
 and its success, failure, overlap, and cancellation paths match the public C
 contract. No device test was run for this source review.
+
+## 2026-12-02 setup failure completion
+
+The historical single slot finding predates `1786784d`. That commit uses
+per-PCB setup slots, generation checks, and a shared event dispatcher. The
+dispatcher routes HCI events that include a peer address to the matching
+setup slot.
+
+**BUG FIX.** If the worker could not read events, it cleared each setup slot
+before calling the completion function. That function checks the active slot,
+so it returned without calling the setup callback or restoring the PCB to
+ready. The worker now uses the normal completion path before the slot is
+cleared. The Dolphin probe checks two pending PCBs, one connect and one listen.
+Each receives `ERR_IF` once and returns to ready. See the
+[Dolphin run record](../dolphin-runs/2026-12-02-bt-setup-failure/README.md).
+
+One routing mismatch remains. A failed CREATE_CONNECTION Command Status
+event has no peer address. The dispatcher currently assigns it to the first
+pending outbound slot with no handle. Slot order can differ from command
+submission order, so it can fail the wrong setup. An independent review is
+needed for the failure completion fix. Command Status ownership, cancellation
+and stale events during live overlap, and physical Bluetooth remain open.

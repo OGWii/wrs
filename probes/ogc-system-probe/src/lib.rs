@@ -1591,7 +1591,7 @@ pub fn run_bt_dispatch_probe_bin() -> i32 {
     configure_probe_app_dir("bt-dispatch-probe");
     let mut logger = init_probe_logger();
     logger.record(
-        "lwbt dispatcher reserves distinct setup slots and routes peer events",
+        "lwbt routes peer events and completes both pending setups on transport failure",
         lwbt_sys::dolphin_disconnect_response_order_probe(),
     );
     logger.summary();

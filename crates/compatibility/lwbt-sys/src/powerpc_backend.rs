@@ -630,18 +630,8 @@ unsafe extern "C" fn connection_worker_thread(_: *mut c_void) -> *mut c_void {
         {
             if ogc_lwp_driver::semaphore_wait(sem) != ogc_lwp_driver::LWP_SUCCESSFUL {
                 CONNECTION_WAKE_PENDING.store(false, Ordering::Release);
-                for (index, task) in CONNECTION_TASKS.iter().enumerate() {
-                    let mode = task.swap(CONNECTION_TASK_IDLE, Ordering::AcqRel);
-                    if mode > CONNECTION_TASK_RESERVED {
-                        finish_connection_task(
-                            mode,
-                            index,
-                            CONNECTION_TASK_GENERATION[index].load(Ordering::Acquire),
-                            Err(ERR_IF),
-                        );
-                    }
-                }
                 CONNECTION_WORKER_RUNNING.store(false, Ordering::Release);
+                fail_connection_tasks(ERR_IF);
                 break;
             }
             CONNECTION_WAKE_PENDING.store(false, Ordering::Release);
@@ -684,7 +674,7 @@ unsafe extern "C" fn connection_worker_thread(_: *mut c_void) -> *mut c_void {
 
 fn fail_connection_tasks(error: i32) {
     for (index, task) in CONNECTION_TASKS.iter().enumerate() {
-        let mode = task.swap(CONNECTION_TASK_IDLE, Ordering::AcqRel);
+        let mode = task.load(Ordering::Acquire);
         if mode > CONNECTION_TASK_RESERVED {
             finish_connection_task(
                 mode,
@@ -1509,7 +1499,65 @@ fn accept_disconnection_response(
 
 #[cfg(feature = "dolphin-automation")]
 pub(crate) fn dolphin_disconnect_response_order_probe() -> bool {
-    disconnect_response_order_matches(&mut PcbTransport::new()) && connection_dispatch_rules_match()
+    disconnect_response_order_matches(&mut PcbTransport::new())
+        && connection_dispatch_rules_match()
+        && connection_failure_callbacks_match()
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn connection_failure_callbacks_match() -> bool {
+    unsafe extern "C" fn record_failure(arg: *mut c_void, _: *mut crate::BtePcb, error: u8) -> i32 {
+        // SAFETY: The probe keeps this callback state live through synchronous completion.
+        let observed = unsafe { &mut *arg.cast::<(u32, u8)>() };
+        observed.0 += 1;
+        observed.1 = error;
+        ERR_OK
+    }
+
+    if CONNECTION_WORKER_RUNNING.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut observed = [(0u32, 0u8); 2];
+    let mut pcbs = [core::ptr::null_mut(); 2];
+    let mut initialized = true;
+    for ((pcb, state), mode) in pcbs
+        .iter_mut()
+        .zip(&mut observed)
+        .zip([CONNECTION_TASK_CONNECT, CONNECTION_TASK_LISTEN])
+    {
+        // SAFETY: The probe frees the allocated PCB after local completion.
+        *pcb = unsafe { crate::new() };
+        let Some(index) = crate::pcb_index(*pcb) else {
+            initialized = false;
+            break;
+        };
+        let Some(generation) = crate::pcb_generation(index) else {
+            initialized = false;
+            break;
+        };
+        unsafe {
+            (**pcb).cbarg = core::ptr::from_mut(state).cast();
+            (**pcb).conn_cfm = Some(record_failure);
+            (**pcb).state = crate::HIDP_STATE_CONNECTING;
+        }
+        CONNECTION_TASK_GENERATION[index].store(generation, Ordering::Release);
+        CONNECTION_TASKS[index].store(mode, Ordering::Release);
+    }
+    let passed = if initialized {
+        fail_connection_tasks(ERR_IF);
+        fail_connection_tasks(ERR_IF);
+        observed == [(1, ERR_IF as u8); 2]
+            && pcbs
+                .iter()
+                .all(|&pcb| unsafe { (*pcb).state == crate::HIDP_STATE_READY })
+    } else {
+        false
+    };
+    for pcb in pcbs.into_iter().filter(|pcb| !pcb.is_null()) {
+        // SAFETY: Every non-null entry is owned by this probe.
+        unsafe { crate::free(pcb) };
+    }
+    passed
 }
 
 #[cfg(feature = "dolphin-automation")]

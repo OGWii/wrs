@@ -147,3 +147,12 @@ This comparison covers the bounded host acceptance receiver. It does not prove
 physical Wii delivery. The earlier capture timeout also remains unexplained.
 Keep `ogc-report-protocol` `review_incomplete` until the combined flag case is
 covered and physical Wii delivery is recorded.
+
+## 2026-12-02 host receiver follow-up
+
+The HBC test receiver in `hbc-rs` commit `1e1057d` checks the acknowledgment
+and truncation bits separately. Its host regression feeds an independently
+encoded WIR2 report with flags `9` through short reads, checks that it preserves
+the failure summary, and observes the exact `WIA1` response. It also checks that
+either missing bit prevents the acknowledgment in this scenario. All eight
+receiver unit tests passed. Physical Wii delivery remains open.
