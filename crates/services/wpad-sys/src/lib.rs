@@ -1425,6 +1425,32 @@ pub unsafe fn send_stream_data(chan: i32, buf: *mut c_void, len: u32) -> i32 {
     WPAD_ERR_NONE as i32
 }
 
+/// Speaker formats that use one 20-byte report every 1/150 second.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpeakerFormat {
+    Adpcm6000,
+    Pcm3000,
+}
+
+/// Stop the previous stream and submit a fresh speaker configuration.
+/// Stream reports wait for the configuration commands to drain.
+pub fn configure_speaker_stream(chan: i32, format: SpeakerFormat) -> i32 {
+    let Some(chan) = valid_chan(chan) else {
+        return WPAD_ERR_BAD_CHANNEL as i32;
+    };
+    powerpc_backend::configure_speaker_stream(chan, format)
+}
+
+/// Return whether the backend still holds the channel's stream buffer.
+pub fn speaker_stream_pending(chan: i32) -> bool {
+    valid_chan(chan).is_some_and(|chan| WPAD_STREAM_LEN[chan].load(Ordering::Acquire) != 0)
+}
+
+/// Return the bytes accepted by the Bluetooth host for the most recent stream.
+pub fn speaker_stream_bytes_sent(chan: i32) -> u32 {
+    valid_chan(chan).map_or(0, powerpc_backend::speaker_stream_bytes_sent)
+}
+
 /// Cancel the channel's pending speaker stream before releasing its buffer.
 pub fn stop_stream_data(chan: i32) -> i32 {
     let Some(chan) = valid_chan(chan) else {

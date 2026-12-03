@@ -583,6 +583,13 @@ fn send_active_wii_command(slot_idx: usize) -> bool {
 fn abort_wii_command_queue(slot_idx: usize) -> bool {
     with_slot_mut(slot_idx, |slot| {
         let expansion_was_pending = slot.expansion_handshake_active;
+        if slot
+            .command_queue
+            .active()
+            .is_some_and(|command| command.tag() == CommandTag::SpeakerSetup)
+        {
+            clear_stream(slot_idx);
+        }
         slot.command_queue.clear();
         slot.pending_read = PendingReadKind::None;
         slot.expansion_handshake_active = false;
@@ -632,8 +639,14 @@ fn complete_wii_ack(slot_idx: usize, ack: wiiuse_rs::AckReport) -> bool {
             false
         }
         Ok(AckCompletion::Completed {
-            completed, next, ..
+            completed,
+            next,
+            failed,
+            ..
         }) => {
+            if failed && completed.tag() == CommandTag::SpeakerSetup {
+                clear_stream(slot_idx);
+            }
             let action = if matches!(
                 completed.tag(),
                 CommandTag::ExpansionEnableOne | CommandTag::ExpansionEnableTwo
@@ -880,15 +893,25 @@ fn speaker_volume() -> u8 {
     }
 }
 
-fn speaker_config_bytes() -> [u8; 7] {
-    [0x00, 0x00, 0xd0, 0x07, speaker_volume(), 0x0c, 0x0e]
+fn speaker_config_bytes(format: super::SpeakerFormat) -> [u8; 7] {
+    let (mode, divisor) = match format {
+        super::SpeakerFormat::Adpcm6000 => (0, 2000u16),
+        super::SpeakerFormat::Pcm3000 => (0x40, 4000u16),
+    };
+    let [low, high] = divisor.to_le_bytes();
+    [0, mode, low, high, speaker_volume(), 0x0c, 0x0e]
 }
 
 fn send_wii_stream_data(slot_idx: usize, data: &[u8]) -> bool {
-    let Some(mut raw) = encode_wii_stream_data(data) else {
+    let Some(raw) = encode_wii_stream_data(data) else {
         return false;
     };
-    send_wii_raw_command(slot_idx, &mut raw)
+    // Stream data has no success ACK and must not occupy the command queue.
+    let mut raw = raw;
+    if WPAD_RUMBLE[slot_idx].load(Ordering::Acquire) {
+        raw[1] |= 0x01;
+    }
+    with_host(|host| host.send_report(slot_idx, &raw)).unwrap_or(false)
 }
 
 fn encode_wii_stream_data(data: &[u8]) -> Option<[u8; 22]> {
@@ -911,6 +934,13 @@ fn copy_stream_chunk(data: &[u8], offset: usize) -> Option<[u8; STREAM_DATA_BYTE
     let count = remaining.len().min(STREAM_DATA_BYTES);
     chunk[..count].copy_from_slice(&remaining[..count]);
     Some(chunk)
+}
+
+static STREAM_BYTES_SENT: [AtomicU32; MAX_POWERPC_SLOTS] =
+    [const { AtomicU32::new(0) }; MAX_POWERPC_SLOTS];
+
+pub(crate) fn speaker_stream_bytes_sent(slot_idx: usize) -> u32 {
+    STREAM_BYTES_SENT[slot_idx].load(Ordering::Acquire)
 }
 
 fn with_stream_state<T>(slot_idx: usize, f: impl FnOnce(&mut StreamState) -> T) -> Option<T> {
@@ -944,6 +974,9 @@ pub(crate) fn stop_stream_data(slot_idx: usize) {
 unsafe fn stream_timer_callback(arg: *mut c_void) {
     let token = arg as usize;
     let (slot_idx, generation) = decode_stream_timer_token(token);
+    if !with_slot(slot_idx, |slot| slot.command_queue.active().is_none()).unwrap_or(false) {
+        return;
+    }
     let Some(result) = with_stream_state(slot_idx, |stream| {
         if stream.generation != generation {
             return None;
@@ -958,31 +991,63 @@ unsafe fn stream_timer_callback(arg: *mut c_void) {
             let data = core::slice::from_raw_parts(stream.data, stream.len);
             copy_stream_chunk(data, stream.offset).unwrap_or([0; STREAM_DATA_BYTES])
         };
-        stream.offset += STREAM_DATA_BYTES;
-        Some(Some(chunk))
+        let count = (stream.len - stream.offset).min(STREAM_DATA_BYTES);
+        stream.offset += count;
+        Some(Some((chunk, count)))
     }) else {
         return;
     };
     let Some(chunk) = result else {
         return;
     };
-    let Some(chunk) = chunk else {
+    let Some((chunk, count)) = chunk else {
         clear_stream(slot_idx);
         return;
     };
 
-    let _ = send_wii_stream_data(slot_idx, &chunk);
+    if send_wii_stream_data(slot_idx, &chunk) {
+        STREAM_BYTES_SENT[slot_idx].fetch_add(count as u32, Ordering::Release);
+    }
 }
 
-fn enable_speaker(slot_idx: usize) -> bool {
-    let conf = speaker_config_bytes();
-    send_wii_simple_command(slot_idx, WM_CMD_SPEAKER_MUTE, &[0x04], true)
-        && send_wii_simple_command(slot_idx, WM_CMD_SPEAKER_ENABLE, &[0x04], true)
-        && send_wii_write(slot_idx, WM_REG_SPEAKER_REG3, &[0x01])
-        && send_wii_write(slot_idx, WM_REG_SPEAKER_REG1, &[0x08])
-        && send_wii_write(slot_idx, WM_REG_SPEAKER_BLOCK, &conf)
-        && send_wii_write(slot_idx, WM_REG_SPEAKER_REG2, &[0x01])
-        && send_wii_simple_command(slot_idx, WM_CMD_SPEAKER_MUTE, &[0x00], true)
+fn enable_speaker(slot_idx: usize, format: super::SpeakerFormat, test: bool) -> bool {
+    let conf = speaker_config_bytes(format);
+    let tag = if test {
+        CommandTag::SpeakerSetup
+    } else {
+        CommandTag::General
+    };
+    let command =
+        |cmd, value: u8| send_wii_raw_command_tagged(slot_idx, &mut [cmd, value | 0x02], tag);
+    let write = |addr, bytes: &[u8]| send_wii_write_tagged(slot_idx, addr, bytes, tag);
+    let configured = command(WM_CMD_SPEAKER_MUTE, 0x04)
+        && command(WM_CMD_SPEAKER_ENABLE, 0x04)
+        && write(WM_REG_SPEAKER_REG3, &[0x01])
+        && write(WM_REG_SPEAKER_REG1, &[if test { 0x80 } else { 0x08 }])
+        && write(WM_REG_SPEAKER_BLOCK, &conf);
+    // Reborn clears mute before the play register write. Retain the existing
+    // order for the compatibility API.
+    configured
+        && (!test || command(WM_CMD_SPEAKER_MUTE, 0x00))
+        && write(WM_REG_SPEAKER_REG2, &[0x01])
+        && (test || command(WM_CMD_SPEAKER_MUTE, 0x00))
+}
+
+pub(crate) fn configure_speaker_stream(slot_idx: usize, format: super::SpeakerFormat) -> i32 {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    if !slot_is_wii_remote(slot_idx) {
+        return WPAD_ERR_NO_CONTROLLER as i32;
+    }
+    clear_stream(slot_idx);
+    // Power down first so a new ADPCM stream starts with a fresh decoder.
+    if (WPAD_SPEAKER[slot_idx].load(Ordering::Acquire) && !disable_speaker(slot_idx))
+        || !enable_speaker(slot_idx, format, true)
+    {
+        return WPAD_ERR_TRANSFER as i32;
+    }
+    WPAD_SPEAKER[slot_idx].store(true, Ordering::Release);
+    mark_activity(slot_idx);
+    WPAD_ERR_NONE as i32
 }
 
 fn disable_speaker(slot_idx: usize) -> bool {
@@ -1005,7 +1070,7 @@ pub(crate) fn control_speaker(slot_idx: usize, enable: bool) -> i32 {
         return WPAD_ERR_NONE as i32;
     }
     let ok = if enable {
-        enable_speaker(slot_idx)
+        enable_speaker(slot_idx, super::SpeakerFormat::Adpcm6000, false)
     } else {
         disable_speaker(slot_idx)
     };
@@ -1040,7 +1105,10 @@ pub(crate) fn rumble(slot_idx: usize, enabled: bool) -> i32 {
     }
 
     let previous = WPAD_RUMBLE[slot_idx].swap(enabled, Ordering::AcqRel);
-    let ok = send_wii_simple_command(slot_idx, WM_CMD_RUMBLE, &[u8::from(enabled)], false);
+    // Rumble is also unacknowledged. In particular, stopping pointer rumble
+    // when HOME opens must not block every speaker setup command behind it.
+    let report = [WM_CMD_RUMBLE, u8::from(enabled)];
+    let ok = with_host(|host| host.send_report(slot_idx, &report)).unwrap_or(false);
     if !ok {
         WPAD_RUMBLE[slot_idx].store(previous, Ordering::Release);
         return WPAD_ERR_TRANSFER as i32;
@@ -1155,6 +1223,7 @@ pub(crate) fn send_stream_data(slot_idx: usize, data: &[u8]) -> i32 {
     let Some(generation) = generation else {
         return WPAD_ERR_NOT_READY as i32;
     };
+    STREAM_BYTES_SENT[slot_idx].store(0, Ordering::Release);
     WPAD_STREAM_LEN[slot_idx].store(data.len() as u32, Ordering::Release);
 
     let period = lwp::TICKS_PER_SECOND.saturating_mul(STREAM_INTERVAL_NS) / 1_000_000_000;
@@ -1549,9 +1618,11 @@ fn handle_wii_status_report(slot_idx: usize, report: &[u8]) -> bool {
 
     let mut needs_init = false;
     let mut handshake_complete = false;
+    let mut attachment_changed = false;
     let mut pending_read = PendingReadKind::None;
     let Some(()) = with_slot_mut(slot_idx, |slot| unsafe {
         slot.kind = ControllerKind::WiiRemote;
+        attachment_changed = slot.attachment_present != status.attachment;
         slot.attachment_present = status.attachment;
         slot.ir_enabled = status.ir;
         needs_init = !slot.wii_initialized;
@@ -1598,7 +1669,9 @@ fn handle_wii_status_report(slot_idx: usize, report: &[u8]) -> bool {
     if needs_expansion {
         return begin_expansion_handshake(slot_idx);
     }
-    refresh_wii_remote_reporting(slot_idx)
+    // A reporting refresh requests status itself. Refresh only after an
+    // attachment change so the reply cannot start another setup sequence.
+    !attachment_changed || refresh_wii_remote_reporting(slot_idx)
 }
 
 fn handle_wii_read_report(slot_idx: usize, report: &[u8]) -> bool {
