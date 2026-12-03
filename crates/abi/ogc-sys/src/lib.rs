@@ -768,6 +768,17 @@ struct BootArgv {
     end_argv: *mut *mut u8,
 }
 
+/// A loader command line uses a cached effective address in a single RAM bank.
+#[cfg(any(target_arch = "powerpc", test))]
+fn startup_argument_range(address: usize, length: usize, wii: bool) -> bool {
+    let Some(end) = address.checked_add(length) else {
+        return false;
+    };
+    length != 0
+        && ((address >= 0x8000_0000 && end <= 0x8180_0000)
+            || (wii && address >= 0x9000_0000 && end <= 0x9400_0000))
+}
+
 /// Copy HBC's argument buffer to arena memory before BSS is cleared.
 #[cfg(any(target_arch = "powerpc", test))]
 unsafe fn shelter_argv_into(args: *mut BootArgv, dest: *mut u8, capacity: usize) -> Option<usize> {
@@ -842,18 +853,38 @@ unsafe fn shelter_startup_argv() -> (i32, *mut *mut u8) {
     let base = (core::ptr::addr_of!(__bss_end) as usize + 31) & !31;
     let capacity = 0x8180_0000usize.saturating_sub(base);
     let args = core::ptr::addr_of_mut!(__ogc_startup_argv);
-    if let Some(end) = unsafe { shelter_argv_into(args, base as *mut u8, capacity) } {
+    let command_line = unsafe { (*args).command_line } as usize;
+    let length = usize::try_from(unsafe { (*args).length }).ok();
+    let descriptor = args as usize;
+    let readable = length.is_some_and(|length| {
+        startup_argument_range(command_line, length, !cfg!(gamecube))
+            && (command_line + length <= descriptor
+                || command_line >= descriptor + core::mem::size_of::<BootArgv>())
+    });
+    if readable && let Some(end) = unsafe { shelter_argv_into(args, base as *mut u8, capacity) } {
         unsafe { core::ptr::addr_of_mut!(__argvArena1Lo).write(end) };
         let args = unsafe { &*args };
         (args.argc, args.argv)
     } else {
-        // An absent loader header means no arguments. A recognized but invalid
-        // header must fail checked std preparation before main can run.
-        #[cfg(feature = "wii-std")]
-        if unsafe { (*args).magic } == STARTUP_ARGV_MAGIC {
-            return (-1, core::ptr::null_mut());
+        // Invalidate the descriptor so a later check_argv call cannot retry
+        // the rejected pointer. Preserve the std runtime's failure indication.
+        let invalid = unsafe { (*args).magic } == STARTUP_ARGV_MAGIC;
+        unsafe {
+            args.write(BootArgv {
+                magic: 0,
+                command_line: core::ptr::null_mut(),
+                length: 0,
+                argc: 0,
+                argv: core::ptr::null_mut(),
+                end_argv: core::ptr::null_mut(),
+            });
         }
-        (0, core::ptr::null_mut())
+        let argc = if cfg!(feature = "wii-std") && invalid {
+            -1
+        } else {
+            0
+        };
+        (argc, core::ptr::null_mut())
     }
 }
 
@@ -1504,6 +1535,19 @@ mod tests {
         );
         set_exit_callback(None);
         assert_eq!(EXIT_CALLBACK.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn startup_argument_range_stays_in_one_ram_bank() {
+        assert!(startup_argument_range(0x8132_fc00, 26, false));
+        assert!(startup_argument_range(0x817f_fffe, 2, false));
+        assert!(startup_argument_range(0x9000_1000, 2, true));
+        assert!(!startup_argument_range(0x9000_1000, 2, false));
+        assert!(!startup_argument_range(0x817f_ffff, 2, true));
+        assert!(!startup_argument_range(0x93ff_ffff, 2, true));
+        assert!(!startup_argument_range(0xcc00_302c, 2, true));
+        assert!(!startup_argument_range(usize::MAX, 2, true));
+        assert!(!startup_argument_range(0x8132_fc00, 0, true));
     }
 
     #[test]
