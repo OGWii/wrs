@@ -138,6 +138,9 @@ pub enum Outgoing {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HidEvent {
+    HostSyncButton {
+        held: bool,
+    },
     Connected {
         slot: usize,
         address: BluetoothAddress,
@@ -1167,6 +1170,19 @@ impl HidHost {
                         self.queue_hci(HciOpcode::new(3, 0x11), &params);
                     }
                 }
+            }
+            HciEvent::Unknown {
+                event_code: crate::HCI_EVENT_VENDOR_SPECIFIC,
+                payload,
+            } => {
+                // Match libogc's Nintendo adapter notifications for a tap
+                // and a hold. Policy belongs to the WPAD consumer.
+                let held = match payload.first() {
+                    Some(0x08) => false,
+                    Some(0x09) => true,
+                    _ => return,
+                };
+                self.emit(HidEvent::HostSyncButton { held });
             }
             HciEvent::Unknown {
                 event_code: 0x31,
@@ -4344,4 +4360,23 @@ mod tests {
                 .remote_configured
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn console_sync_events_keep_tap_and_hold_distinct() {
+    let mut host = HidHost::new();
+    host.receive_event(&[0xff, 1, 0x08], 0);
+    host.receive_event(&[0xff, 1, 0x09], 1);
+    host.receive_event(&[0xff, 1, 0xfe], 2);
+    host.receive_event(&[0xff, 0], 3);
+    assert_eq!(
+        host.next_event(),
+        Some(HidEvent::HostSyncButton { held: false })
+    );
+    assert_eq!(
+        host.next_event(),
+        Some(HidEvent::HostSyncButton { held: true })
+    );
+    assert_eq!(host.next_event(), None);
 }

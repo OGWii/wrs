@@ -18,7 +18,7 @@ fn kind_name(kind: ControllerKind) -> &'static str {
         ControllerKind::JoyConLeft | ControllerKind::JoyConRight => "Joy-Con",
         ControllerKind::JoyConPair => "Joy pair",
         ControllerKind::XboxOne => "Xbox pad",
-        _ => "Gamepad",
+        _ => "GameCube auto joins",
     }
 }
 
@@ -54,9 +54,9 @@ pub(crate) fn run(logger: &mut ProbeLogger) -> bool {
                 .filter(|_| state.connected)
                 .map(|id| (id, *state))
         });
-        let previous = menu.slots;
+        let previous = *menu.slots();
         let action = menu.update(controllers);
-        for (index, (old, new)) in previous.iter().zip(&menu.slots).enumerate() {
+        for (index, (old, new)) in previous.iter().zip(menu.slots()).enumerate() {
             if old != new {
                 logger.note(&format!(
                     "Lobby player {} {}",
@@ -137,25 +137,25 @@ pub(crate) fn run(logger: &mut ProbeLogger) -> bool {
         } else {
             "Starting Bluetooth..."
         };
-        if last_draw != Some((menu.slots, status)) {
+        if last_draw != Some((*menu.slots(), status)) {
             if display.draw(&menu, status, false).is_err() {
                 logger.record("Controller lobby draws the roster", false);
                 result = false;
                 break false;
             }
             if cfg!(feature = "dolphin-automation")
-                && (last_draw.is_none() || previous != menu.slots)
+                && (last_draw.is_none() || previous != *menu.slots())
             {
                 logger.display().capture_framebuffer_page();
             }
-            last_draw = Some((menu.slots, status));
+            last_draw = Some((*menu.slots(), status));
         }
         service_power_shutdown();
         logger.display().wait_vsync();
     };
 
     if ready {
-        let count = menu.slots.iter().flatten().count();
+        let count = menu.slots().iter().flatten().count();
         let status = if count == 1 {
             format!("{count} player ready")
         } else {

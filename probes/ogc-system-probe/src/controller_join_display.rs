@@ -143,7 +143,7 @@ impl LobbyDisplay {
         self.fill(Rect::new(0, 0, 640, 126), HEADER);
         self.text(Rect::new(32, 26, 576, 22), "Controller Lobby", WHITE, 2);
         for (index, (kind, label)) in [
-            (ControllerKind::GameCube, "Gamepad"),
+            (ControllerKind::GameCube, "GameCube auto joins"),
             (ControllerKind::WiiRemote, "Wii Remote"),
             (ControllerKind::JoyConLeft, "Joy-Con"),
         ]
@@ -159,7 +159,7 @@ impl LobbyDisplay {
         let title = if ready {
             "Roster confirmed"
         } else {
-            "Press both buttons to join"
+            "Join wireless controllers"
         };
         self.text(Rect::new(32, 133, 576, 23), title, INK, 2);
         if !ready {
@@ -174,7 +174,7 @@ impl LobbyDisplay {
             self.text(Rect::new(32, 158, 576, 23), status, ACCENT, 2);
         }
 
-        for (index, player) in menu.slots.iter().enumerate() {
+        for (index, player) in menu.slots().iter().enumerate() {
             let x = 32 + index as u16 * 146;
             let number = ["1", "2", "3", "4"][index];
             self.fill(

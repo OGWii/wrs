@@ -2098,6 +2098,12 @@ fn process_hid_event(event: bt::HidEvent) -> Result<(), i32> {
                 clear_hid_snapshot(slot);
             }
         }
+        bt::HidEvent::HostSyncButton { held } => {
+            // WPAD drains events on the application thread without the host lock.
+            if let Some(callback) = unsafe { crate::HOSTSYNC_CB } {
+                unsafe { callback(u32::from(held)) };
+            }
+        }
         bt::HidEvent::Failed { .. } => {}
     }
     Ok(())

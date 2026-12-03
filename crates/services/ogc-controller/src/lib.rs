@@ -9,6 +9,8 @@ mod digital_stick;
 pub use digital_stick::*;
 mod model;
 pub use model::*;
+mod roster;
+pub use roster::*;
 pub mod hid;
 mod reports;
 pub use reports::*;
