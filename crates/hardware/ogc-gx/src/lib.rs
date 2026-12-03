@@ -4158,16 +4158,54 @@ pub unsafe fn finish_frame_and_wait() -> bool {
 /// GX must be initialized and the GP FIFO must be ready. The framebuffer must remain valid,
 /// writable by GX, and 32-byte aligned.
 pub unsafe fn initialize_display(config: FrameConfig, background: GxColor) -> bool {
-    unsafe { configure_frame(config) };
+    unsafe { initialize_display_with_progress(config, background, |_| {}) }
+}
+
+/// Initialize the display copy state and report setup and clear completion.
+///
+/// The progress callback must return promptly and must not submit GX commands.
+///
+/// # Safety
+/// See [`initialize_display`].
+pub unsafe fn initialize_display_with_progress(
+    config: FrameConfig,
+    background: GxColor,
+    mut progress: impl FnMut(&'static str),
+) -> bool {
+    progress("GX FRAME CONFIG START");
+    unsafe { configure_frame_with_progress(config, &mut progress) };
     unsafe { set_copy_clear(background, 0x00ff_ffff) };
-    unsafe { copy_display(config, true) };
+    progress("GX CLEAR STATE DONE");
+
+    // Reborn waits for setup commands to finish before submitting a copy.
     if !unsafe { finish_frame_and_wait() } {
+        progress("GX SETUP TIMEOUT");
         return false;
     }
-    // libogc GX_Init completes the first clearing copy before it queues the
-    // second. The first copy clears EFB; the second copy publishes that clear.
-    unsafe { copy_display(config, true) };
-    unsafe { finish_frame_and_wait() }
+    progress("GX SETUP DONE");
+
+    // The first copy clears EFB. The second copy publishes that clear.
+    for (queued, done, timeout) in [
+        (
+            "GX FIRST CLEAR QUEUED",
+            "GX FIRST CLEAR DONE",
+            "GX FIRST CLEAR TIMEOUT",
+        ),
+        (
+            "GX SECOND CLEAR QUEUED",
+            "GX SECOND CLEAR DONE",
+            "GX SECOND CLEAR TIMEOUT",
+        ),
+    ] {
+        unsafe { copy_display(config, true) };
+        progress(queued);
+        if !unsafe { finish_frame_and_wait() } {
+            progress(timeout);
+            return false;
+        }
+        progress(done);
+    }
+    true
 }
 
 /// Queue the configured EFB-to-XFB copy for one rendered frame.
