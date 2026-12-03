@@ -1395,8 +1395,8 @@ pub fn is_speaker_enabled(chan: i32) -> i32 {
 ///
 /// # Safety
 /// If the call accepts the data, `buf` must point to `len` readable bytes and
-/// remain readable until the stream completes, another stream replaces it, or
-/// WPAD shuts down. The Wii backend reads each 20-byte chunk from this buffer
+/// remain readable until the stream completes, another stream replaces it,
+/// `stop_stream_data` returns, or WPAD shuts down. The Wii backend reads each 20-byte chunk from this buffer
 /// on a timer. Null buffers and zero lengths are rejected before any read.
 pub unsafe fn send_stream_data(chan: i32, buf: *mut c_void, len: u32) -> i32 {
     if cfg!(target_arch = "powerpc") {
@@ -1422,6 +1422,21 @@ pub unsafe fn send_stream_data(chan: i32, buf: *mut c_void, len: u32) -> i32 {
         return WPAD_ERR_NOT_READY as i32;
     }
     WPAD_STREAM_LEN[chan].store(len, Ordering::Release);
+    WPAD_ERR_NONE as i32
+}
+
+/// Cancel the channel's pending speaker stream before releasing its buffer.
+pub fn stop_stream_data(chan: i32) -> i32 {
+    let Some(chan) = valid_chan(chan) else {
+        return WPAD_ERR_BAD_CHANNEL as i32;
+    };
+    if cfg!(target_arch = "powerpc") {
+        powerpc_backend::stop_stream_data(chan);
+    } else if !wpad_host_compatibility_enabled() {
+        return WPAD_ERR_NOT_READY as i32;
+    } else {
+        WPAD_STREAM_LEN[chan].store(0, Ordering::Release);
+    }
     WPAD_ERR_NONE as i32
 }
 pub fn search() -> i32 {
@@ -2489,6 +2504,12 @@ mod tests {
             WPAD_STREAM_LEN[WPAD_CHAN_0 as usize].load(Ordering::Acquire),
             payload.len() as u32
         );
+        assert_eq!(stop_stream_data(WPAD_CHAN_0), WPAD_ERR_NONE as i32);
+        assert_eq!(
+            WPAD_STREAM_LEN[WPAD_CHAN_0 as usize].load(Ordering::Acquire),
+            0
+        );
+        assert_eq!(stop_stream_data(-2), WPAD_ERR_BAD_CHANNEL as i32);
     }
 
     #[test]

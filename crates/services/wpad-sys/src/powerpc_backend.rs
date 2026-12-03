@@ -937,6 +937,10 @@ fn clear_stream(slot_idx: usize) {
     WPAD_STREAM_LEN[slot_idx].store(0, Ordering::Release);
 }
 
+pub(crate) fn stop_stream_data(slot_idx: usize) {
+    clear_stream(slot_idx);
+}
+
 unsafe fn stream_timer_callback(arg: *mut c_void) {
     let token = arg as usize;
     let (slot_idx, generation) = decode_stream_timer_token(token);
