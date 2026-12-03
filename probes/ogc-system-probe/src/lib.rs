@@ -30,6 +30,10 @@ pub mod callback_probe;
 #[cfg(all(target_arch = "powerpc", feature = "agent-report"))]
 mod capture_append;
 pub mod controller;
+#[cfg(all(target_arch = "powerpc", not(gamecube)))]
+mod controller_join_probe;
+#[cfg(all(target_arch = "powerpc", not(gamecube)))]
+mod controller_join_state;
 #[cfg(target_arch = "powerpc")]
 pub mod debugger_probe;
 #[cfg(target_arch = "powerpc")]
@@ -1604,4 +1608,17 @@ pub fn run_bt_sync_menu_bin() -> i32 {
     configure_probe_app_dir("bt-sync-menu");
     let mut logger = init_probe_logger();
     bt_sync_menu::run(&mut logger)
+}
+
+#[cfg(all(target_arch = "powerpc", not(gamecube)))]
+pub fn run_controller_join_probe_bin() -> i32 {
+    configure_probe_app_dir("controller-join-probe");
+    let mut logger = init_probe_logger();
+    let complete = controller_join_probe::run(&mut logger);
+    logger.summary();
+    if cfg!(feature = "dolphin-automation") {
+        finish_probe()
+    } else {
+        ogc_system::exit(i32::from(!complete))
+    }
 }

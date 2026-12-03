@@ -477,6 +477,7 @@ const PROBE_BINARIES: &[&str] = &[
     "report_smoke_probe",
     "bluetooth_probe",
     "bt_dispatch_probe",
+    "controller_join_probe",
     "libmad_probe",
     "libmad_rs_decode_probe",
     "mad_decode_probe",

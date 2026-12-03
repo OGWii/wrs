@@ -533,3 +533,33 @@ verifies the standard and development builds against the patched emulator.
 For the full suite in one DOL, use `ogc-system-probe` as both the package and
 binary name in the build command. Select `--probe ogc_system_probe` in the
 runner. This entry requires the development DOL and matching ELF.
+# Controller lobby probe
+
+`controller_join_probe` is an interactive Wii probe for a local roster of
+up to four players. Connected controllers claim the first open slot with
+**L + R** on a gamepad, **1 + 2** on a Wii Remote, or **SL + SR** on a single
+Joy-Con. A controller must make a new press to join. A disconnect or
+replacement frees its slot. The other players keep their slot numbers.
+
+A joined controller can confirm the roster with **Start**, **Plus**, or
+**SL** on a single Joy-Con. **B** or **SR** on a single Joy-Con leaves the
+slot. **Home**, or **B** when the roster is empty, closes the probe.
+
+The probe uses the Wii controller manager for GameCube pad input and
+supported Bluetooth controllers. In a normal build it starts Wii Remote
+guest discovery when the Bluetooth host is ready and no Wii Remote is
+connected. Use the red **SYNC** button on the remote. **Up** requests Wii
+Remote discovery, and **Down** requests general Bluetooth discovery. The
+probe declines to restart Wii Remote guest discovery when a Wii Remote is
+already connected because that operation can disconnect existing remotes.
+
+Build the normal DOL and run the separate Dolphin check:
+
+```sh
+cargo xtask build-dol ogc-system-probe --bin controller_join_probe --no-dev --output target/xtask/controller_join_probe.dol
+cargo xtask dolphin-validate --probe controller_join_probe
+```
+
+The Dolphin check sends L + R and Start through an emulated GameCube pad.
+Pairing with a physical controller and returning to the Homebrew Channel
+require a Wii test.

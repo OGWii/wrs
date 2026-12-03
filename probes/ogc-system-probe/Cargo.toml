@@ -151,6 +151,10 @@ name = "bt-sync-menu"
 path = "src/bt-sync-menu/main.rs"
 
 [[bin]]
+name = "controller_join_probe"
+path = "src/controller_join_probe/main.rs"
+
+[[bin]]
 name = "keyboard_probe"
 path = "src/keyboard_probe/main.rs"
 

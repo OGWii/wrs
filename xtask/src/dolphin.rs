@@ -123,7 +123,10 @@ fn input_pipe_mode(spec: ProbeSpec) -> Option<InputPipeMode> {
 pub(crate) fn is_known_probe(name: &str) -> bool {
     matches!(
         name,
-        "ipc_relaunch_probe" | "ios_reload_probe" | "wii_std_network_probe"
+        "ipc_relaunch_probe"
+            | "ios_reload_probe"
+            | "wii_std_network_probe"
+            | "controller_join_probe"
     ) || PROBES.iter().any(|probe| probe.name == name)
 }
 
@@ -1053,6 +1056,13 @@ fn select_probes(names: &[String]) -> Result<Vec<ProbeSpec>, String> {
     names
         .iter()
         .map(|name| {
+            if name == "controller_join_probe" {
+                return Ok(ProbeSpec {
+                    name: "controller_join_probe",
+                    timeout_seconds: 90,
+                    input_pipe: true,
+                });
+            }
             if name == "ipc_relaunch_probe" || name == "ios_reload_probe" {
                 return Ok(ProbeSpec {
                     name: if name == "ios_reload_probe" {
@@ -1784,19 +1794,34 @@ fn run_probe(
     fs::create_dir_all(&page_frames_dir)
         .map_err(|err| format!("{}: {err}", page_frames_dir.display()))?;
     let deadline = started + Duration::from_secs(timeout_seconds);
-    let input_commands = [
-        "RELEASE A\n",
-        "RELEASE START\n",
-        "SET MAIN 0.5 0.5\n",
-        "PRESS A\n",
-        "RELEASE A\n",
-        "PRESS D_RIGHT\n",
-        "RELEASE D_RIGHT\n",
-        "SET MAIN 1 0.5\n",
-        "SET MAIN 0.5 0.5\n",
-        "PRESS START\n",
-        "RELEASE START\n",
-    ];
+    let input_commands: &[&str] = if spec.name == "controller_join_probe" {
+        &[
+            "RELEASE START\n",
+            "RELEASE B\n",
+            "RELEASE L\n",
+            "RELEASE R\n",
+            "PRESS L\n",
+            "PRESS R\n",
+            "RELEASE L\n",
+            "RELEASE R\n",
+            "PRESS START\n",
+            "RELEASE START\n",
+        ]
+    } else {
+        &[
+            "RELEASE A\n",
+            "RELEASE START\n",
+            "SET MAIN 0.5 0.5\n",
+            "PRESS A\n",
+            "RELEASE A\n",
+            "PRESS D_RIGHT\n",
+            "RELEASE D_RIGHT\n",
+            "SET MAIN 1 0.5\n",
+            "SET MAIN 0.5 0.5\n",
+            "PRESS START\n",
+            "RELEASE START\n",
+        ]
+    };
     let mut input_index = 0usize;
     let mut next_input = Instant::now();
     let mut completion = Completion::TimedOut;
