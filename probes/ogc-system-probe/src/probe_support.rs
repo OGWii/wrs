@@ -858,8 +858,14 @@ impl ProbeDisplay {
     }
 
     pub fn capture_page(&self) {
-        if !self.console_ready
-            || self.framebuffer_bytes == 0
+        if self.console_ready {
+            self.capture_framebuffer_page();
+        }
+    }
+
+    /// Capture a complete graphics frame drawn into the primary probe framebuffer.
+    pub(crate) fn capture_framebuffer_page(&self) {
+        if self.framebuffer_bytes == 0
             || unsafe { PROBE_FRAMEBUFFER_A.is_null() || PROBE_FRAMEBUFFER_B.is_null() }
         {
             return;

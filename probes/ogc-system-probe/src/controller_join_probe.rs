@@ -1,5 +1,4 @@
-use alloc::{format, string::String};
-use core::fmt::Write as _;
+use alloc::format;
 
 use ogc_bt_sync::HostStage;
 use ogc_controller::{ControllerKind, ControllerManager};
@@ -23,64 +22,17 @@ fn kind_name(kind: ControllerKind) -> &'static str {
     }
 }
 
-fn draw(menu: &JoinMenu, status: &str, ready: bool) -> bool {
-    let mut columns = 0;
-    let mut rows = 0;
-    video::console_get_metrics(&mut columns, &mut rows);
-    let cards_per_row = if columns >= 69 { 4 } else { 2 };
-    let lines = if cards_per_row == 4 { 19 } else { 24 };
-    if columns < 36 || rows < lines {
-        return false;
-    }
-    let mut screen = String::with_capacity(680);
-    if write!(
-        screen,
-        "\x1b[0m\n  \x1b[36;1mCONTROLLER LOBBY\x1b[0m\n  {}\n\n",
-        if ready {
-            "Roster ready."
-        } else {
-            "Join with L + R, 1 + 2, or SL + SR."
-        }
-    )
-    .is_err()
-    {
-        return false;
-    }
-
-    for (group, slots) in menu.slots.chunks(cards_per_row).enumerate() {
-        for line in 0..4 {
-            for (column, player) in slots.iter().enumerate() {
-                let (color, label) =
-                    player.map_or(("44;37", "Open slot"), |p| ("46;30", kind_name(p.kind)));
-                let number = group * cards_per_row + column + 1;
-                let result = match line {
-                    1 => write!(screen, "  \x1b[{color}m   PLAYER {number}    \x1b[0m"),
-                    2 => write!(screen, "  \x1b[{color}m  {label:^11}  \x1b[0m"),
-                    _ => write!(screen, "  \x1b[{color}m               \x1b[0m"),
-                };
-                if result.is_err() {
-                    return false;
-                }
-            }
-            screen.push('\n');
-        }
-        screen.push('\n');
-    }
-
-    let footer = if ready {
-        ""
-    } else {
-        "  Ready: Start / Plus / Joy-Con SL\n  Leave: B / Joy-Con SR\n  Back: Home or B with no players\n\n  Up: Find Wii Remotes\n  Down: Find Bluetooth pads\n"
-    };
-    screen.push_str(footer);
-    if write!(screen, "\n  {status}\n").is_err() {
-        return false;
-    }
-    video::console_clear();
-    video::console_write(screen.as_bytes()) == Ok(screen.len())
-}
+#[path = "controller_join_display.rs"]
+mod display;
+use display::LobbyDisplay;
 
 pub(crate) fn run(logger: &mut ProbeLogger) -> bool {
+    let Some(mut display) = LobbyDisplay::new() else {
+        logger.record("Controller lobby initializes graphics", false);
+        return false;
+    };
+    logger.set_console_ready(false);
+
     let mut manager = ControllerManager::new();
     manager.init();
     let init = manager.enable_bluetooth_hid();
@@ -181,12 +133,12 @@ pub(crate) fn run(logger: &mut ProbeLogger) -> bool {
                 _ => "Bluetooth search: start pairing on the pad.",
             }
         } else if diagnostic.stage == HostStage::Ready {
-            "Bluetooth ready. Up or Down to search."
+            "Bluetooth ready."
         } else {
             "Starting Bluetooth..."
         };
         if last_draw != Some((menu.slots, status)) {
-            if !draw(&menu, status, false) {
+            if display.draw(&menu, status, false).is_err() {
                 logger.record("Controller lobby draws the roster", false);
                 result = false;
                 break false;
@@ -194,7 +146,7 @@ pub(crate) fn run(logger: &mut ProbeLogger) -> bool {
             if cfg!(feature = "dolphin-automation")
                 && (last_draw.is_none() || previous != menu.slots)
             {
-                logger.display().capture_page();
+                logger.display().capture_framebuffer_page();
             }
             last_draw = Some((menu.slots, status));
         }
@@ -204,9 +156,17 @@ pub(crate) fn run(logger: &mut ProbeLogger) -> bool {
 
     if ready {
         let count = menu.slots.iter().flatten().count();
-        let status = format!("{count} player(s) ready");
-        result &= draw(&menu, &status, true);
-        logger.display().capture_page();
+        let status = if count == 1 {
+            format!("{count} player ready")
+        } else {
+            format!("{count} players ready")
+        };
+        if display.draw(&menu, &status, true).is_ok() {
+            logger.display().capture_framebuffer_page();
+        } else {
+            logger.record("Controller lobby draws the confirmed roster", false);
+            result = false;
+        }
         logger.record("A joined controller confirms a nonempty roster", count > 0);
     } else {
         logger.note("Controller lobby closed");
@@ -219,6 +179,8 @@ pub(crate) fn run(logger: &mut ProbeLogger) -> bool {
             false,
         );
     }
+    video::console_clear();
+    logger.set_console_ready(true);
     logger.record(
         "Controller lobby completes",
         result && (!cfg!(feature = "dolphin-automation") || ready),

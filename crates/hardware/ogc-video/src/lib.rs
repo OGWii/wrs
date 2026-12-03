@@ -880,10 +880,10 @@ pub fn console_blit_rgba(
                 if touched[0] || touched[1] {
                     let original = [*pixel, *pixel.add(1), *pixel.add(2), *pixel.add(3)];
                     let packed = xfb_color::pack_ycbcr_pair(original, rgb, touched);
-                    *pixel = packed[0];
-                    *pixel.add(1) = packed[1];
-                    *pixel.add(2) = packed[2];
-                    *pixel.add(3) = packed[3];
+                    // The console owns both pixels in each complete pair.
+                    // Direct XFB access must preserve all four bytes.
+                    // An odd console origin can place the pair between words.
+                    xfb_color::write_ycbcr_pair(pixel, packed);
                 }
             }
         }

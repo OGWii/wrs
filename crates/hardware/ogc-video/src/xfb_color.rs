@@ -43,6 +43,21 @@ pub(crate) fn pack_ycbcr_pair(
     ]
 }
 
+/// Write one Y0 Cb Y1 Cr pair to a console buffer or direct XFB.
+///
+/// # Safety
+/// The destination must be writable for four bytes.
+#[cfg(target_arch = "powerpc")]
+pub(crate) unsafe fn write_ycbcr_pair(pixel: *mut u8, packed: [u8; 4]) {
+    let word = pixel.cast::<u32>();
+    if word.is_aligned() {
+        // Direct XFBs need one full store. Separate byte stores can lose lanes.
+        unsafe { word.write_volatile(u32::from_ne_bytes(packed)) };
+    } else {
+        unsafe { core::ptr::copy_nonoverlapping(packed.as_ptr(), pixel, packed.len()) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{pack_ycbcr_pair, rgb_to_ycbcr, ycbcr_to_rgb};
