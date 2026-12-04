@@ -1,5 +1,28 @@
 # Development results
 
+## 2026-12-04: One aggregate probe app on SD
+
+Built `ogc-system-probe` from revision
+`234fe5af1ec2195c2a225376abf4875d0234a159` with `--no-dev` and the
+`mounted-log` feature. Installed one app at `apps/ogc-system-probe` on the WII
+card, with the Homebrew Channel name `libogc-rs Parity Probe`. The package
+contains `boot.dol`, `meta.xml`, `README.txt` and `build.manifest.json`.
+The DOL is 2,043,168 bytes with SHA-256
+`0587a7e101378c24f7146b0f572eab6f8a2d9bb4381baf508d18e50d46b92f9e`.
+
+The release build passed. The DOL matched its manifest; the metadata has
+`no_ios_reload` and `ahb_access`. After flushing writes, all four card files
+matched staged sizes and SHA-256 values. A local package copy is preserved
+under ignored `backups/sd-system-probe-20261204T131552Z`. See the
+[copy verification record](docs/sd-updates/2026-12-04-system-probe-20261204T131552Z/result.json).
+
+This is the existing aggregate suite, not every focused parity case. It
+enters controller collection after the aggregate summary and holds the final
+screen. It does not automatically return to HBC. Mounted logging can limit
+storage checks that require exclusive media access. No Dolphin or physical
+Wii test ran for this package; the Wii was unavailable. No parity state was
+promoted. The card remains mounted.
+
 ## 2026-12-04: HBC-RS SD application update
 
 Built HBC-RS revision `ac90e651d53c335bfe739f60f1cede409b9b81e8` with SDK

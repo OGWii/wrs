@@ -1,0 +1,54 @@
+{
+  "run_id": "20261204T131552Z",
+  "operation": "Install one aggregate libogc-rs probe app",
+  "success": true,
+  "mount": "/Volumes/WII",
+  "volume_uuid": "6C326FFD-EB23-3C23-A492-32A77862B600",
+  "app": "apps/ogc-system-probe",
+  "backup": "backups/sd-system-probe-20261204T131552Z",
+  "build": {
+    "schema_version": 2,
+    "package": "ogc-system-probe",
+    "target_kind": "--bin",
+    "target": "ogc-system-probe",
+    "target_triple": "powerpc-nintendo-none",
+    "profile": "release",
+    "features": [
+      "mounted-log"
+    ],
+    "standard_library": "core,alloc",
+    "dol_bytes": 2043168,
+    "dol_sha256": "0587a7e101378c24f7146b0f572eab6f8a2d9bb4381baf508d18e50d46b92f9e",
+    "development": false,
+    "elf_path": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/custom-dol-build/powerpc-nintendo-none/release/ogc-system-probe",
+    "source_revision": "234fe5af1ec2195c2a225376abf4875d0234a159",
+    "source_changes": "?? docs/dolphin-runs/2026-11-28-cache-ack-followup/bus_probe/stderr.log\n?? docs/dolphin-runs/2026-11-29-wiiload-mismatch/dolphin-console.log\n?? docs/dolphin-runs/2026-11-29-wpad-input-pipe/wpad_probe/stderr.log",
+    "sdk_revision": "234fe5af1ec2195c2a225376abf4875d0234a159",
+    "sdk_changes": "?? docs/dolphin-runs/2026-11-28-cache-ack-followup/bus_probe/stderr.log\n?? docs/dolphin-runs/2026-11-29-wiiload-mismatch/dolphin-console.log\n?? docs/dolphin-runs/2026-11-29-wpad-input-pipe/wpad_probe/stderr.log"
+  },
+  "files": [
+    {
+      "name": "README.txt",
+      "bytes": 1054,
+      "sha256": "0c358d20322dc17fa56aa78836fee3d16006822da5406f1038c4a236e097976a"
+    },
+    {
+      "name": "boot.dol",
+      "bytes": 2043168,
+      "sha256": "0587a7e101378c24f7146b0f572eab6f8a2d9bb4381baf508d18e50d46b92f9e"
+    },
+    {
+      "name": "build.manifest.json",
+      "bytes": 1120,
+      "sha256": "79695ae5da3e886e8cf864b98934bbdf0922b6ac81cd64867b6ec3f2c89e4685"
+    },
+    {
+      "name": "meta.xml",
+      "bytes": 448,
+      "sha256": "c752cdacdea39ecf1e0a71ff84e021c18d7dbfe5776edd32f278dced3e2863bd"
+    }
+  ],
+  "verification": "Release build; DOL manifest hash; launch metadata; sync; all copied file sizes and SHA-256 read back from card",
+  "runtime": "Not run; Wii unavailable. No Dolphin run for this SD package.",
+  "coverage": "Existing aggregate suite; not every focused parity case"
+}
