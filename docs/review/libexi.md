@@ -1,5 +1,11 @@
 # Static C parity review: EXI fix pass
 
+## Upstream update, 2026-12-04
+
+Compared libogc commits `3ab22675`, `ef718e2d`, and `d4248225` against this tree. The C header include fix has no Rust header equivalent. The Wiiuse change removes a C-owned global allocation; `wiiuse-rs` exposes portable value types and has no `wiiuse_init` allocation to change. WPAD retains its existing controller lifecycle and features.
+
+The current C EXI implementation waits 300 ms for a new insertion. Probe reset gives already-present devices all but 300 ns of that interval. Rust now uses those timebase boundaries, handles a pending external interrupt before starting an unattached probe, and keeps zero as the absent timestamp. The earlier 20-microsecond review below describes an older C revision. The shared timing tests cover Wii and GameCube thresholds, reset, zero, and wraparound. An initial Dolphin `bus_probe` run at `target/dolphin-validation/1796412212-b695998b3448-59594/suite.json` reported 78 passes and one screen-data transport failure. After the pending-interrupt change, the run at `target/dolphin-validation/1796412272-b695998b3448-60341/suite.json` passed 79 checks. Neither run validates the insertion timing boundary. Independent review and physical Wii and GameCube timing checks remain open.
+
 Date: 2026-10-01
 
 Status: All recorded EXI fixes passed independent static re-review. Hardware verification is outside scope.

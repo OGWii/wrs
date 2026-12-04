@@ -10,6 +10,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use ogc_cache as cache;
 use ogc_lwp_driver as lwp;
+mod probe_timing;
+use probe_timing::{probe_debounce_elapsed, reset_probe_timestamp};
 
 #[cfg(target_arch = "powerpc")]
 use ogc_irq::{
@@ -576,6 +578,16 @@ pub fn probe_reset() {
     }
     probe(EXI_CHANNEL_0);
     probe(EXI_CHANNEL_1);
+    {
+        let _guard = EXI_LOCK.lock();
+        let hz = probe_timebase_hz();
+        unsafe {
+            for index in 0..EXI_CHANNEL_2 as usize {
+                let bus = &mut *core::ptr::addr_of_mut!(EXI_BUS[index]);
+                bus.probe_since = reset_probe_timestamp(bus.probe_since, hz);
+            }
+        }
+    }
     let mut serial_port_id = 0;
     unsafe {
         get_id(EXI_CHANNEL_0, EXI_DEVICE_2, &mut serial_port_id);
@@ -816,15 +828,6 @@ const fn device_zero_probe_succeeds(register: u32) -> bool {
     device_zero_present_in_register(register) && register & EXI_EXT_IRQ == 0
 }
 
-const fn probe_debounce_ticks(ticks_per_second: u64) -> u64 {
-    // C reports a device only after diff_usec() reaches 20 microseconds.
-    (20 * ticks_per_second).div_ceil(1_000_000)
-}
-
-const fn probe_debounce_elapsed(start: u64, now: u64, ticks_per_second: u64) -> bool {
-    now.wrapping_sub(start) >= probe_debounce_ticks(ticks_per_second)
-}
-
 #[cfg(target_arch = "powerpc")]
 fn read_probe_timebase() -> u64 {
     let (upper, lower): (u32, u32);
@@ -859,7 +862,7 @@ fn device_zero_probe_locked(chn: i32, bus: &mut ExiBus) -> bool {
         return chn == EXI_CHANNEL_2;
     }
     let index = (chn as usize) * 5;
-    let register = unsafe { read(index) };
+    let mut register = unsafe { read(index) };
     if register & EXI_EXT_IRQ != 0 {
         bus.id_cache = None;
         bus.probe_since = 0;
@@ -871,7 +874,10 @@ fn device_zero_probe_locked(chn: i32, bus: &mut ExiBus) -> bool {
         unsafe {
             write(index, register & !EXI_EXT_IRQ);
         }
-        return false;
+        if bus.attached {
+            return false;
+        }
+        register &= !EXI_EXT_IRQ;
     }
     if !device_zero_probe_succeeds(register) {
         bus.id_cache = None;
@@ -883,7 +889,7 @@ fn device_zero_probe_locked(chn: i32, bus: &mut ExiBus) -> bool {
     }
     let now = read_probe_timebase();
     if bus.probe_since == 0 {
-        bus.probe_since = now;
+        bus.probe_since = now.max(1);
         return false;
     }
     probe_debounce_elapsed(bus.probe_since, now, probe_timebase_hz())
@@ -1723,18 +1729,6 @@ mod tests {
         assert!(!device_zero_probe_succeeds(0));
         assert!(!device_zero_probe_succeeds(EXI_EXT_IRQ));
         assert!(device_zero_probe_succeeds(EXI_EXT_BIT));
-    }
-
-    #[test]
-    fn device_zero_probe_waits_twenty_microseconds() {
-        let gc_ticks = probe_debounce_ticks(40_500_000);
-        let wii_ticks = probe_debounce_ticks(60_750_000);
-        assert_eq!(gc_ticks, 810);
-        assert_eq!(wii_ticks, 1_215);
-        assert!(!probe_debounce_elapsed(100, 100 + gc_ticks - 1, 40_500_000));
-        assert!(probe_debounce_elapsed(100, 100 + gc_ticks, 40_500_000));
-        assert!(!probe_debounce_elapsed(u64::MAX - 400, 408, 60_750_000));
-        assert!(probe_debounce_elapsed(u64::MAX - 400, 815, 60_750_000));
     }
 
     #[test]
