@@ -17,7 +17,7 @@ configuration startup with the original DOL and the diagnostic variant; both
 
 Normal SD diagnostic packages are prepared for the existing HBC-RS and
 aggregate probe folders. No physical fix or recovery is claimed. See the
-[failure and preparation record](docs/review/evidence/aggregate-config-stall-2026-12-04/README.md)
+[failure and preparation record](docs/review/evidence/aggregate-config-stall-2026-12-04/report.md)
 for the photo, build identities, limits and pending card copy.
 
 ## 2026-12-04: One aggregate probe app on SD

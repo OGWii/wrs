@@ -14,6 +14,8 @@ Use this guide to find the current state of the project and the evidence behind 
   links to saved runs.
 - [Architecture](architecture.md) and [crate roles](crate-roles.md) explain the
   workspace boundaries. [API documentation](api.md) describes the API surface.
+- [Read-only exFAT](exfat.md) describes the API for sector-zero volumes and
+  primary MBR partitions.
 - [License and source notices](source-licenses.md) identify the known upstream
   licenses and remaining provenance review.
 - [Selected upstream notices](third-party-notices.md) retain attribution from
