@@ -1,0 +1,42 @@
+{
+  "run_id": "20261204T131313Z",
+  "operation": "Update HBC-RS SD application",
+  "success": true,
+  "mount": "/Volumes/WII",
+  "volume_uuid": "6C326FFD-EB23-3C23-A492-32A77862B600",
+  "backup": "backups/sd-hbc-rs-20261204T131313Z",
+  "build": {
+    "schema_version": 2,
+    "package": "hbc-rs",
+    "target_kind": "--bin",
+    "target": "hbc-rs",
+    "target_triple": "powerpc-nintendo-none",
+    "profile": "release",
+    "features": [],
+    "standard_library": "core,alloc",
+    "dol_bytes": 2502848,
+    "dol_sha256": "ade55035b19941014b9b5f293839755a2cd7a6e6591599d5bf9e962ec560c758",
+    "development": false,
+    "elf_path": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/custom-dol-build/powerpc-nintendo-none/release/hbc-rs",
+    "source_revision": "ac90e651d53c335bfe739f60f1cede409b9b81e8",
+    "source_changes": "M Cargo.lock",
+    "sdk_revision": "e66fdbaca69c986445529e1bf466ded40e676229",
+    "sdk_changes": "?? docs/dolphin-runs/2026-11-28-cache-ack-followup/bus_probe/stderr.log\n?? docs/dolphin-runs/2026-11-29-wiiload-mismatch/dolphin-console.log\n?? docs/dolphin-runs/2026-11-29-wpad-input-pipe/wpad_probe/stderr.log"
+  },
+  "files": [
+    {
+      "name": "boot.dol",
+      "bytes": 2502848,
+      "previous_sha256": "f1d9f54538be86b8a01343084846f3e7a342cb235f2f6a9ea2c592012bdf29ea",
+      "sha256": "ade55035b19941014b9b5f293839755a2cd7a6e6591599d5bf9e962ec560c758"
+    },
+    {
+      "name": "meta.xml",
+      "bytes": 332,
+      "previous_sha256": "03b51a6ed1bbfa708e1e7cc16f4a92a6c8a8d5de0148d975e2da97556e31b78d",
+      "sha256": "03b51a6ed1bbfa708e1e7cc16f4a92a6c8a8d5de0148d975e2da97556e31b78d"
+    }
+  ],
+  "physical_wii_test": "not run; Wii unavailable",
+  "dolphin_test": "not run for this SD file update"
+}

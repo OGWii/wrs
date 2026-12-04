@@ -1,5 +1,25 @@
 # Development results
 
+## 2026-12-04: HBC-RS SD application update
+
+Built HBC-RS revision `ac90e651d53c335bfe739f60f1cede409b9b81e8` with SDK
+revision `e66fdbaca69c986445529e1bf466ded40e676229` as a normal release DOL
+without development hooks or optional features. Cargo added the current
+`ogc-runtime` dependency to the HBC-RS lockfile. The existing HBC-RS packager
+verified the application archive and launch metadata.
+
+Updated `apps/hbc-rs/boot.dol` and `meta.xml` on the mounted WII FAT32 card.
+The metadata bytes were unchanged. The DOL is 2,502,848 bytes with SHA-256
+`ade55035b19941014b9b5f293839755a2cd7a6e6591599d5bf9e962ec560c758`.
+The previous application folder and new build files are preserved in the
+ignored `backups/sd-hbc-rs-20261204T131313Z` directory. Writes were flushed;
+both destination files matched the staged sizes and SHA-256 values on read-back.
+See the [update record](docs/sd-updates/2026-12-04-hbc-rs-20261204T131313Z/result.json).
+
+No Dolphin test ran for this file update. No physical launch test ran because
+the Wii was unavailable. The card remains mounted. Other applications were
+not changed.
+
 ## 2026-12-04: ES title test prerequisite corrections
 
 The [ES review](docs/review/libes.md#2026-11-29-title-and-content-operation-prerequisites)
