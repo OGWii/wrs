@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "package": "hbc-rs",
+  "target_kind": "--bin",
+  "target": "hbc-rs",
+  "target_triple": "powerpc-nintendo-none",
+  "profile": "release",
+  "features": [
+    "startup-diagnostics"
+  ],
+  "standard_library": "core,alloc",
+  "dol_bytes": 2552704,
+  "dol_sha256": "5cbcaa75ed22d3e339008d0be2c2d98bbf602ff2deabc6ff5ecfe65af96e859a",
+  "development": false,
+  "elf_path": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/custom-dol-build/powerpc-nintendo-none/release/hbc-rs",
+  "source_revision": "b2d622b326bb6162c7860382e849ae614fc8bb61",
+  "source_changes": "",
+  "sdk_revision": "d07daebedcc8444695ad5b44724a244375ffc08b",
+  "sdk_changes": "M probes/ogc-system-probe/src/lib.rs\n M xtask/src/main.rs\n?? docs/dolphin-runs/2026-11-28-cache-ack-followup/bus_probe/stderr.log\n?? docs/dolphin-runs/2026-11-29-wiiload-mismatch/dolphin-console.log\n?? docs/dolphin-runs/2026-11-29-wpad-input-pipe/wpad_probe/stderr.log\n?? docs/dolphin-runs/2026-12-04-aggregate-config-baseline/\n?? docs/dolphin-runs/2026-12-04-aggregate-config-diagnostics/\n?? docs/review/evidence/aggregate-config-stall-2026-12-04/\n?? probes/ogc-system-probe/src/boot_ipc_trace.rs"
+}

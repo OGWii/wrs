@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "package": "ogc-system-probe",
+  "target_kind": "--bin",
+  "target": "ogc-system-probe",
+  "target_triple": "powerpc-nintendo-none",
+  "profile": "release",
+  "features": [
+    "mounted-log"
+  ],
+  "standard_library": "core,alloc",
+  "dol_bytes": 2026208,
+  "dol_sha256": "4814f6403898ab7afdb4530ac3b7c92bab3ad1bdf0639ed6fbdda7c2447c1277",
+  "development": false,
+  "elf_path": "/Volumes/SSD/WiiDev/WeeToolz/libogc-rs/target/xtask/custom-dol-build/powerpc-nintendo-none/release/ogc-system-probe",
+  "source_revision": "d07daebedcc8444695ad5b44724a244375ffc08b",
+  "source_changes": "M probes/ogc-system-probe/src/lib.rs\n M xtask/src/main.rs\n?? docs/dolphin-runs/2026-11-28-cache-ack-followup/bus_probe/stderr.log\n?? docs/dolphin-runs/2026-11-29-wiiload-mismatch/dolphin-console.log\n?? docs/dolphin-runs/2026-11-29-wpad-input-pipe/wpad_probe/stderr.log\n?? docs/dolphin-runs/2026-12-04-aggregate-config-baseline/\n?? docs/review/evidence/aggregate-config-stall-2026-12-04/\n?? probes/ogc-system-probe/src/boot_ipc_trace.rs",
+  "sdk_revision": "d07daebedcc8444695ad5b44724a244375ffc08b",
+  "sdk_changes": "M probes/ogc-system-probe/src/lib.rs\n M xtask/src/main.rs\n?? docs/dolphin-runs/2026-11-28-cache-ack-followup/bus_probe/stderr.log\n?? docs/dolphin-runs/2026-11-29-wiiload-mismatch/dolphin-console.log\n?? docs/dolphin-runs/2026-11-29-wpad-input-pipe/wpad_probe/stderr.log\n?? docs/dolphin-runs/2026-12-04-aggregate-config-baseline/\n?? docs/review/evidence/aggregate-config-stall-2026-12-04/\n?? probes/ogc-system-probe/src/boot_ipc_trace.rs"
+}

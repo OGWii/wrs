@@ -1,5 +1,25 @@
 # Development results
 
+## 2026-12-04: Physical startup failures and prepared diagnostics
+
+The user reported the aggregate SD probe stopping at `PRE 5/7: configuration`
+and supplied a photograph. Normal HBC-RS also produced a black screen. The
+physical causes remain unknown. The probe's original per-stage IPC output
+could retain an earlier open request after later operations had begun.
+
+The probe now prints each configuration request and final return value.
+Two focused host tests pass after a recorded failing regression. Strict host
+xtask and PowerPC probe Clippy pass; formatting passes. The broader xtask
+tests have 199 passes and two existing failures (GX evidence and probe count).
+Inventory checks still fail on the stale GX entry. Dolphin 2609a passes
+configuration startup with the original DOL and the diagnostic variant; both
+35-second aggregate runs time out later and are not suite passes.
+
+Normal SD diagnostic packages are prepared for the existing HBC-RS and
+aggregate probe folders. No physical fix or recovery is claimed. See the
+[failure and preparation record](docs/review/evidence/aggregate-config-stall-2026-12-04/README.md)
+for the photo, build identities, limits and pending card copy.
+
 ## 2026-12-04: One aggregate probe app on SD
 
 Built `ogc-system-probe` from revision

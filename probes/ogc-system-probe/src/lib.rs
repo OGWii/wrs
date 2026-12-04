@@ -10,6 +10,9 @@ compile_error!(
 extern crate alloc;
 
 #[cfg(target_arch = "powerpc")]
+mod boot_ipc_trace;
+
+#[cfg(target_arch = "powerpc")]
 pub mod aesnd_native_probe;
 #[cfg(target_arch = "powerpc")]
 mod aesnd_output_evidence;
@@ -200,23 +203,41 @@ fn init_probe_logger_with_page_reports_and_sync(
 ) -> probe_support::ProbeLogger {
     use ogc_system::{self as system};
 
-    static IPC_PROGRESS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    static IPC_PROGRESS: boot_ipc_trace::BootIpcTrace = boot_ipc_trace::BootIpcTrace::new();
     #[cfg(feature = "dolphin-automation")]
     static PRE_MAIN_SEQUENCE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
     unsafe fn ipc_progress(stage: u32, status: u32, _b: u32, _c: u32) {
-        use core::sync::atomic::Ordering;
+        fn write_hex(output: &mut [u8], value: u32) {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            for (index, byte) in output.iter_mut().enumerate() {
+                *byte = HEX[((value >> ((7 - index) * 4)) & 0xf) as usize];
+            }
+        }
 
         fn write_registers(status: u32, arm_message: u32) {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
             let mut line = *b"IPC: ctrl=0x00000000 arm=0x00000000\n";
-            for index in 0..8 {
-                let shift = (7 - index) * 4;
-                line[12 + index] = HEX[((status >> shift) & 0xf) as usize];
-                line[27 + index] = HEX[((arm_message >> shift) & 0xf) as usize];
-            }
+            write_hex(&mut line[12..20], status);
+            write_hex(&mut line[27..35], arm_message);
             let _ = probe_support::screen_write(&line);
             ogc_video::flush();
+        }
+
+        if stage == 0 {
+            IPC_PROGRESS.begin_request();
+        }
+        if stage == 8 && IPC_PROGRESS.configuration() {
+            // IOS puts the original command in the descriptor field on reply.
+            // Stage 8 carries that field in b and the final result in c.
+            let mut line = *b"IPC: completed command=0x00000000 result=0x00000000\n";
+            write_hex(&mut line[25..33], _b);
+            write_hex(&mut line[43..51], _c);
+            if probe_support::screen_write(&line).is_err() {
+                probe_support::OGC_PROBE_BOOT_STAGE
+                    .store(u32::MAX, core::sync::atomic::Ordering::Release);
+            }
+            ogc_video::flush();
+            return;
         }
 
         let (bit, message): (u32, &[u8]) = match stage {
@@ -226,7 +247,7 @@ fn init_probe_logger_with_page_reports_and_sync(
             20 if status & 0x22 == 0x22 => (1 << 3, b"IPC: IOS acknowledged request\n"),
             20 if status & 0x14 == 0x14 => (1 << 4, b"IPC: IOS reply ready\n"),
             20 => {
-                if IPC_PROGRESS.fetch_or(1 << 5, Ordering::AcqRel) & (1 << 5) == 0 {
+                if IPC_PROGRESS.first(1 << 5) {
                     let _ = probe_support::screen_write(b"IPC: polling, no completion bits\n");
                     write_registers(status, _b);
                 }
@@ -234,17 +255,14 @@ fn init_probe_logger_with_page_reports_and_sync(
             }
             _ => return,
         };
-        if IPC_PROGRESS.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+        if IPC_PROGRESS.first(bit) {
             if stage == 1 || stage == 5 {
                 let mut line = *b"IPC: command=0x00000000 fd=0x00000000\n";
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                for index in 0..8 {
-                    let shift = (7 - index) * 4;
-                    line[15 + index] = HEX[((status >> shift) & 0xf) as usize];
-                    line[29 + index] = HEX[((_b >> shift) & 0xf) as usize];
-                }
+                write_hex(&mut line[15..23], status);
+                write_hex(&mut line[29..37], _b);
                 if probe_support::screen_write(&line).is_err() {
-                    probe_support::OGC_PROBE_BOOT_STAGE.store(u32::MAX, Ordering::Release);
+                    probe_support::OGC_PROBE_BOOT_STAGE
+                        .store(u32::MAX, core::sync::atomic::Ordering::Release);
                 }
             }
             let _ = probe_support::screen_write(message);
@@ -263,7 +281,7 @@ fn init_probe_logger_with_page_reports_and_sync(
         {
             PRE_MAIN_SEQUENCE.store(u32::MAX, Ordering::Release);
         }
-        IPC_PROGRESS.store(0, core::sync::atomic::Ordering::Release);
+        IPC_PROGRESS.begin_stage(stage);
         let message: &[u8] = match stage {
             0 => b"PRE 0/7: closing inherited IOS descriptors\n",
             1 => b"PRE 1/7: IOS startup\n",

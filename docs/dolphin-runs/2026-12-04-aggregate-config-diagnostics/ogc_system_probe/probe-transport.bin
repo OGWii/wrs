@@ -1,0 +1,609 @@
+
+
+BOOT 1/3: system and video initialized
+INFO Wiiload arguments source=entry count=0
+PASS SYS_Init completed
+INFO startup stage=0 completed_mask=0x7ff failed_stage=0
+BOOT watchdog arm starting
+INFO recovery reset watchdog not armed
+BOOT watchdog arm complete
+BOOT Wiiload report argument check
+INFO Wiiload report check disabled for this probe build
+BOOT before first vsync
+BOOT 2/3: entering IOS pre-main
+PRE 0/7: closing inherited IOS descriptors
+IPC: sync state ready
+IPC: command=0x00000002 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000002 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0fc0
+PRE 1/7: IOS startup
+PRE 2/7: IOS subsystems
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0fc0
+PRE 3/7: STM handler
+PRE 4/7: STM devices
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+PRE 5/7: configuration
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: completed command=0x00000001 result=0x00000003
+IPC: sync state ready
+IPC: command=0x00000003 fd=0x00000003
+IPC: request prepared
+IPC: command=0x00000003 fd=0x00000003
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000030 arm=0x135e0f40
+IPC: completed command=0x00000003 result=0x00004000
+IPC: sync state ready
+IPC: command=0x00000002 fd=0x00000003
+IPC: request prepared
+IPC: command=0x00000002 fd=0x00000003
+IPC: request sent
+IPC: completed command=0x00000002 result=0x00000000
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: completed command=0x00000001 result=0x00000003
+IPC: sync state ready
+IPC: command=0x00000003 fd=0x00000003
+IPC: request prepared
+IPC: command=0x00000003 fd=0x00000003
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000030 arm=0x135e0f40
+IPC: completed command=0x00000003 result=0x00000100
+IPC: sync state ready
+IPC: command=0x00000002 fd=0x00000003
+IPC: request prepared
+IPC: command=0x00000002 fd=0x00000003
+IPC: request sent
+IPC: completed command=0x00000002 result=0x00000000
+PRE 6/7: Wii launch state
+IPC: sync state ready
+IPC: command=0x00000001 fd=0x00000000
+IPC: request prepared
+IPC: command=0x00000001 fd=0x00000000
+IPC: request sent
+IPC: polling, no completion bits
+IPC: ctrl=0x00000031 arm=0x135e0f40
+PRE 7/7: complete
+OGC_DOLPHIN_PAGE_CAPTURE page=1 capture=1 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 2 --
+BOOT 3/3: IOS pre-main completed
+OGC_DOLPHIN_PAGE_CAPTURE page=2 capture=2 addr=0x80b6af40 width=640 height=480 stride=640
+PASS Video console_init_framebuffer initializes the buffered console
+PASS pre-main progress callback reports stages in order
+PASS system pre-main completes without a failed stage
+PASS display initialized
+INFO boot stage: system/video initialized
+INFO boot stage: IOS pre-main completed
+INFO log backend disabled
+INFO argv0=ogc_system_probe.dol
+PASS power button callback installed
+INFO power-button STM actions deferred until shutdown
+INFO fat mount sd=not-selected usb=not-selected
+INFO previous stm handler chained=0
+INFO previous power callback replaced
+PASS activity indicator has a valid framebuffer
+INFO Corner: spinner means VI active; IDLE s is seconds since logged progress.
+INFO STEP 1 General; vi_frame=145 frame_increment=15 passes=6 fails=0
+
+== GENERAL PROBE ==
+PASS ES signature sizes match public layouts
+PASS ES signature types accept only supported values
+PASS ES certificate sizes match public layouts
+OGC_DOLPHIN_PAGE_CAPTURE page=2 capture=3 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 3 --
+PASS ES certificate types accept only supported values
+PASS ES signed certificate sizes combine signature and certificate
+PASS ES signed ticket sizes include signature
+PASS ES title metadata sizes match public layouts
+PASS ES signed title metadata adds signature size
+PASS ES next certificate follows all supported ABI layouts
+PASS ES next certificate rejects unknown certificate type
+PASS ES next certificate rejects invalid signature and null
+PASS ES catalog opens for path and content checks
+INFO ES data directory result=0
+PASS ES system menu data path matches NAND
+PASS ES rejected stored content list preserves output
+PASS ES catalog closes after path and content checks
+PASS ES disc view probe opens service
+PASS ES disc TMD view size matches system menu
+PASS ES disc TMD view matches menu and rejects null
+INFO ES disc view: query current title size
+INFO ES current title size result=-1017
+PASS ES disc view size reports no active title
+PASS ES disc ticket view rejects null output
+INFO ES disc view: query current ticket
+PASS ES disc ticket view reports no active title
+PASS ES disc view probe closes service
+OGC_DOLPHIN_PAGE_CAPTURE page=3 capture=4 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 4 --
+PASS ES consumption probe opens service
+PASS ES consumption count returns zero and rejects null
+PASS ES consumption validates output and preserves empty results
+PASS ES consumption queries reject closed service
+PASS ES identity probe opens service
+PASS ES device ID matches imported NAND and rejects null
+PASS ES title ID unavailable preserves output and rejects null
+PASS ES Korean key query returns IOS error
+PASS ES identity probe closes service
+PASS ES identity rejection opens service
+PASS ES identity rejection fetches menu TMD
+INFO ES identity rejection result=-1017
+PASS ES identify rejects direct PPC request without changing key
+INFO ES verify rejection result=-1017
+PASS ES verify rejects direct PPC request
+PASS ES DI verify alias rejects direct PPC request
+PASS ES identity rejects truncated TMD and null view
+INFO ES invalid UID result=-1017
+INFO ISFS stats before UID rejection=0
+INFO ISFS stats after UID rejection=0
+PASS ES rejected UID preserves open ISFS
+PASS ES remains usable after rejected identity requests
+PASS ES identity rejection closes service
+OGC_DOLPHIN_PAGE_CAPTURE page=4 capture=5 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 5 --
+PASS ES content validation opens service
+PASS ES content read rejects invalid inputs and preserves output
+PASS ES content seek rejects negative descriptor
+PASS ES content close rejects negative descriptor
+PASS ES content validation closes service
+PASS ES content open probe starts service
+PASS ES active content rejects absent title
+PASS ES title content opens and rejects null view
+PASS ES title content reads fixture after seek and closes
+PASS ES content open probe closes service
+PASS ES title content checks closed service before null view
+PASS ES crypto probe opens service
+PASS ES device certificate has ECC format and bounded output
+PASS ES encrypt rejects invalid buffers without mutation
+PASS ES decrypt rejects invalid buffers without mutation
+PASS ES encrypt invalid key preserves IV and destination
+INFO ES encrypt invalid key result=-2000
+PASS ES decrypt invalid key preserves IV and destination
+INFO ES decrypt invalid key result=-2000
+PASS ES crypto probe closes service
+PASS ES crypto vector opens service
+INFO ES crypto vector encrypt result=0
+PASS ES encrypt matches independent CBC vector and updates IV
+OGC_DOLPHIN_PAGE_CAPTURE page=5 capture=6 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 6 --
+INFO ES crypto vector decrypt result=0
+PASS ES decrypt matches independent CBC vector and updates IV
+PASS ES crypto vector closes service
+PASS WPAD speaker encoding matches C reference
+PASS WPAD speaker continuation preserves encoder state
+PASS WPAD speaker odd sample uses zero padding
+PASS Bluetooth idle host starts disabled
+PASS Bluetooth idle host rejects search and report
+PASS Bluetooth idle host rejects disconnect request
+PASS Bluetooth idle host has no queued events
+PASS Bluetooth idle host poll leaves it disabled
+PASS Bluetooth idle host shutdown completes without adapter
+PASS Bluetooth closed host remains complete after poll
+PASS GX breakpoint callback replacement and restoration
+PASS counter bias roundtrip
+PASS display offset roundtrip
+PASS EU RGB60 roundtrip
+PASS language roundtrip
+PASS progressive scan roundtrip
+PASS sound mode roundtrip
+PASS video mode roundtrip
+INFO system time=51618686846389999
+PASS system time advanced
+OGC_DOLPHIN_PAGE_CAPTURE page=6 capture=7 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 7 --
+INFO hollywood revision=0x00000011
+PASS hollywood revision observable
+INFO font encoding=0
+PASS font encoding sane
+PASS reset button state sane
+INFO video tv mode=0
+INFO component cable=0
+ogc-system-probe general
+PASS console banner write
+system and video state captured
+PASS console summary write
+general probe uses direct runtime calls
+PASS console footer write
+INFO STEP 2 Startup; vi_frame=563 frame_increment=418 passes=93 fails=0
+
+== STARTUP PROBE ==
+INFO startup time before=51618686924430448
+INFO startup time after=51618686924430466
+INFO expected init steps=14
+INFO expected premain steps=7
+PASS startup time monotonic
+PASS runtime init called
+PASS runtime pre-main called
+OGC_DOLPHIN_PAGE_CAPTURE page=7 capture=8 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 8 --
+PASS runtime pre-main completed
+INFO runtime pre-main failed stage=0
+INFO runtime pre-main result=0
+PASS low memory init called
+INFO startup SI initial type result=128
+INFO startup SI controller type=150994944
+PASS SI startup discovers the attached controller
+PASS SI interrupt stays pending while masked
+PASS IRQ pending dispatch delivers the unmasked SI interrupt
+PASS SI startup delivers a transfer interrupt
+PASS wii init sequence includes ipc client
+PASS wii pre-main sequence includes ios init
+INFO STEP 3 SRAM; vi_frame=647 frame_increment=84 passes=104 fails=0
+
+== SRAM PROBE ==
+PASS sram checksum matches live snapshot
+PASS sram getter parity
+PASS counter bias setter restore
+PASS display offset setter restore
+PASS eu rgb60 setter restore
+PASS language setter restore
+PASS progressive setter restore
+PASS sound mode setter restore
+OGC_DOLPHIN_PAGE_CAPTURE page=8 capture=9 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 9 --
+PASS video mode setter restore
+PASS wireless id setter restore
+PASS gbs setter restore
+PASS raw standard SRAM values restore
+PASS raw extended SRAM values restore
+PASS final sram restore
+INFO STEP 4 Arena; vi_frame=726 frame_increment=79 passes=118 fails=0
+
+== ARENA PROBE ==
+INFO arena1 lo=0x80c96f40
+INFO arena1 hi=0x81800000
+INFO arena2 lo=0x90000000
+INFO arena2 hi=0x94000000
+PASS arena1 bounds and size roundtrip
+PASS arena2 bounds and size roundtrip
+PASS arena1 size matches bounds
+PASS arena2 size matches bounds
+PASS arena1 low alloc math
+PASS arena2 low alloc math
+PASS allocator free bytes track allocate and free
+PASS arena bounds restored
+PASS raw arena1 bounds and allocation
+PASS raw and ABI arena2 bounds and allocation
+OGC_DOLPHIN_PAGE_CAPTURE page=9 capture=10 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 10 --
+INFO STEP 5 Callbacks; vi_frame=743 frame_increment=17 passes=128 fails=0
+
+== CALLBACK PROBE ==
+PASS reset callback roundtrip
+PASS reset callback replacement preserves previous pointer
+PASS power callback roundtrip
+INFO power dispatch timebase low=0x28b407b3
+INFO power dispatch called=1
+INFO power dispatch result=1
+INFO power dispatch callback count=1
+PASS power callback dispatch
+PASS reset registration bookkeeping
+PASS reset function gate
+PASS power cooldown math
+PASS report callback receives formatted bytes
+PASS stdio report installs UART stream writers
+INFO STEP 6 Runtime; vi_frame=821 frame_increment=78 passes=137 fails=0
+
+== RUNTIME PROBE ==
+PASS CAST init sets GQR2 through GQR5 to libogc defaults
+PASS CAST GQR setters mask signed scale to six bits
+PASS CAST integer loads use unsigned and signed widths
+OGC_DOLPHIN_PAGE_CAPTURE page=10 capture=11 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 11 --
+PASS CAST integer stores use unsigned and signed widths
+PASS socket address pointers address their original values
+PASS socket address ABI lengths are sixteen bytes
+PASS Network error conversion preserves nonnegative results
+PASS Network error conversion maps IOS errors
+PASS Network error conversion offsets unknown values
+PASS inet_addr dotted decimal
+PASS inet_addr abbreviated hexadecimal
+PASS inet_addr rejects overflow
+PASS inet_addr rejects invalid octal
+INFO STEP 7 Raw IPv4 address and type-of-service values; vi_frame=899 frame_increment=78 passes=150 fails=0
+PASS IPv4 wrapper packs and reads fixed network-order values
+PASS Raw IPv4 packing matches fixed network-order word
+PASS Raw IPv4 octet getters match fixed bytes
+PASS IPv4 wrapper packs and reads fixed network-order values
+PASS Raw IPv4 packing matches fixed network-order word
+PASS Raw IPv4 octet getters match fixed bytes
+PASS IPv4 wrapper packs and reads fixed network-order values
+PASS Raw IPv4 packing matches fixed network-order word
+PASS Raw IPv4 octet getters match fixed bytes
+PASS IPv4 wrapper masks type of service and precedence
+PASS Raw IPv4 TOS and precedence masks
+OGC_DOLPHIN_PAGE_CAPTURE page=11 capture=12 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 12 --
+PASS IPv4 wrapper masks type of service and precedence
+PASS Raw IPv4 TOS and precedence masks
+PASS IPv4 wrapper masks type of service and precedence
+PASS Raw IPv4 TOS and precedence masks
+PASS Raw IPv4 parser accepts valid and rejects invalid input
+PASS IPv4 wrapper parses valid and invalid input
+PASS Network resolver error text matches known and unknown codes
+PASS Descriptor set clears both bytes
+PASS Descriptor set preserves bits across byte boundaries
+PASS Descriptor clear leaves neighboring bits unchanged
+PASS LWP message queue handle matches initialized queue
+PASS LWP message queue rejects send when full
+PASS LWP message queue returns urgent before FIFO and reports empty
+PASS LWP closed message queue rejects send
+PASS LWP mutex handle retains initialized raw value
+PASS LWP mutex handle closes
+PASS LWP queue handle retains output
+PASS LWP condition handle retains output
+PASS LWP condition signal and broadcast succeed
+PASS LWP condition destroy succeeds
+PASS LWP semaphore handle retains output
+PASS LWP semaphore destroy succeeds
+PASS LWP condition timeout reacquires mutex
+OGC_DOLPHIN_PAGE_CAPTURE page=12 capture=13 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 13 --
+PASS LWP condition signal wakes waiting worker
+PASS LWP driver semaphore starts at two
+PASS LWP driver semaphore wait decrements
+PASS LWP driver semaphore post increments
+PASS LWP driver closed semaphore rejects access
+PASS LWP driver queue rejects overflow
+PASS LWP driver queue returns urgent then FIFO
+PASS LWP driver closed queue rejects send
+PASS LWP driver mutex rejects repeated nonrecursive lock
+PASS LWP driver mutex can be locked after release
+PASS LWP driver closed mutex rejects lock
+PASS LWP driver empty condition broadcasts
+PASS LWP driver closed condition rejects broadcast
+PASS LWP workspace retains separate allocations
+PASS LWP workspace allocates after release
+PASS LWP raw try lock reports busy
+PASS LWP raw semaphore reports its count
+PASS LWP raw closed queue rejects sleep
+PASS LWP ABI closed queue rejects sleep
+PASS LWP driver sleep waits requested ticks
+PASS LWP raw sleep waits requested ticks
+PASS LWP driver workspace preserves separate allocations
+PASS LWP driver workspace allocates after release
+OGC_DOLPHIN_PAGE_CAPTURE page=13 capture=14 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 14 --
+PASS LWP driver closing queue cancels waiter
+PASS LWP current thread handle is live
+PASS LWP created thread returns its handle
+PASS LWP thread runs and returns its argument
+PASS LWP detached worker finishes without join
+PASS LWP raw detached worker finishes without join
+PASS LWP suspended worker stops running
+PASS LWP resumed worker finishes
+PASS LWP driver nested suspension stops worker
+PASS LWP driver final resume lets worker finish
+PASS LWP driver reports current thread
+PASS LWP driver finds thread by its argument
+PASS LWP driver captures suspended thread context
+PASS LWP driver removes joined thread metadata
+PASS LWP tracked workspace frees the joined thread stack
+PASS LWP failed stack allocation releases its slot and recovers
+PASS LWP queue signal wakes one waiter
+PASS LWP queue broadcast wakes remaining waiter
+PASS LWP driver queue signal wakes one waiter
+PASS LWP driver queue broadcast wakes remaining waiter
+PASS LWP raw queue signal wakes one waiter
+PASS LWP raw queue broadcast wakes remaining waiter
+PASS LWP ABI queue signal wakes one waiter
+OGC_DOLPHIN_PAGE_CAPTURE page=14 capture=15 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 15 --
+PASS LWP ABI queue broadcast wakes remaining waiter
+PASS Controller empty slot keeps source
+PASS Controller manager starts with empty slots
+PASS Controller USB profile checks identity and usage
+PASS Controller left slot needs a right partner
+PASS Controller right slot retains address and handle
+PASS Controller pairs left and right by role
+PASS Controller split keeps both devices
+PASS Controller disconnect clears pair and one device
+PASS Controller guide report sets HOME
+PASS Controller guide release clears HOME
+PASS Controller short guide report invalidates sample
+PASS Controller rejects missing or incompatible calibration
+PASS PAD clamp applies bounds and preserves error samples
+PASS PAD diagnostic decoder handles neutral sample and invalid channels
+PASS Controller USB ownership rejects contention and permits reuse
+
+== OWNED AUDIO BUFFER ==
+PASS owned audio buffers preserve aligned copied bytes
+PASS default audio voice handle is null
+PASS L2CAP connection request bytes
+PASS L2CAP configuration request bytes
+PASS L2CAP configuration MTU bytes
+OGC_DOLPHIN_PAGE_CAPTURE page=15 capture=16 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 16 --
+PASS L2CAP connection response bytes and errors
+PASS L2CAP configuration response bytes and errors
+PASS L2CAP disconnection response bytes and errors
+PASS L2CAP command reject bytes and errors
+PASS L2CAP invalid CID reject bytes and errors
+PASS L2CAP data bytes and errors
+PASS ACL parsing fields and truncation
+PASS L2CAP parsing fields and truncation
+PASS L2CAP signal parsing and payload
+PASS L2CAP signal iteration and error cursor
+PASS HIDP parsing fields and empty input
+PASS HCI command events and truncated packets
+PASS HCI connection and disconnection events
+PASS HCI unknown and malformed events
+PASS Bluetooth address preserves HCI byte order
+PASS Bluetooth class extracts major and minor fields
+PASS Bluetooth class recognizes peripheral devices
+PASS Bluetooth queue preserves connection report and disconnect order
+PASS Bluetooth queue applies backpressure without losing state
+PASS Bluetooth discovery classifies controller names
+PASS Bluetooth HCI endpoints validate direction and distinct inputs
+PASS Bluetooth transport keeps supplied descriptor and endpoints
+PASS Bluetooth transport parses and rejects event frames
+OGC_DOLPHIN_PAGE_CAPTURE page=16 capture=17 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 17 --
+PASS Bluetooth transport rejects oversized PIN before submission
+PASS Bluetooth transport rejects invalid endpoints before open
+PASS Bluetooth sync reads and writes propagate invalid descriptor errors
+PASS Bluetooth HCI helpers propagate invalid descriptor errors
+PASS Bluetooth L2CAP send helpers propagate invalid descriptor errors
+PASS Bluetooth transport validates command and PIN lengths before IOS
+PASS Bluetooth async transfers publish consistent request results
+PASS Bluetooth owned command and close results match request status
+PASS Bluetooth async callbacks report invalid descriptor completion
+PASS Bluetooth synchronous close maps the IPC descriptor result
+PASS Bluetooth raw async command rejects a missing completion callback
+PASS L2CAP channel readiness requires a remote channel
+PASS L2CAP HID state tracks both configured channels
+PASS Bluetooth host startup and failure lifecycle
+PASS Bluetooth disabled protocol calls reject work and count malformed ACL
+PASS Bluetooth opcode packs group and masked command
+PASS Bluetooth disconnected slots reject disconnect requests
+PASS Bluetooth link key requests preserve keys and reject unknown peers
+PASS Bluetooth disconnect rejects null PCB
+PASS Bluetooth listen rejects null PCB
+PASS Bluetooth connect rejects null PCB
+PASS Bluetooth listen step rejects null PCB
+OGC_DOLPHIN_PAGE_CAPTURE page=17 capture=18 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 18 --
+PASS Bluetooth connect step rejects null PCB
+PASS Bluetooth send data rejects null PCB
+PASS Bluetooth send message rejects null PCB
+PASS Bluetooth key write rejects null address
+PASS Bluetooth key delete rejects null address
+PASS Bluetooth key reply rejects null address
+PASS Bluetooth negative key reply rejects null address
+PASS Bluetooth key read rejects null output
+PASS Bluetooth PCB allocation initializes fields
+PASS Bluetooth PCB argument setter stores value
+PASS Bluetooth PCB receive setter clears callback
+PASS Bluetooth PCB disconnect setter clears callback
+PASS Bluetooth PCB free releases a slot
+
+== LWBT CLOSED ADAPTER ==
+PASS lwBT close preserves the live PCB instead of shutting down
+INFO lwBT shutdown status=0x00000000
+INFO lwBT released PCB disconnect status=0xfffffff8
+PASS lwBT shutdown releases a live PCB
+PASS lwBT core init completes with closed adapter error
+PASS lwBT patch completes with closed adapter error
+PASS lwBT sub init completes with closed adapter error
+PASS lwBT address read preserves output on closed adapter
+OGC_DOLPHIN_PAGE_CAPTURE page=18 capture=19 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 19 --
+PASS lwBT name read preserves output on closed adapter
+PASS lwBT inquiry completes with closed adapter error
+PASS lwBT periodic inquiry rejects closed adapter
+PASS lwBT failed inquiry preserves normal pair mode
+PASS lwBT inquiry exit rejects closed adapter
+PASS lwBT event filter validates input before transport
+PASS lwBT asynchronous message rejects null PCB
+INFO lwBT public init result=0
+PASS lwBT last status reports public init result
+PASS lwBT void init forwards the successful initialization result
+INFO lwBT public shutdown result=0
+PASS lwBT last status reports public shutdown result
+PASS lwBT void shutdown forwards the successful shutdown result
+PASS System runtime state tracks Wii and GameCube input
+PASS System runtime power cooldown extends after attempts
+PASS System runtime reset plan reflects target and requested action
+PASS Wii launch fallible initialization reads state files
+PASS Wii launch initialization succeeds on repeated calls
+PASS Wii launch error codes preserve named and ES values
+PASS Wii launch rejects an unknown title and preserves its IOS error
+FAIL Wii launch rejects oversized arguments before persistence
+FAIL Wii launch legacy args API returns the size error
+PASS System startup snapshots report completed initialization
+OGC_DOLPHIN_PAGE_CAPTURE page=19 capture=20 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 20 --
+PASS System startup validation preserves failed stage and incomplete state
+PASS Checked initialization preserves completed startup
+PASS System framebuffer snapshot matches probe mode allocation
+PASS Raw system snapshots report completed startup
+PASS Raw system framebuffer snapshot records allocation
+PASS Raw system time snapshot records call
+PASS System aggregate snapshot includes startup and framebuffer
+PASS System framebuffer rejects null mode
+PASS System framebuffer snapshot records null mode
+PASS System SRAM lock returns access
+PASS System SRAM sync reports current state
+PASS System SRAM unlock without write returns ready
+PASS Extended SRAM lock returns access
+PASS Extended SRAM unlock without write returns ready
+PASS System font encoding and snapshots report query
+PASS System power callback dispatch observes cooldown
+PASS System reset callback setter returns previous handler
+PASS System reset registration tracks the same live record
+PASS Raw reset snapshot returns stable state
+PASS Hollywood revision query marks its hardware snapshot
+PASS Reset button query returns its documented boolean value
+PASS HBC reload-stub query returns a stable result
+OGC_DOLPHIN_PAGE_CAPTURE page=20 capture=21 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 21 --
+PASS Runtime FP disabled stage remains clear
+PASS System stdio report mode query returns stable state
+PASS Reset debug hook setter returns and restores the previous hook
+FAIL ES launch rejects null ticket view
+FAIL ES background launch rejects null ticket view
+FAIL ES identify rejects invalid ticket size
+FAIL ES verify rejects null signed metadata
+FAIL ES ticket-view verifier rejects null metadata
+FAIL ES title add rejects null metadata
+FAIL ES content add rejects empty input
+FAIL ES title export rejects an empty output buffer
+FAIL ES content export rejects an empty output buffer
+FAIL ES signing rejects null buffers
+FAIL ES signature verifier rejects null buffers
+FAIL ES ticket add rejects invalid size
+FAIL ES ticket delete rejects null view
+FAIL ES title reimport rejects null metadata
+PASS System protection call records its arguments
+PASS System protection snapshot returns recorded arguments
+PASS System sys argv accessor returns a stable descriptor
+PASS System sys argv check preserves a valid stable descriptor
+PASS System argv wrapper preserves the checked descriptor
+PASS Raw stdio report keeps stdout routing selected after a false call
+OGC_DOLPHIN_PAGE_CAPTURE page=21 capture=22 addr=0x80b6af40 width=640 height=480 stride=640
+-- page 22 --
+PASS System stdio wrapper matches the raw report mode
+PASS PMC start stores control values
+PASS PMC dump marks counters read
+PASS PMC stop marks counters stopped
+PASS PMC reset clears started state
+PASS USB open rejects a null output descriptor
+PASS USB close rejects a null descriptor pointer
+PASS USB async close rejects a null descriptor pointer
+PASS USB device description rejects a null output
+PASS USB descriptor query rejects a null output
+PASS USB generic descriptor rejects a null buffer
+PASS USB HID descriptor rejects a null output
+PASS USB report descriptor rejects a null buffer
+PASS USB device list rejects a null array without changing count
+PASS USB ASCII string query rejects a null buffer
+PASS USB descriptor free accepts a null descriptor
+INFO STEP 8 USB service lifecycle; vi_frame=1844 frame_increment=945 passes=381 fails=16
+PASS USB service initializes with the raw API
+PASS USB service deinitializes after raw initialization
+PASS USB fallible initialization reports success
+PASS USB fallible deinitialization reports success
+INFO STEP 9 USB raw system lifecycle; vi_frame=1861 frame_increment=17 passes=385 fails=16

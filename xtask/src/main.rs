@@ -13,6 +13,9 @@ mod audit;
 #[path = "../../crates/services/ogc-blockfs/src/extent.rs"]
 mod blockfs_extent_tests;
 #[cfg(test)]
+#[path = "../../probes/ogc-system-probe/src/boot_ipc_trace.rs"]
+mod boot_ipc_trace_tests;
+#[cfg(test)]
 #[path = "../../crates/compatibility/ogc-card/src/metadata_submit_error.rs"]
 mod card_metadata_submit_error_tests;
 mod dol_mode;
