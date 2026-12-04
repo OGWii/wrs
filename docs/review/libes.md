@@ -353,7 +353,8 @@ remain open. See the
 
 ## 2026-11-29 title and content operation prerequisites
 
-The production C wrapper contract is now scoped as follows. C references are
+The production C wrapper contract is scoped as follows. The pinned C revision
+is `7d4b8b3e7b845516f0cc2a85274879ddd8cbf142`. C references are
 `../../C-sources/libogc/libogc/es.c`; Rust references are
 `crates/core/ogc-es-sys/src/imp.rs`. Wrapper success preserves the nonnegative
 IOS return value. The effect checks must read back IOS state and bytes rather
@@ -361,13 +362,29 @@ than infer success from a wrapper return alone.
 
 | Operation | Required sequence and checks |
 | --- | --- |
-| Add ticket and title | `ES_AddTicket` accepts the signed ticket, certificate list and optional CRL. `ES_AddTitleStart` accepts the signed TMD and certificates. For each TMD content record, call `ES_AddContentStart(title_id, content_id)`, send the complete plaintext content through one or more `ES_AddContentData` calls, then call `ES_AddContentFinish(content_id)`. Call `ES_AddTitleFinish` only after all content records finish. On an intermediate failure, call `ES_AddTitleCancel` and record its result. Verify installed ticket/TMD/content through ES. |
-| Reimport TMD | `ES_ReimportTitleInit` validates and submits one signed TMD. C maps this to `IOCTL_ES_ADDTMD` with one input vector. It does not itself send content data. Verify the stored TMD and content state after the IOS result. |
-| Export title | `ES_ExportTitleInit(title_id, tmd_out, size)` supplies the output TMD. For each listed content ID, call `ES_ExportContentBegin`, read aligned nonzero chunks with `ES_ExportContentData`, call `ES_ExportContentEnd`, and finish with `ES_ExportTitleDone`. Compare the exported TMD and content bytes with the stored TMD and content hashes. |
-| Delete title and content | `ES_DeleteTitle` and `ES_DeleteTitleContent` are separate IOS requests. Record both raw results. Query title metadata, ticket views, content IDs and content access after each request to establish its actual effect. |
+| Add ticket and title | `ES_AddTicket` accepts the signed ticket, certificate list and optional CRL. `ES_AddTitleStart` accepts the signed TMD, certificates and optional CRL. For each TMD content record, call `cfd = ES_AddContentStart(title_id, content_id)` and check for a negative result. Send the complete encrypted content through one or more `ES_AddContentData(cfd, ...)` calls, then call `ES_AddContentFinish(cfd)`. Keep the returned handle separate from the TMD content ID and index. Call `ES_AddTitleFinish` only after all fixture content records finish. Verify installed ticket views, TMD and plaintext content through ES. |
+| Reimport TMD and content | `ES_ReimportTitleInit` validates and submits one signed TMD. C maps this to `IOCTL_ES_ADDTMD` with one input vector. On Dolphin 2609a, this starts an import context with a backup key. It does not itself transfer content or complete the installation. For a full export/reimport case, send the exported encrypted content through the add-content calls and complete the title import. Verify the stored TMD and plaintext content after completion. |
+| Export title | `ES_ExportTitleInit(title_id, tmd_out, size)` supplies the output TMD; Dolphin 2609a requires its exact stored size. For each listed content ID, save the nonnegative handle from `ES_ExportContentBegin`. Pass that handle to `ES_ExportContentData` and `ES_ExportContentEnd`, then call `ES_ExportTitleDone`. Data buffers and requested sizes must be aligned to 32 bytes. Dolphin returns encrypted content and a success status, not a byte count. Use TMD sizes to plan the reads and final padding. Compare the exported TMD with the stored TMD; verify content hashes on decrypted bytes limited to the TMD content size, or on plaintext read back after reimport. |
+| Delete title, content and ticket | `ES_DeleteTitle`, `ES_DeleteTitleContent` and `ES_DeleteTicket` are separate IOS requests. Test each from a suitable initial state and record each raw result. Query title metadata, ticket views, content IDs and content access after each request to establish its actual effect. Do not infer ticket deletion from title deletion. |
 
-These sequences match the public wrappers in C `es.c:684-850` and Rust
-`imp.rs:1684-1814,1829-1987,2057-2198`. The existing Dolphin cases cover
+Request construction and wrapper checks are in C `es.c:653-850` and Rust
+`imp.rs:1591-1814,1829-1987,2057-2198`. The byte format and session behavior
+above also use Dolphin 2609a's
+[`TitleManagement.cpp`](https://github.com/dolphin-emu/dolphin/blob/2609a/Source/Core/Core/IOS/ES/TitleManagement.cpp),
+specifically `InitTitleImportKey`, `InitBackupKey`, `ImportTmd`, the content
+import/export functions, and the title completion functions. Normal title
+import uses the ticket title key; export and TMD reimport use the backup key
+selected from the caller title ID and flags. Both use the content index in
+the initial IV. Record these inputs and keep the two encrypted formats
+separate. The C wrappers alone do not establish backend behavior.
+
+On an import failure, attempt `ES_AddTitleCancel` and record its result and
+remaining state. Dolphin 2609a rejects cancellation with `ES_EINVAL` while
+content import is active. A cancel attempt does not prove that cleanup
+succeeded. Use the private NAND boundary to contain failed cases and check
+whether the session can be retried before ending the run.
+
+These are source-derived test requirements. The existing Dolphin cases cover
 closed-service errors for selected calls. No successful add, reimport, export,
 or delete transaction has run.
 
@@ -403,3 +420,47 @@ specific IOS 62 transfer-title exceptions. This explains why the existing
 direct-boot `SetUID` call is rejected. It is a `SetUID` rule only and does not
 prove caller permissions for title import, export, or deletion. Those calls
 need their own authority checks against the selected IOS behavior.
+
+### Execution plan and evidence limits — 2026-12-04
+
+1. Complete the case matrix from the pinned C wrappers, Rust production
+   paths and selected IOS backend. Include call order, IDs and handles,
+   alignment, encrypted and plaintext sizes, padding, return values, output
+   bounds and cleanup state. Keep wrapper rejection and IOS rejection as
+   separate cases.
+2. Qualify the identified disposable fixture. Record the ticket, TMD,
+   certificate chain, title ID, content sizes and hashes. Verify plaintext
+   against the TMD and prove acceptance through the selected ES path. The
+   missing inputs in the [WAD review](libgc-wad.md) concern a fresh Reborn
+   differential comparison; they do not mean that no candidate WAD exists.
+3. Establish the caller identity and permission requirements for each
+   operation. The recorded `set_uid` rejection does not establish import,
+   export or deletion permissions. A positive UID test also needs a file
+   that is denied before the call and accessible after it.
+4. Extend the existing `cargo xtask dolphin-validate` runner and probe in
+   stages: installation and content reads, cancellation, export and full
+   reimport, then deletion. `LIBOGC_DOLPHIN_ES_OPERATION` currently supports
+   only `set_uid` with `general_probe` and requires a fresh build. The runner
+   creates a private NAND copy per probe run. Give each independent mutation
+   case a fresh copy; keep the calls within one transaction together.
+5. Verify initial state and final state through ES and saved NAND evidence.
+   Save final state checks before the runner removes its private NAND copy.
+   Keep NAND cleanup in the runner and report cleanup errors.
+6. Add invalid IDs, malformed input, invalid sequences and permission
+   failures from the established contracts. Check exact errors, output
+   bounds, persisted effects and retry or cleanup behavior. An expected
+   rejection can verify a negative case. It does not verify the successful
+   operation. Keep blocked positive cases unverified with their blockers.
+7. Record the API, runner revision and changes, Dolphin version and
+   configuration, caller identity and flags, fixture identity, DOL and
+   fixture hashes, return values, observed bytes and final state. Keep host,
+   Dolphin and physical Wii evidence separate.
+8. Add only observed evidence to the existing inventory. After implementation
+   or evidence changes, run `cargo xtask inventory`,
+   `cargo xtask check-inventory`, `cargo xtask audit-stubs`, relevant host
+   tests and strict Clippy. Review the diff and commit verified task files.
+
+The first runtime dependency remains the combination of an accepted
+disposable fixture and a caller with the required permissions. Reuse the
+existing closed-service and invalid-input checks as the baseline. This plan
+does not add successful mutation evidence or close physical Wii validation.

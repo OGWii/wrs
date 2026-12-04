@@ -52,3 +52,10 @@ byte-for-byte or private-key signing coverage from the host tests.
 differential harness. Private-key signing, EC verification, and trust-chain
 validation remain open. Keep the package `review_incomplete` until the missing
 differential inputs are available and the source review is complete.
+
+The missing differential inputs above are specific to the gc-wad reference
+harness. The [ES fixture review](libes.md#candidate-fixture-and-caller-result)
+identifies a candidate HBC Reborn WAD and installed content that matches its
+TMD. This candidate does not supply a fresh packer comparison or prove that
+the selected Dolphin ES installation path accepts its signatures and
+certificate chain. Qualify the fixture and caller before mutation tests.

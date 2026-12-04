@@ -1,5 +1,28 @@
 # Development results
 
+## 2026-12-04: ES title test prerequisite corrections
+
+The [ES review](docs/review/libes.md#2026-11-29-title-and-content-operation-prerequisites)
+now distinguishes content IDs from returned handles and encrypted transfer
+bytes from installed plaintext. The source check used pinned libogc revision
+`7d4b8b3e7b845516f0cc2a85274879ddd8cbf142`, the Rust ES wrappers, the existing
+Dolphin runner, and Dolphin 2609a `TitleManagement.cpp`. The plan now includes
+full content reimport after TMD submission, export status and padding rules,
+the active-content cancellation limit, separate ticket deletion, and checks
+before private NAND cleanup. The WAD review now separates missing reference
+harness inputs from the identified ES candidate fixture.
+
+This is a documentation correction from source inspection. No new Dolphin
+case or physical Wii test ran. Successful title mutation, fixture acceptance
+and caller permissions remain unverified.
+
+Validation: `git diff --check` passed. `cargo xtask check-inventory` and
+`cargo xtask audit-stubs` both failed with
+`stale implementation evidence: src/lib.rs:5903 ogc-gx::set_tex_region_callback`.
+The source-structure audit passed before the inventory failure. This change
+does not modify that GX source or evidence entry. Host tests and Clippy were
+not run for this documentation-only change.
+
 ## 2026-11-22: IPC formatter AES known-answer checks
 
 Commit `324af80557f2b2115000219cbf2e096117ba989b` adds an independent
