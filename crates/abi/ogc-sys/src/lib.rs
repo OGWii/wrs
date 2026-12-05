@@ -207,12 +207,21 @@ __ogc_wii_hid4_marker:
     mfmsr 12
     ori 12, 12, 0x2000
     mtmsr 12
+
+    # Match the C startup's paired-single setup. The interrupt and scheduler
+    # handlers use psq_st/psq_l, including before application video setup.
+    mfspr 12, 920
+    oris 12, 12, 0xa000
+    mtspr 920, 12
+    li 0, 0
+    .irp gqr, 912,913,914,915,916,917,918,919
+    mtspr \gqr, 0
+    .endr
     isync
     lis 1, __stack_top@h
     ori 1, 1, __stack_top@l
     # Reserve a caller frame for the callee's link register save and end the
     # stack back chain. __stack_top is the first address outside the stack.
-    li 0, 0
     stwu 0, -16(1)
     bl _start_rust
 1:
