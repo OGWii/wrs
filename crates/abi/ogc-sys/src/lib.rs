@@ -668,13 +668,24 @@ pub const fn has_hbc_reload_stub_signature(signature_high: u32, signature_low: u
     signature_high == 0x5354_5542 && signature_low == 0x4841_5858
 }
 
-/// Check for the Homebrew Channel reload stub at its documented low-memory address.
+/// Check the header and the forward branch that skips it.
+#[cfg(any(target_arch = "powerpc", test))]
+const fn has_hbc_reload_stub_entry(entry: u32, signature_high: u32, signature_low: u32) -> bool {
+    let displacement = entry & 0x03ff_fffc;
+    has_hbc_reload_stub_signature(signature_high, signature_low)
+        && entry & 0xfc00_0003 == 0x4800_0000
+        && displacement >= 0x10
+        && displacement < 0x1800
+}
+
+/// Check for a Homebrew Channel reload stub with an executable entry.
 #[cfg(target_arch = "powerpc")]
 pub fn hbc_reload_stub_present() -> bool {
-    const STUB_SIGNATURE: *const u32 = 0x8000_1804 as *const u32;
-    let high = unsafe { core::ptr::read_volatile(STUB_SIGNATURE) };
-    let low = unsafe { core::ptr::read_volatile(STUB_SIGNATURE.add(1)) };
-    has_hbc_reload_stub_signature(high, low)
+    const STUB: *const u32 = 0x8000_1800 as *const u32;
+    let entry = unsafe { core::ptr::read_volatile(STUB) };
+    let high = unsafe { core::ptr::read_volatile(STUB.add(1)) };
+    let low = unsafe { core::ptr::read_volatile(STUB.add(2)) };
+    has_hbc_reload_stub_entry(entry, high, low)
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -1527,6 +1538,23 @@ mod tests {
         assert!(!has_hbc_reload_stub_signature(0, 0));
         assert!(!has_hbc_reload_stub_signature(0x5354_5542, 0x4841_5859));
         assert!(!has_hbc_reload_stub_signature(0x5354_5543, 0x4841_5858));
+    }
+
+    #[test]
+    fn rejects_a_signature_without_a_valid_stub_entry_branch() {
+        let valid = |entry| has_hbc_reload_stub_entry(entry, 0x5354_5542, 0x4841_5858);
+        assert!(valid(0x4800_0010));
+        assert!(valid(0x4800_0018));
+        for entry in [
+            0,
+            0x4800_0004,
+            0x4800_0012,
+            0x4800_0019,
+            0x4800_1800,
+            0x4bff_fffc,
+        ] {
+            assert!(!valid(entry));
+        }
     }
 
     #[test]
