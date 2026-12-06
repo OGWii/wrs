@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod fat_error;
 mod file_transfer;
+mod gpt;
 mod rename_transaction;
 mod sector_cache;
 mod timestamps;
@@ -2316,20 +2317,79 @@ fn parse_fat_mount_at(
     read_only: bool,
     requested_start_sector: u32,
 ) -> Result<FatMount, FatError> {
-    let mut sector0 = [0u8; MAX_SECTOR_BYTES];
+    // Only the first 512 bytes carry BPB and partition information.
+    let mut sector0 = [0u8; MIN_SECTOR_BYTES];
     read_disc_sector(disc, requested_start_sector, &mut sector0)?;
 
-    let partition_lba = if requested_start_sector != 0 {
-        requested_start_sector
-    } else if parse_bpb(&sector0).is_ok() {
-        0
-    } else {
-        find_first_valid_partition(disc, &sector0)?
-    };
+    if requested_start_sector != 0 {
+        return mount_fat_bpb(
+            disc,
+            read_only,
+            requested_start_sector,
+            parse_bpb(&sector0)?,
+        );
+    }
+    let has_gpt = gpt::protective_sector_count(&sector0).is_some();
+    if let Ok(parsed) = parse_bpb(&sector0) {
+        // A valid superfloppy always takes precedence; only its failure can
+        // fall back to GPT on a disk that also has a protective table.
+        let legacy = mount_fat_bpb(disc, read_only, 0, parsed);
+        if legacy.is_ok() || !has_gpt {
+            return legacy;
+        }
+    }
+    let legacy = find_first_valid_partition(disc, &sector0).and_then(|lba| {
+        let mut bpb = [0; MIN_SECTOR_BYTES];
+        read_disc_sector(disc, lba, &mut bpb)?;
+        mount_fat_bpb(disc, read_only, lba, parse_bpb(&bpb)?)
+    });
+    if legacy.is_ok() || !has_gpt {
+        return legacy;
+    }
 
-    let mut bpb = [0u8; MAX_SECTOR_BYTES];
-    read_disc_sector(disc, partition_lba, &mut bpb)?;
-    let parsed = parse_bpb(&bpb)?;
+    let physical_sectors = if core::ptr::eq(disc, &ogc_wiisd::WII_SD_INTERFACE) {
+        ogc_wiisd::sector_count()
+    } else {
+        // The DISC_INTERFACE ABI has no capacity query. The protective
+        // MBR bounds the scan, and candidates must also pass a tail read.
+        None
+    };
+    gpt::find(
+        &sector0,
+        physical_sectors,
+        |lba, output| read_disc_sector(disc, lba, output),
+        |partition| {
+            let mut bpb = [0; MIN_SECTOR_BYTES];
+            read_disc_sector(disc, partition.start, &mut bpb).ok()?;
+            let parsed = parse_bpb(&bpb).ok()?;
+            if !partition.permits_fat_geometry(parsed.bytes_per_sector, parsed.total_sectors)
+                || parsed
+                    .fs_info_relative
+                    .is_some_and(|sector| sector >= parsed.reserved_sectors)
+            {
+                return None;
+            }
+            if physical_sectors.is_none() {
+                // Without a reported capacity, verify the far end of the
+                // partition is readable before exposing a writable volume.
+                read_disc_sector(disc, partition.end, &mut bpb).ok()?;
+            }
+            mount_fat_bpb(disc, read_only, partition.start, parsed).ok()
+        },
+    )
+    .map_err(|error| match error {
+        gpt::Error::Invalid => FatError::InvalidBootSector,
+        gpt::Error::NoFatPartition => FatError::UnsupportedVariant,
+        gpt::Error::Read(error) => error,
+    })
+}
+
+fn mount_fat_bpb(
+    disc: &'static DiscInterface,
+    read_only: bool,
+    partition_lba: u32,
+    parsed: ParsedBpb,
+) -> Result<FatMount, FatError> {
     partition_lba
         .checked_add(parsed.total_sectors)
         .ok_or(FatError::InvalidBootSector)?;
@@ -2444,7 +2504,8 @@ fn find_first_valid_partition(disc: &'static DiscInterface, mbr: &[u8]) -> Resul
     for entry_idx in 0..4 {
         let entry = &mbr[446 + entry_idx * 16..446 + (entry_idx + 1) * 16];
         let part_type = entry[4];
-        if part_type == 0 {
+        if matches!(part_type, 0 | 0xee) {
+            // A protective entry does not describe a legacy filesystem.
             continue;
         }
         let base_lba = u32::from_le_bytes(entry[8..12].try_into().unwrap());
@@ -2458,7 +2519,7 @@ fn find_first_valid_partition(disc: &'static DiscInterface, mbr: &[u8]) -> Resul
                 let ebr_lba = base_lba
                     .checked_add(next_ebr)
                     .ok_or(FatError::InvalidBootSector)?;
-                let mut ebr = [0u8; MAX_SECTOR_BYTES];
+                let mut ebr = [0u8; MIN_SECTOR_BYTES];
                 read_disc_sector(disc, ebr_lba, &mut ebr)?;
                 if ebr[510] != 0x55 || ebr[511] != 0xaa {
                     break;
@@ -2469,7 +2530,7 @@ fn find_first_valid_partition(disc: &'static DiscInterface, mbr: &[u8]) -> Resul
                     let logical_lba = ebr_lba
                         .checked_add(logical_rel)
                         .ok_or(FatError::InvalidBootSector)?;
-                    let mut boot = [0u8; MAX_SECTOR_BYTES];
+                    let mut boot = [0u8; MIN_SECTOR_BYTES];
                     read_disc_sector(disc, logical_lba, &mut boot)?;
                     if parse_bpb(&boot).is_ok() {
                         return Ok(logical_lba);
@@ -2484,7 +2545,7 @@ fn find_first_valid_partition(disc: &'static DiscInterface, mbr: &[u8]) -> Resul
             continue;
         }
 
-        let mut boot = [0u8; MAX_SECTOR_BYTES];
+        let mut boot = [0u8; MIN_SECTOR_BYTES];
         read_disc_sector(disc, base_lba, &mut boot)?;
         if parse_bpb(&boot).is_ok() {
             return Ok(base_lba);
