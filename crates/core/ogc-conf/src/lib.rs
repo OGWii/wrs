@@ -27,29 +27,11 @@ pub use sys::{
     ConfPadGuestDevice, ConfPadGuests, ConfPads,
 };
 
-const CONF_FILE_SIZE: usize = 0x4000;
-const CONF_TXT_FILE_SIZE: usize = 0x100;
+mod state;
+use state::{CONF_FILE_SIZE, CONF_TXT_FILE_SIZE, ConfState};
 
 const CONF_FILE: &[u8] = b"/shared2/sys/SYSCONF\0";
 const CONF_TXT_FILE: &[u8] = b"/title/00000001/00000002/data/setting.txt\0";
-
-struct ConfState {
-    inited: bool,
-    buffer: [u8; CONF_FILE_SIZE],
-    txt_buffer: [u8; CONF_TXT_FILE_SIZE + 1],
-    buffer_dirty: bool,
-}
-
-impl ConfState {
-    const fn new() -> Self {
-        Self {
-            inited: false,
-            buffer: [0; CONF_FILE_SIZE],
-            txt_buffer: [0; CONF_TXT_FILE_SIZE + 1],
-            buffer_dirty: false,
-        }
-    }
-}
 
 struct StateCell(UnsafeCell<ConfState>);
 
