@@ -150,6 +150,10 @@ pub enum HidEvent {
         guest_pairing: bool,
         guest_key: Option<[u8; 16]>,
     },
+    RegisteredWiiRemote {
+        address: BluetoothAddress,
+        name: [u8; 64],
+    },
     Report {
         slot: usize,
         data: Vec<u8>,
@@ -186,6 +190,9 @@ struct Link {
     naming: bool,
     incoming: bool,
     guest_pairing: bool,
+    pairing_candidate: Option<(u8, u16)>,
+    registered_name: Option<[u8; 64]>,
+    registration_write_requested: bool,
     authenticated: bool,
     switch_setup: Option<switch::SwitchSetupEngine>,
     switch_setup_deadline: u64,
@@ -206,6 +213,9 @@ impl Link {
             naming: true,
             incoming: false,
             guest_pairing: false,
+            pairing_candidate: None,
+            registered_name: None,
+            registration_write_requested: false,
             authenticated: false,
             switch_setup: None,
             switch_setup_deadline: 0,
@@ -253,11 +263,13 @@ struct PendingCommand {
     opcode: HciOpcode,
     deadline: u64,
     authentication_handle: Option<u16>,
+    stored_key_address: Option<BluetoothAddress>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SearchMode {
     General,
+    WiiPermanent,
     WiiGuest,
 }
 
@@ -276,6 +288,8 @@ pub struct HidHost {
     acl_size: usize,
     signal_id: u8,
     search_deadline: Option<u64>,
+    permanent_candidate: Option<(BluetoothAddress, u8, u16)>,
+    permanent_requested: bool,
     search_mode: SearchMode,
     setup_step: u8,
     stored_keys_expected: Option<u16>,
@@ -330,6 +344,8 @@ impl HidHost {
             acl_size: 0,
             signal_id: 0,
             search_deadline: None,
+            permanent_candidate: None,
+            permanent_requested: false,
             search_mode: SearchMode::General,
             setup_step: 0,
             stored_keys_expected: None,
@@ -417,6 +433,8 @@ impl HidHost {
         self.diagnostic.stage = HostStage::Failed;
         self.diagnostic.searching = false;
         self.search_deadline = None;
+        self.permanent_candidate = None;
+        self.permanent_requested = false;
         self.hci.clear();
         self.acl.clear();
         self.command = None;
@@ -555,6 +573,16 @@ impl HidHost {
             });
         }
     }
+    fn store_registered_key(&mut self, address: BluetoothAddress, key: [u8; 16]) {
+        self.save_key(address, key, LinkKeyOrigin::Registered);
+        self.write_stored_key(address, key);
+    }
+    fn write_stored_key(&mut self, address: BluetoothAddress, key: [u8; 16]) {
+        let mut params = alloc::vec![1];
+        params.extend_from_slice(&address.bytes);
+        params.extend_from_slice(&key);
+        self.queue_hci(HciOpcode::new(3, 0x11), &params);
+    }
     /// Services timeouts only. Pending IOS read buffers belong to the transport.
     pub fn tick(&mut self, now: u64) {
         self.now_ms = now;
@@ -567,7 +595,17 @@ impl HidHost {
         }
         if self.diagnostic.searching && self.search_deadline.is_some_and(|deadline| now >= deadline)
         {
+            let permanent_requested = self.permanent_requested;
             self.stop_search();
+            self.permanent_requested = permanent_requested;
+        }
+        if self.permanent_requested
+            && !self.diagnostic.searching
+            && self.hci.is_empty()
+            && self.command.is_none()
+        {
+            self.permanent_requested = false;
+            self.begin_search(now, SearchMode::WiiPermanent);
         }
         for slot in 0..HID_SLOTS {
             let switch_step_timed_out = self.links[slot].as_ref().is_some_and(|link| {
@@ -614,6 +652,8 @@ impl HidHost {
                 self.command = Some(PendingCommand {
                     opcode,
                     deadline: now + COMMAND_TIMEOUT_MS,
+                    stored_key_address: (opcode == HciOpcode::new(3, 0x11) && params.len() == 23)
+                        .then(|| BluetoothAddress::new(params[1..7].try_into().unwrap())),
                     authentication_handle: if opcode == HciOpcode::AUTH_REQUESTED
                         && params.len() == 2
                     {
@@ -640,6 +680,22 @@ impl HidHost {
     pub fn search(&mut self, now: u64) -> bool {
         self.begin_search(now, SearchMode::General)
     }
+    pub fn pair_wii_remote(&mut self, now: u64) -> bool {
+        if self.diagnostic.stage == HostStage::Ready && self.diagnostic.searching {
+            // HBC starts generic HID discovery automatically. Queue an explicit
+            // SYNC tap behind it rather than dropping the tap or restarting the
+            // adapter. Never switch an active guest session to permanent.
+            return match self.search_mode {
+                SearchMode::General => {
+                    self.permanent_requested = true;
+                    true
+                }
+                SearchMode::WiiPermanent => true,
+                SearchMode::WiiGuest => false,
+            };
+        }
+        self.begin_search(now, SearchMode::WiiPermanent)
+    }
     pub fn search_wii_guest(&mut self, now: u64) -> bool {
         self.begin_search(now, SearchMode::WiiGuest)
     }
@@ -656,7 +712,12 @@ impl HidHost {
             .fold(0, |mask, (slot, _)| mask | (1 << slot))
     }
     fn begin_search(&mut self, now: u64, mode: SearchMode) -> bool {
-        if self.diagnostic.stage != HostStage::Ready || self.diagnostic.searching {
+        if self.diagnostic.stage != HostStage::Ready
+            || self.diagnostic.searching
+            || self.hci.len() == QUEUE_LIMIT
+            || (mode != SearchMode::WiiPermanent && self.permanent_requested)
+            || (mode == SearchMode::WiiPermanent && self.links.iter().all(Option::is_some))
+        {
             return false;
         }
         if mode == SearchMode::WiiGuest {
@@ -676,14 +737,16 @@ impl HidHost {
         }
         self.diagnostic.searching = true;
         self.search_deadline = match mode {
-            SearchMode::General => Some(now + 15_000),
+            SearchMode::General | SearchMode::WiiPermanent => Some(now + 15_000),
             SearchMode::WiiGuest => None,
         };
         self.search_mode = mode;
+        self.permanent_candidate = None;
         // WPAD_Search uses BTE_PeriodicInquiry with LIAC. Guest Wii Remotes
         // use their own address as the PIN, including before name lookup ends.
         match mode {
             SearchMode::General => self.queue_hci(HciOpcode::INQUIRY, &[0x33, 0x8b, 0x9e, 8, 8]),
+            SearchMode::WiiPermanent => self.queue_hci(HciOpcode::INQUIRY, &[0, 0x8b, 0x9e, 3, 8]),
             SearchMode::WiiGuest => self.queue_hci(
                 HciOpcode::PERIODIC_INQUIRY,
                 &[5, 0, 4, 0, 0, 0x8b, 0x9e, 3, 8],
@@ -692,14 +755,16 @@ impl HidHost {
         self.diagnostic.stage != HostStage::Failed
     }
     pub fn stop_search(&mut self) {
+        self.permanent_requested = false;
         if self.diagnostic.searching {
             let opcode = match self.search_mode {
-                SearchMode::General => HciOpcode::new(1, 2),
+                SearchMode::General | SearchMode::WiiPermanent => HciOpcode::new(1, 2),
                 SearchMode::WiiGuest => HciOpcode::EXIT_PERIODIC_INQUIRY,
             };
             self.queue_hci(opcode, &[]);
             self.diagnostic.searching = false;
             self.search_deadline = None;
+            self.permanent_candidate = None;
         }
     }
     /// Return whether the adapter still owns a connection in this slot.
@@ -781,6 +846,15 @@ impl HidHost {
         params.extend_from_slice(&(clock | 0x8000).to_le_bytes());
         self.queue_hci(HciOpcode::REMOTE_NAME_REQUEST, &params);
     }
+    fn connect_discovered(&mut self, address: BluetoothAddress, repetition: u8, clock: u16) {
+        let mut params = address.bytes.to_vec();
+        params.extend_from_slice(&0xcc18u16.to_le_bytes());
+        params.extend_from_slice(&[repetition, 0]);
+        params.extend_from_slice(&(clock | 0x8000).to_le_bytes());
+        params.push(1);
+        self.queue_hci(HciOpcode::CREATE_CONNECTION, &params);
+        self.diagnostic.connection_attempts += 1;
+    }
     fn authentication_failed(&mut self, handle: u16, status: u8) {
         self.diagnostic.authentication_failures += 1;
         self.diagnostic.last_authentication_status = Some(status);
@@ -806,6 +880,11 @@ impl HidHost {
         } else if let Some(handle) = authentication_handle {
             self.authentication_failed(handle, status);
         } else {
+            if self.search_mode == SearchMode::WiiPermanent && opcode == HciOpcode::INQUIRY {
+                self.diagnostic.searching = false;
+                self.search_deadline = None;
+                self.permanent_candidate = None;
+            }
             self.emit(HidEvent::Failed {
                 slot: None,
                 failure: Failure::Protocol,
@@ -865,11 +944,30 @@ impl HidHost {
                 if !self.command.as_ref().is_some_and(|c| c.opcode == opcode) {
                     return;
                 }
-                let authentication_handle =
-                    self.command.take().and_then(|c| c.authentication_handle);
+                let command = self.command.take().unwrap();
                 if status != 0 {
-                    self.command_failed(opcode, status, authentication_handle);
+                    self.command_failed(opcode, status, command.authentication_handle);
                     return;
+                }
+                if params.first() == Some(&1)
+                    && let Some(address) = command.stored_key_address
+                    && let Some(slot) = self.slot_address(address)
+                    && self.links[slot]
+                        .as_ref()
+                        .is_some_and(|link| link.registration_write_requested)
+                    && let Some(name) = self.links[slot]
+                        .as_mut()
+                        .and_then(|link| link.registered_name.take())
+                {
+                    if let Some(key) = self
+                        .keys
+                        .iter_mut()
+                        .flatten()
+                        .find(|key| key.address == address)
+                    {
+                        key.origin = LinkKeyOrigin::Registered;
+                    }
+                    self.emit(HidEvent::RegisteredWiiRemote { address, name });
                 }
                 if self.diagnostic.stage == HostStage::AdapterPatch {
                     self.complete_adapter_patch_command(opcode, status);
@@ -982,7 +1080,20 @@ impl HidHost {
             }
             HciEvent::InquiryComplete { status } => {
                 // An inquiry cycle can end while periodic inquiry stays active.
-                if self.search_mode == SearchMode::General {
+                if self.search_mode == SearchMode::WiiPermanent {
+                    let candidate = self.permanent_candidate.take();
+                    if status == 0
+                        && self.diagnostic.searching
+                        && let Some((address, repetition, clock)) = candidate
+                        && self.slot_address(address).is_none()
+                        && let Some(slot) = self.allocate(address, now)
+                    {
+                        self.links[slot].as_mut().unwrap().pairing_candidate =
+                            Some((repetition, clock));
+                        self.request_name(address, repetition, clock);
+                    }
+                }
+                if self.search_mode != SearchMode::WiiGuest {
                     self.diagnostic.searching = false;
                     self.search_deadline = None;
                 }
@@ -995,8 +1106,34 @@ impl HidHost {
                 }
             }
             HciEvent::InquiryResults { count, results } => {
+                if self.search_mode == SearchMode::General && self.permanent_requested {
+                    // Do not let a finishing automatic scan take the Remote that
+                    // the user is actively trying to register with console SYNC.
+                    return;
+                }
+                let permanent = self.search_mode == SearchMode::WiiPermanent;
+                if permanent {
+                    if self.diagnostic.searching && self.permanent_candidate.is_none() {
+                        self.permanent_candidate = results
+                            .iter()
+                            .take(count)
+                            .find(|result| {
+                                result.address.bytes != [0; 6]
+                                    && self.slot_address(result.address).is_none()
+                            })
+                            .map(|result| {
+                                (
+                                    result.address,
+                                    result.page_scan_rep_mode,
+                                    result.clock_offset,
+                                )
+                            });
+                    }
+                    return;
+                }
                 for result in results.iter().take(count) {
-                    if !result.class_of_device.likely_game_controller()
+                    if result.address.bytes == [0; 6]
+                        || !result.class_of_device.likely_game_controller()
                         || self.slot_address(result.address).is_some()
                     {
                         continue;
@@ -1004,20 +1141,12 @@ impl HidHost {
                     let Some(slot) = self.allocate(result.address, now) else {
                         break;
                     };
-                    self.links[slot].as_mut().unwrap().guest_pairing =
-                        self.search_mode == SearchMode::WiiGuest;
-                    self.request_name(
-                        result.address,
-                        result.page_scan_rep_mode,
-                        result.clock_offset,
-                    );
-                    let mut params = result.address.bytes.to_vec();
-                    params.extend_from_slice(&0xcc18u16.to_le_bytes());
-                    params.extend_from_slice(&[result.page_scan_rep_mode, 0]);
-                    params.extend_from_slice(&(result.clock_offset | 0x8000).to_le_bytes());
-                    params.push(1);
-                    self.queue_hci(HciOpcode::CREATE_CONNECTION, &params);
-                    self.diagnostic.connection_attempts += 1;
+                    let link = self.links[slot].as_mut().unwrap();
+                    link.guest_pairing = self.search_mode == SearchMode::WiiGuest;
+                    let repetition = result.page_scan_rep_mode;
+                    let clock = result.clock_offset;
+                    self.request_name(result.address, repetition, clock);
+                    self.connect_discovered(result.address, repetition, clock);
                 }
             }
             HciEvent::ConnectionRequest {
@@ -1043,7 +1172,11 @@ impl HidHost {
                             .flatten()
                             .any(|paired| paired.address == address)
                 };
-                let accepted_slot = (link_type == 1 && acceptable_device)
+                let reserved_pairing = existing_slot.is_some_and(|slot| {
+                    let link = self.links[slot].as_ref().unwrap();
+                    link.pairing_candidate.is_some() || link.registered_name.is_some()
+                });
+                let accepted_slot = (link_type == 1 && acceptable_device && !reserved_pairing)
                     .then(|| existing_slot.or_else(|| self.allocate(address, now)))
                     .flatten();
                 if let Some(slot) = accepted_slot {
@@ -1074,6 +1207,18 @@ impl HidHost {
                         link.family = ControllerFamily::from_name(name);
                     }
                     link.naming = false;
+                    if let Some((repetition, clock)) = link.pairing_candidate.take() {
+                        if status != 0 || link.family != ControllerFamily::WiiRemote {
+                            self.links[slot] = None;
+                            return;
+                        }
+                        let mut saved_name = [0; 64];
+                        let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+                        let len = name.len().min(saved_name.len() - 1);
+                        saved_name[..len].copy_from_slice(&name[..len]);
+                        link.registered_name = Some(saved_name);
+                        self.connect_discovered(address, repetition, clock);
+                    }
                     self.check_ready(slot);
                 }
             }
@@ -1154,20 +1299,15 @@ impl HidHost {
                     let guest_pairing = self.links[slot]
                         .as_ref()
                         .is_some_and(|link| link.guest_pairing);
-                    let origin = if guest_pairing {
-                        LinkKeyOrigin::Guest
-                    } else {
-                        LinkKeyOrigin::Registered
-                    };
-                    self.save_key(address, key, origin);
                     if guest_pairing {
                         // Keep the guest key volatile until a ready connection
                         // reports it to WPAD.
+                        self.save_key(address, key, LinkKeyOrigin::Guest);
+                    } else if self.links[slot].as_ref().unwrap().registered_name.is_some() {
+                        self.save_key(address, key, LinkKeyOrigin::Registered);
+                        self.persist_wii_registration(slot);
                     } else {
-                        let mut params = alloc::vec![1];
-                        params.extend_from_slice(&address.bytes);
-                        params.extend_from_slice(&key);
-                        self.queue_hci(HciOpcode::new(3, 0x11), &params);
+                        self.store_registered_key(address, key);
                     }
                 }
             }
@@ -1554,7 +1694,7 @@ impl HidHost {
         } else {
             None
         };
-        let event = HidEvent::Connected {
+        self.emit(HidEvent::Connected {
             slot,
             address,
             handle,
@@ -1562,8 +1702,29 @@ impl HidHost {
             calibration,
             guest_pairing,
             guest_key,
+        });
+        self.persist_wii_registration(slot);
+    }
+    fn persist_wii_registration(&mut self, slot: usize) {
+        let Some(link) = self.links[slot].as_mut() else {
+            return;
         };
-        self.emit(event);
+        if !link.ready || link.registered_name.is_none() || link.registration_write_requested {
+            return;
+        }
+        let address = link.address;
+        if let Some(key) = self
+            .keys
+            .iter()
+            .flatten()
+            .find(|key| key.address == address)
+            .map(|key| key.key)
+        {
+            // Authentication can reuse a cached guest key. Do not register it
+            // in SYSCONF until the adapter confirms writing the permanent key.
+            link.registration_write_requested = true;
+            self.write_stored_key(address, key);
+        }
     }
     /// Process one complete ACL frame after checking `has_event_capacity`.
     pub fn receive_acl(&mut self, bytes: &[u8]) {
@@ -2113,6 +2274,7 @@ mod tests {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
+            stored_key_address: None,
         });
 
         // Status is decoded separately. These four bytes are Max_Num_Keys=8
@@ -2141,6 +2303,7 @@ mod tests {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
+            stored_key_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[8, 0, 1, 0]);
         let address = [6, 5, 4, 3, 2, 1];
@@ -2172,6 +2335,7 @@ mod tests {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
+            stored_key_address: None,
         });
         complete(
             &mut host,
@@ -2229,6 +2393,7 @@ mod tests {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
+            stored_key_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[1, 0, 2, 0]);
         assert_eq!(host.diagnostics().stage, HostStage::Failed);
@@ -2244,6 +2409,7 @@ mod tests {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
+            stored_key_address: None,
         });
         let mut event = alloc::vec![0x15, 23, 1];
         event.extend_from_slice(&[6, 5, 4, 3, 2, 1]);
@@ -2272,6 +2438,7 @@ mod tests {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
+            stored_key_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[8, 0, 1, 0]);
         host.tick(COMMAND_TIMEOUT_MS);
@@ -2718,6 +2885,143 @@ mod tests {
                 ]
             )
         );
+    }
+
+    #[test]
+    fn permanent_pairing_uses_liac_and_keeps_links_and_guest_keys() {
+        let mut host = ready();
+        let existing = BluetoothAddress::new([1, 2, 3, 4, 5, 6]);
+        let guest = BluetoothAddress::new([2, 3, 4, 5, 6, 7]);
+        let existing_slot = host.allocate(existing, 0).unwrap();
+        host.links[existing_slot].as_mut().unwrap().handle = Some(2);
+        host.load_guest_link_key(guest, [8; 16]);
+        assert!(host.pair_wii_remote(0));
+        assert_eq!(
+            next_hci(&mut host),
+            (HciOpcode::INQUIRY, alloc::vec![0, 0x8b, 0x9e, 3, 8])
+        );
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        assert!(host.links[existing_slot].is_some());
+        assert!(host.keys.iter().flatten().any(|key| key.address == guest));
+        host.receive_event(
+            &[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 0x25, 0, 0, 0],
+            0,
+        );
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x01, 1, 0], 0);
+        assert!(!host.diagnostics().searching);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+        command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
+        let name = b"Nintendo RVL-CNT-01";
+        let mut named = alloc::vec![0x07, (7 + name.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
+        named.extend_from_slice(name);
+        host.receive_event(&named, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
+        host.receive_event(&[0x16, 6, 6, 5, 4, 3, 2, 1], 0);
+        let (opcode, params) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::PIN_CODE_REQUEST_REPLY);
+        assert_eq!(&params[7..13], &[1, 2, 3, 4, 5, 6]);
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.slot_address(address).unwrap();
+        host.load_guest_link_key(address, [9; 16]);
+        let link = host.links[slot].as_mut().unwrap();
+        link.handle = Some(1);
+        assert!(!link.guest_pairing);
+        complete(&mut host, HciOpcode::PIN_CODE_REQUEST_REPLY, &[]);
+        host.mark_ready(slot);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::new(3, 0x11));
+        assert!(
+            host.keys
+                .iter()
+                .flatten()
+                .any(|key| key.address == address && key.origin == LinkKeyOrigin::Guest)
+        );
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected {
+                guest_pairing: false,
+                ..
+            })
+        ));
+        assert!(host.next_event().is_none());
+        complete(&mut host, HciOpcode::new(3, 0x11), &[1]);
+        assert!(
+            host.keys
+                .iter()
+                .flatten()
+                .any(|key| key.address == address && key.origin == LinkKeyOrigin::Registered)
+        );
+        let Some(HidEvent::RegisteredWiiRemote { name: saved, .. }) = host.next_event() else {
+            panic!("expected a permanent Wii registration after the key write");
+        };
+        assert_eq!(&saved[..name.len()], name);
+        assert_eq!(saved[name.len()], 0);
+    }
+
+    #[test]
+    fn sync_tap_during_general_search_runs_permanent_inquiry_next() {
+        let mut host = ready();
+        assert!(host.search(0));
+        assert_eq!(next_hci(&mut host).1, alloc::vec![0x33, 0x8b, 0x9e, 8, 8]);
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        assert!(host.pair_wii_remote(1));
+        host.receive_event(
+            &[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 0x25, 0, 0, 0],
+            1,
+        );
+        assert!(host.links.iter().all(Option::is_none));
+        assert!(host.next_outgoing(1).is_none());
+        host.receive_event(&[0x01, 1, 0], 2);
+        host.tick(2);
+        assert_eq!(next_hci(&mut host).1, alloc::vec![0, 0x8b, 0x9e, 3, 8]);
+    }
+
+    #[test]
+    fn refused_permanent_key_write_preserves_a_working_link_and_guest_key() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        let link = host.links[slot].as_mut().unwrap();
+        link.handle = Some(1);
+        link.family = ControllerFamily::WiiRemote;
+        link.registered_name = Some([b'W'; 64]);
+        host.load_guest_link_key(address, [9; 16]);
+        host.mark_ready(slot);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::new(3, 0x11));
+        let opcode = HciOpcode::new(3, 0x11).raw().to_le_bytes();
+        host.receive_event(&[0x0e, 5, 1, opcode[0], opcode[1], 0x0c, 0], 0);
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected { .. })
+        ));
+        assert!(matches!(host.next_event(), Some(HidEvent::Failed { .. })));
+        assert!(host.next_event().is_none());
+        assert!(host.links[slot].as_ref().unwrap().ready);
+        assert!(
+            host.keys
+                .iter()
+                .flatten()
+                .any(|key| key.address == address && key.origin == LinkKeyOrigin::Guest)
+        );
+    }
+
+    #[test]
+    fn permanent_pairing_does_not_connect_unrelated_devices() {
+        let mut host = ready();
+        assert!(host.pair_wii_remote(0));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        host.receive_event(
+            &[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 0x25, 0, 0, 0],
+            0,
+        );
+        host.receive_event(&[0x01, 1, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+        command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
+        host.receive_event(&[0x07, 8, 0, 6, 5, 4, 3, 2, 1, b'X'], 0);
+        assert!(host.links.iter().all(Option::is_none));
+        assert!(host.next_outgoing(0).is_none());
     }
 
     #[test]
@@ -3473,6 +3777,7 @@ mod tests {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
+            stored_key_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[]);
         assert_eq!(host.diagnostics().stage, HostStage::Failed);

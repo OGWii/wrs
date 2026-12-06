@@ -890,3 +890,17 @@ it compiled but did not execute. No real controller or new Dolphin run
 was performed. Portable source coverage is now recorded; move Wiiuse to
 `needs_re_review` for independent review of these changes and consumer
 integration. Hardware evidence remains pending, not a completion gate.
+
+### Permanent Wii Remote pairing
+
+`WPAD_StartPairing` now starts a one-shot LIAC inquiry through the shared
+Bluetooth host; `WPAD_Search` remains periodic guest inquiry. Permanent
+pairing retains existing links and guest keys, checks the discovered remote
+name before connecting, uses the console PIN path, and updates the Wii
+registered-device list only after a successful adapter key write. It does
+not synthesize SYNC callbacks. A hold deliberately never wipes saved keys
+implicitly. HBC retains its controller dashboard and generic HID discovery.
+It queues a permanent pairing request behind an automatic general scan.
+Existing keys still drive reconnect and the shared allocator still owns
+slot selection; physical reconnect/order has not been verified.
+[Host and Dolphin evidence](evidence/2026-12-06-wii-remote-pairing/README.md).

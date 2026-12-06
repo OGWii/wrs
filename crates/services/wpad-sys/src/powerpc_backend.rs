@@ -155,6 +155,37 @@ fn with_volatile_guests<T>(f: impl FnOnce(&mut conf::ConfPadGuests) -> T) -> Res
     Ok(f(guests))
 }
 
+fn save_registered_remote(address: bt::BluetoothAddress, name: [u8; 64]) -> Result<(), i32> {
+    let mut pads = conf::ConfPads::default();
+    let result = conf::get_pad_devices(&mut pads);
+    if result < 0 {
+        return Err(result);
+    }
+    if crate::registered_remote::insert(&mut pads, reverse_bytes(address.bytes), name)? {
+        let result = conf::set_pad_devices(&pads);
+        if result < 0 {
+            return Err(result);
+        }
+    }
+    // A previous save may have failed after updating the in-memory record.
+    let result = conf::save_changes();
+    if result < 0 {
+        return Err(result);
+    }
+    let config_address = reverse_bytes(address.bytes);
+    with_volatile_guests(|guests| {
+        let count = usize::from(guests.num_guests).min(guests.guests.len());
+        if let Some(index) = guests.guests[..count]
+            .iter()
+            .position(|entry| entry.bdaddr == config_address)
+        {
+            guests.guests.copy_within(index + 1..count, index);
+            guests.guests[count - 1] = conf::ConfPadGuestDevice::default();
+            guests.num_guests -= 1;
+        }
+    })
+}
+
 fn record_guest_pairing(address: bt::BluetoothAddress, key: [u8; 16]) -> Result<(), i32> {
     let config_address = reverse_bytes(address.bytes);
     with_volatile_guests(|guests| {
@@ -2027,7 +2058,7 @@ fn clear_hid_snapshot(slot: usize) {
     }
 }
 
-fn process_hid_event(event: bt::HidEvent) -> Result<(), i32> {
+fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -> Result<(), i32> {
     // Shutdown has already published disconnections and cleared input slots.
     // Reports accepted before shutdown must not recreate a connection or enter
     // the generic HID queue without a live generation. Consume only those
@@ -2120,6 +2151,9 @@ fn process_hid_event(event: bt::HidEvent) -> Result<(), i32> {
                 }
             }
         }
+        bt::HidEvent::RegisteredWiiRemote { address, name } => {
+            *registration_save_failed |= save_registered_remote(address, name).is_err();
+        }
         bt::HidEvent::Report { slot, data } => {
             if slot >= bt::HID_SLOTS {
                 return Err(WPAD_ERR_TRANSFER as i32);
@@ -2182,6 +2216,10 @@ fn process_hid_event(event: bt::HidEvent) -> Result<(), i32> {
             // WPAD drains events on the application thread without the host lock.
             if let Some(callback) = unsafe { crate::HOSTSYNC_CB } {
                 unsafe { callback(u32::from(held)) };
+            } else if !held {
+                // Never erase saved pairings on a long press. That operation
+                // must remain explicit.
+                let _ = start_pairing();
             }
         }
         bt::HidEvent::Failed { .. } => {}
@@ -2289,6 +2327,13 @@ pub(crate) fn init() -> i32 {
 /// Starts inquiry. Completion and connections are serviced by scan_pads.
 pub(crate) fn search() -> i32 {
     begin_search(true)
+}
+pub(crate) fn start_pairing() -> i32 {
+    if with_host(|host| host.pair_wii_remote(now_ms())) != Some(true) {
+        return WPAD_ERR_NOT_READY as i32;
+    }
+    crate::powerpc_runtime_begin_search();
+    WPAD_ERR_NONE as i32
 }
 pub(crate) fn search_bluetooth_hid() -> i32 {
     begin_search(false)
@@ -2441,8 +2486,9 @@ pub(crate) fn scan_pads() -> i32 {
             pending_disconnects &= !(1 << slot);
         }
     }
+    let mut registration_save_failed = false;
     while let Some(event) = with_host(|host| host.peek_event()).flatten() {
-        if let Err(error) = process_hid_event(event) {
+        if let Err(error) = process_hid_event(event, &mut registration_save_failed) {
             if error == WPAD_ERR_BADCONF as i32 {
                 WPAD_GLOBAL_STATUS.store(WPAD_STATE_DISABLED, Ordering::Release);
             }
@@ -2463,7 +2509,12 @@ pub(crate) fn scan_pads() -> i32 {
         crate::powerpc_runtime_end_search();
         WPAD_GLOBAL_STATUS.store(crate::WPAD_STATE_DISABLED, Ordering::Release);
     }
-    crate::read_pending(crate::WPAD_CHAN_ALL, None)
+    let result = crate::read_pending(crate::WPAD_CHAN_ALL, None);
+    if registration_save_failed {
+        WPAD_ERR_BADCONF as i32
+    } else {
+        result
+    }
 }
 
 #[cfg(all(test, target_arch = "powerpc"))]

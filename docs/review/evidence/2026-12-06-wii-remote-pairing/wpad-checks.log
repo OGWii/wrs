@@ -1,0 +1,8 @@
+PASS WPAD pairing does not synthesize a console SYNC event
+PASS WPAD permanent roster bounds and preserves active slots
+PASS WPAD permanent roster leaves duplicate registration unchanged
+PASS WPAD permanent roster rejects corrupt count without edits
+PASS WPAD permanent pairing enters inquiry state
+PASS WPAD stop_search clears permanent inquiry state
+INFO SKIP periodic guest search duration: Dolphin rejected the HCI command
+PASS summary passes=115 fails=0

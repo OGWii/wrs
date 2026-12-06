@@ -22,7 +22,22 @@ unsafe extern "C" fn record_status_callback(channel: i32) {
 pub fn run(logger: &mut ProbeLogger) {
     logger.section("WPAD LIFECYCLE PROBE");
     #[cfg(feature = "dolphin-automation")]
-    probe_disabled_discovery(logger);
+    {
+        probe_disabled_discovery(logger);
+        let [bounded, unchanged, rejected] = wpad::dolphin_probe_registration_records();
+        logger.record(
+            "WPAD permanent roster bounds and preserves active slots",
+            bounded,
+        );
+        logger.record(
+            "WPAD permanent roster leaves duplicate registration unchanged",
+            unchanged,
+        );
+        logger.record(
+            "WPAD permanent roster rejects corrupt count without edits",
+            rejected,
+        );
+    }
     probe_invalid_channel_queries(logger);
     logger.record(
         "WPAD starts disabled",
@@ -185,6 +200,17 @@ fn probe_event_buffer_queue(logger: &mut ProbeLogger) {
 
 fn probe_active_search(logger: &mut ProbeLogger) {
     logger.section("WPAD ACTIVE SEARCH");
+
+    let permanent_search = wpad::start_pairing();
+    logger.record(
+        "WPAD permanent pairing enters inquiry state",
+        permanent_search == wpad::WPAD_ERR_NONE as i32 && wpad::bluetooth_diagnostics().searching,
+    );
+    logger.record(
+        "WPAD stop_search clears permanent inquiry state",
+        wpad::stop_search() == wpad::WPAD_ERR_NONE as i32
+            && !wpad::bluetooth_diagnostics().searching,
+    );
 
     let guest_before = wpad::bluetooth_diagnostics();
     let guest_search = wpad::search();
@@ -711,8 +737,7 @@ fn probe_disabled_discovery(logger: &mut ProbeLogger) {
     SYNC_VALUE.store(0, Ordering::Relaxed);
     wpad::set_host_sync_button_callback(Some(record_sync));
     let with_callback = wpad::start_pairing();
-    let notified =
-        SYNC_EVENTS.load(Ordering::Relaxed) == 1 && SYNC_VALUE.load(Ordering::Relaxed) == 1;
+    let notified = SYNC_EVENTS.load(Ordering::Relaxed) != 0;
     wpad::set_host_sync_button_callback(None);
     let without_callback = wpad::start_pairing();
     logger.record(
@@ -720,8 +745,8 @@ fn probe_disabled_discovery(logger: &mut ProbeLogger) {
         with_callback == not_ready && without_callback == not_ready,
     );
     logger.record(
-        "WPAD sync callback fires once and can be removed",
-        notified && SYNC_EVENTS.load(Ordering::Relaxed) == 1,
+        "WPAD pairing does not synthesize a console SYNC event",
+        !notified && SYNC_EVENTS.load(Ordering::Relaxed) == 0,
     );
     logger.record(
         "WPAD discovery leaves adapter disabled",

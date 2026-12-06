@@ -14,6 +14,12 @@ mod wii_remote;
 #[cfg(target_arch = "powerpc")]
 mod powerpc_backend;
 
+#[cfg(target_arch = "powerpc")]
+mod registered_remote;
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+pub use registered_remote::dolphin_probe_registration_records;
+
 /// Raw Bluetooth HID state from the shared adapter service. Wii Remote input
 /// continues to use WPAD data; other HID controllers use the common decoder.
 pub const BLUETOOTH_REPORT_BYTES: usize = 512;
@@ -1515,24 +1521,17 @@ pub fn stop_search() -> i32 {
     WPAD_GLOBAL_STATUS.store(WPAD_STATE_ENABLED, Ordering::Release);
     WPAD_ERR_NONE as i32
 }
+/// Start permanent Wii Remote pairing without dropping existing controllers.
 pub fn start_pairing() -> i32 {
     if cfg!(target_arch = "powerpc") {
-        unsafe {
-            if let Some(cb) = HOSTSYNC_CB {
-                cb(1);
-            }
-        }
-        return search();
+        return powerpc_backend::start_pairing();
     }
-    if !wpad_host_compatibility_enabled() {
+    if !wpad_host_compatibility_enabled() || !WPAD_INITED.load(Ordering::Acquire) {
         return WPAD_ERR_NOT_READY as i32;
     }
-    unsafe {
-        if let Some(cb) = HOSTSYNC_CB {
-            cb(1);
-        }
-    }
-    search()
+    WPAD_SEARCHING.store(true, Ordering::Release);
+    WPAD_GLOBAL_STATUS.store(WPAD_STATE_ENABLING, Ordering::Release);
+    WPAD_ERR_NONE as i32
 }
 
 pub fn wipe_saved_controllers() -> i32 {
@@ -2313,7 +2312,7 @@ mod tests {
             WPAD_BUTTON_A | WPAD_BUTTON_HOME
         );
         assert_eq!(start_pairing(), 0);
-        assert_eq!(HOSTSYNC_SEEN.load(Ordering::Acquire), 1);
+        assert_eq!(HOSTSYNC_SEEN.load(Ordering::Acquire), 0);
 
         assert_eq!(disconnect(WPAD_CHAN_0), 0);
         assert_eq!(DISCONNECT_SEEN.load(Ordering::Acquire), WPAD_CHAN_0);

@@ -100,6 +100,9 @@ impl WiiHidHost {
     pub fn search(&mut self, now: u64) -> bool {
         self.protocol.search(now)
     }
+    pub fn pair_wii_remote(&mut self, now: u64) -> bool {
+        self.protocol.pair_wii_remote(now)
+    }
     pub fn search_wii_guest(&mut self, now: u64) -> bool {
         self.protocol.search_wii_guest(now)
     }
