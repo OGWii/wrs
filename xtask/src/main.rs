@@ -680,8 +680,10 @@ mod probe_artifact_tests {
                 "usbstorage_transport_probe",
                 "bluetooth_probe",
                 "exfat_sd_probe",
+                "libdb_diagnostics_probe",
+                "wii_remote_stability_probe",
             ] {
-                assert!(binaries.contains(&probe));
+                assert!(binaries.contains(&probe), "{probe} missing in {mode:?}");
             }
             for probe in [
                 "input_probe",
@@ -699,9 +701,9 @@ mod probe_artifact_tests {
                 );
             }
             let expected_count = match mode {
-                Plain => 46,
-                MountedLog | Dolphin => 56,
-                AgentReport => 41,
+                Plain => 47,
+                MountedLog | Dolphin => 57,
+                AgentReport => 42,
             };
             assert_eq!(binaries.len(), expected_count, "output count in {mode:?}");
         }
