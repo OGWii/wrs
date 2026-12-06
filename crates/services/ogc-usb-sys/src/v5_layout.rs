@@ -21,6 +21,25 @@ pub(crate) fn needs_bounce(address: usize, length: usize) -> bool {
     length != 0 && (!host_buffer_valid(address, length) || !length.is_multiple_of(32))
 }
 
+/// IOS ioctl 17, interrupt-IN direction word (libogc usb.c).
+pub(crate) fn cancel_interrupt_in_header(id: i32) -> [u8; 32] {
+    let mut header = [0; 32];
+    header[..4].copy_from_slice(&id.to_be_bytes());
+    header[8..12].copy_from_slice(&0x0100_0000u32.to_be_bytes());
+    header
+}
+
+#[cfg(test)]
+#[test]
+fn interrupt_in_cancel_keeps_other_directions_clear() {
+    let header = cancel_interrupt_in_header(0x1234_5678);
+    assert_eq!(
+        &header[..12],
+        &[0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0, 1, 0, 0, 0]
+    );
+    assert!(header[12..].iter().all(|&byte| byte == 0));
+}
+
 pub(crate) fn bulk_header(id: i32, endpoint: u8, length: u16) -> [u8; 64] {
     let mut header = [0; 64];
     header[0..4].copy_from_slice(&id.to_be_bytes());

@@ -187,6 +187,8 @@ const USBV5_IOCTL_ATTACHFINISH: i32 = 6;
 #[cfg(target_arch = "powerpc")]
 const USBV5_IOCTL_SUSPEND_RESUME: i32 = 16;
 #[cfg(target_arch = "powerpc")]
+const USBV5_IOCTL_CANCELENDPOINT: i32 = 17;
+#[cfg(target_arch = "powerpc")]
 const USBV5_IOCTL_CTRLMSG: i32 = 18;
 const USBV5_IOCTL_ISOMSG: i32 = 20;
 #[cfg(target_arch = "powerpc")]
@@ -4318,6 +4320,102 @@ pub fn clear_halt(fd: i32, endpoint_address: u8) -> i32 {
         )
     };
     if rc >= 0 { USB_OK } else { rc }
+}
+
+/// A V5 device ID does not own a separate IOS FD. Unlike a legacy OH0 FD,
+/// it supports directional interrupt cancellation without closing the host.
+#[cfg(target_arch = "powerpc")]
+pub fn can_cancel_interrupt_in(device_id: i32) -> bool {
+    device_id != -1 && v5_layout::host_for_device(device_id).is_some()
+}
+
+/// Release a V5 device handle after all requests for it have completed.
+/// Unlike a legacy IOS file descriptor, a V5 ID can be released after its
+/// device is unplugged. The shared host remains open.
+///
+/// # Safety
+/// The caller must own the device and must have drained all pending requests.
+#[cfg(target_arch = "powerpc")]
+pub unsafe fn release_v5_device(device_id: i32) -> i32 {
+    if !can_cancel_interrupt_in(device_id) {
+        return IPC_EINVAL;
+    }
+    let host = v5_layout::host_for_device(device_id).unwrap();
+    let mut callbacks = CallbackBatch::new();
+    if let Err(error) = with_usb_v5_host_events(host, |state| {
+        state.close_device(device_id, &mut callbacks);
+    }) {
+        return error;
+    }
+    invoke_usb_v5_callbacks(&callbacks, USB_OK);
+    USB_OK
+}
+
+#[cfg(target_arch = "powerpc")]
+#[repr(C, align(32))]
+struct CancelInterruptIn {
+    input: [u8; 32],
+    callback: unsafe extern "C" fn(i32, *mut c_void) -> i32,
+    userdata: *mut c_void,
+    heap: HeapId,
+}
+
+#[cfg(target_arch = "powerpc")]
+unsafe extern "C" fn usb_v5_cancel_interrupt_complete(result: i32, state: *mut c_void) -> i32 {
+    let request = unsafe { state.cast::<CancelInterruptIn>().read() };
+    unsafe { request.heap.free(NonNull::new_unchecked(state)) };
+    unsafe { (request.callback)(result, request.userdata) }
+}
+
+/// Cancel incoming interrupt transfers for one IOS USB V5 device, without
+/// cancelling its control or outbound transfers. The cancelled transfer still
+/// needs to deliver its own completion before its report storage can be used.
+///
+/// # Safety
+/// The caller must exclusively own the device's interrupt-IN requests. The
+/// callback and userdata must remain valid until completion.
+#[cfg(target_arch = "powerpc")]
+pub unsafe fn cancel_interrupt_in_async(
+    device_id: i32,
+    callback: unsafe extern "C" fn(i32, *mut c_void) -> i32,
+    userdata: *mut c_void,
+) -> i32 {
+    if !can_cancel_interrupt_in(device_id) {
+        return IPC_EINVAL;
+    }
+    let Some(fd) = v5_layout::host_for_device(device_id).and_then(HostKind::fd) else {
+        return IPC_ENOENT;
+    };
+    let heap = match ensure_desc_heap() {
+        Ok(heap) => heap,
+        Err(error) => return error,
+    };
+    let storage = match alloc_zeroed(heap, core::mem::size_of::<CancelInterruptIn>()) {
+        Ok(ptr) => ptr,
+        Err(error) => return error,
+    };
+    let input = v5_layout::cancel_interrupt_in_header(device_id);
+    let request = storage.as_ptr().cast::<CancelInterruptIn>();
+    unsafe {
+        request.write(CancelInterruptIn {
+            input,
+            callback,
+            userdata,
+            heap,
+        })
+    };
+    let result = unsafe {
+        FileDescriptor::new(fd).ioctl_async(
+            USBV5_IOCTL_CANCELENDPOINT,
+            IoctlBuffers::from_raw_parts(request.cast(), 32, core::ptr::null_mut(), 0),
+            Some(usb_v5_cancel_interrupt_complete),
+            request.cast(),
+        )
+    };
+    if result < 0 {
+        unsafe { heap.free(storage) };
+    }
+    result
 }
 
 /// # Safety

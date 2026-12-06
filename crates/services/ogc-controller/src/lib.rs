@@ -6,6 +6,7 @@
 mod transitions;
 pub use transitions::*;
 mod digital_stick;
+pub mod keyboard;
 pub use digital_stick::*;
 mod model;
 pub use model::*;

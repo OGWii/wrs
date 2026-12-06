@@ -138,6 +138,10 @@ pub struct UsbControllerDevice {
     pub metadata: ControllerMetadata,
     hid_decoder: Option<Box<usb_hid::UsbHidDecoder>>,
     gc_adapter: bool,
+    boot_keyboard: bool,
+    keyboard_cancel_started: bool,
+    keyboard_held: keyboard::KeyboardUsages,
+    keyboard_pressed: keyboard::KeyboardUsages,
     switch_setup: Option<crate::usb_switch::UsbSwitchSetup>,
     switch_calibration: Option<bt::switch::SwitchCalibration>,
     gc_ports: [ControllerState; MAX_GAMECUBE_CONTROLLERS],
@@ -178,6 +182,8 @@ impl UsbControllerDevice {
         self.state.connected = false;
         self.state.buttons = Buttons::empty();
         self.state.axes = Axes::default();
+        self.keyboard_held = keyboard::KeyboardUsages::EMPTY;
+        self.keyboard_pressed = keyboard::KeyboardUsages::EMPTY;
         if let Some(decoder) = self.hid_decoder.as_mut() {
             decoder.reset();
         }
@@ -203,6 +209,10 @@ impl UsbControllerDevice {
             endpoint_size: 0,
             hid_decoder: None,
             gc_adapter: false,
+            boot_keyboard: false,
+            keyboard_cancel_started: false,
+            keyboard_held: keyboard::KeyboardUsages::EMPTY,
+            keyboard_pressed: keyboard::KeyboardUsages::EMPTY,
             switch_setup: None,
             switch_calibration: None,
             gc_ports: [ControllerState::empty(); MAX_GAMECUBE_CONTROLLERS],
@@ -232,6 +242,7 @@ impl UsbControllerDevice {
 struct UsbControllerBus {
     enabled: bool,
     initialized: bool,
+    boot_keyboards_enabled: bool,
     closing: bool,
     startup_hook: Option<fn(&'static str)>,
     devices: [UsbControllerDevice; MAX_USB_CONTROLLERS],
@@ -261,6 +272,7 @@ impl UsbControllerBus {
         Self {
             enabled: false,
             initialized: false,
+            boot_keyboards_enabled: false,
             closing: false,
             startup_hook: None,
             errors: [None; MAX_USB_CONTROLLERS],
@@ -380,7 +392,13 @@ impl UsbControllerBus {
                 .find(|profile| profile.vid == entry.vid && profile.pid == entry.pid)
                 .map(|profile| profile.bindings)
                 .unwrap_or_else(usb_hid::HidButtonBindings::empty);
-            match open_usb_controller(&mut device, entry, self.startup_hook, bindings) {
+            match open_usb_controller(
+                &mut device,
+                entry,
+                self.startup_hook,
+                bindings,
+                self.boot_keyboards_enabled,
+            ) {
                 Ok(()) => {
                     self.devices[slot] = device;
                 }
@@ -472,6 +490,16 @@ impl UsbControllerBus {
                         ));
                         self.reset_reasons[slot] = Some(ResetReason::InvalidReport);
                         device.retire();
+                    } else if device.boot_keyboard {
+                        // Never expose keyboard reports to the controller trace.
+                        if let Some(held) =
+                            keyboard::KeyboardUsages::from_boot_report(&report[..code as usize])
+                        {
+                            device.keyboard_pressed = device
+                                .keyboard_pressed
+                                .or(held.without(device.keyboard_held));
+                            device.keyboard_held = held;
+                        }
                     } else if code > 0 {
                         let used = code as usize;
                         let source = ControllerSource::UsbHid(slot as u8);
@@ -705,7 +733,11 @@ impl UsbControllerBus {
                 // Never reuse a retired descriptor or IOS-owned buffer. A late
                 // completion is drained above before close/reuse is permitted.
                 if device.fd >= 0 && read.completion.is_idle() && write.completion.is_idle() {
-                    let code = unsafe { usb::close_device(&mut device.fd) };
+                    let code = if device.boot_keyboard {
+                        unsafe { usb::release_v5_device(device.fd) }
+                    } else {
+                        unsafe { usb::close_device(&mut device.fd) }
+                    };
                     if code != usb::USB_OK {
                         if let Some(error) = self.errors[slot].as_mut() {
                             error.cleanup_code = Some(code);
@@ -1243,6 +1275,80 @@ impl ControllerManager {
                 ));
             }
         }
+    }
+
+    /// Opt in to boot-protocol USB keyboards in the HID bus owner. Devices
+    /// with a controller interface keep that role.
+    pub fn enable_usb_boot_keyboards(&mut self) {
+        self.usb.boot_keyboards_enabled = true;
+    }
+
+    /// Aggregate keyboard usages independently of controller slots and IR.
+    pub fn take_usb_keyboard_snapshot(&mut self) -> keyboard::KeyboardSnapshot {
+        let mut out = keyboard::KeyboardSnapshot::default();
+        for device in &mut self.usb.devices {
+            if device.boot_keyboard && device.connected {
+                out.held = out.held.or(device.keyboard_held);
+                out.pressed = out
+                    .pressed
+                    .or(core::mem::take(&mut device.keyboard_pressed));
+            }
+        }
+        out
+    }
+
+    /// Stop keyboard reports without disturbing other controller descriptors.
+    /// Poll with a caller deadline. A false result must block native code
+    /// handoff because IOS or its callback still owns storage.
+    pub fn shutdown_usb_boot_keyboards(&mut self) -> bool {
+        self.usb.boot_keyboards_enabled = false;
+        ogc_ipc::poll();
+        let mut done = true;
+        for (slot, device) in self.usb.devices.iter_mut().enumerate() {
+            if !device.boot_keyboard || device.fd == -1 {
+                continue;
+            }
+            device.retire();
+            let read = &USB_READ_SLOTS[slot];
+            let cancel = &USB_WRITE_SLOTS[slot];
+            if read.completion.take_result().is_some() {
+                read.completion.release();
+            }
+            if let Some(result) = cancel.completion.take_result() {
+                cancel.completion.release();
+                device.keyboard_cancel_started = result >= 0;
+            }
+            if read.completion.is_idle() && cancel.completion.is_idle() {
+                if unsafe { usb::release_v5_device(device.fd) } == usb::USB_OK {
+                    *device = UsbControllerDevice::empty(slot);
+                } else {
+                    done = false;
+                }
+                continue;
+            }
+            done = false;
+            if !read.completion.is_idle()
+                && !device.keyboard_cancel_started
+                && cancel.completion.start()
+            {
+                // The keyboard cannot have a write transfer. Its write
+                // completion token tracks the independent cancel callback.
+                cancel.device_id.store(device.device_id, Ordering::Release);
+                let code = unsafe {
+                    usb::cancel_interrupt_in_async(
+                        device.fd,
+                        usb_controller_write_complete,
+                        slot as *mut core::ffi::c_void,
+                    )
+                };
+                if code < 0 {
+                    cancel.completion.release();
+                } else {
+                    device.keyboard_cancel_started = true;
+                }
+            }
+        }
+        done
     }
 
     /// Stops USB discovery and drains all requests and descriptors.
@@ -2798,6 +2904,7 @@ fn open_usb_controller(
     entry: &usb::UsbDeviceEntry,
     hook: Option<fn(&'static str)>,
     bindings: usb_hid::HidButtonBindings,
+    boot_keyboards_enabled: bool,
 ) -> Result<(), ControllerError> {
     let slot = match device.state.source {
         ControllerSource::UsbHid(slot) => slot as usize,
@@ -2831,6 +2938,16 @@ fn open_usb_controller(
     } else {
         Vec::new()
     };
+    let boot_keyboard = if code == usb::USB_OK
+        && boot_keyboards_enabled
+        && candidates.is_empty()
+        && device.fd >= 32
+        && usb::can_cancel_interrupt_in(device.fd)
+    {
+        find_hid_interfaces_for(&desc, true).into_iter().next()
+    } else {
+        None
+    };
     unsafe {
         usb::free_descriptors(&mut desc);
     }
@@ -2840,6 +2957,35 @@ fn open_usb_controller(
             "USB descriptors",
             InputFailure::Source(code),
         ));
+    }
+    if let Some(candidate) = boot_keyboard {
+        // Set the interface protocol, not the device configuration: the
+        // shared IOS host already selected the default configuration.
+        let result = unsafe {
+            usb::write_ctrl_msg(
+                device.fd,
+                0x21, // class OUT, interface recipient
+                usb::USB_REQ_SETPROTOCOL,
+                0, // boot protocol
+                u16::from(candidate.interface),
+                0,
+                core::ptr::null_mut(),
+            )
+        };
+        if result < 0 {
+            return Err(usb_error(
+                slot,
+                "USB keyboard boot protocol",
+                InputFailure::Source(result),
+            ));
+        }
+        device.boot_keyboard = true;
+        device.configuration = candidate.configuration;
+        device.interface = candidate.interface;
+        device.endpoint = candidate.endpoint;
+        device.endpoint_size = 8;
+        device.connected = true;
+        return Ok(());
     }
     let switch_pro_usb = device.vid == 0x057e && device.pid == 0x2009;
     let first_candidate = candidates
@@ -3014,6 +3160,13 @@ fn open_usb_controller(
 }
 
 fn find_hid_interfaces(desc: &usb::UsbDevDesc) -> Vec<usb_hid::UsbHidInterfaceCandidate> {
+    find_hid_interfaces_for(desc, false)
+}
+
+fn find_hid_interfaces_for(
+    desc: &usb::UsbDevDesc,
+    boot_keyboard: bool,
+) -> Vec<usb_hid::UsbHidInterfaceCandidate> {
     if desc.configurations.is_null() {
         return Vec::new();
     }
@@ -3030,10 +3183,14 @@ fn find_hid_interfaces(desc: &usb::UsbDevDesc) -> Vec<usb_hid::UsbHidInterfaceCa
             if interface.b_interface_class != usb::USB_CLASS_HID {
                 continue;
             }
-            if interface.b_interface_sub_class == usb::USB_SUBCLASS_BOOT
-                && (interface.b_interface_protocol == usb::USB_PROTOCOL_KEYBOARD
-                    || interface.b_interface_protocol == usb::USB_PROTOCOL_MOUSE)
-            {
+            let boot = interface.b_interface_sub_class == usb::USB_SUBCLASS_BOOT;
+            let keyboard = boot && interface.b_interface_protocol == usb::USB_PROTOCOL_KEYBOARD;
+            let mouse = boot && interface.b_interface_protocol == usb::USB_PROTOCOL_MOUSE;
+            if if boot_keyboard {
+                !keyboard || interface.b_alternate_setting != 0
+            } else {
+                keyboard || mouse
+            } {
                 continue;
             }
             if interface.endpoints.is_null() {
@@ -3058,7 +3215,9 @@ fn find_hid_interfaces(desc: &usb::UsbDevDesc) -> Vec<usb_hid::UsbHidInterfaceCa
                 if endpoint.b_endpoint_address & usb::USB_ENDPOINT_IN == 0 {
                     continue;
                 }
-                if endpoint.w_max_packet_size == 0 {
+                if endpoint.w_max_packet_size == 0
+                    || (boot_keyboard && endpoint.w_max_packet_size < 8)
+                {
                     continue;
                 }
                 // The IOS interrupt read path accepts a byte count, not USB
