@@ -23,7 +23,7 @@ mod imp {
     use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
     use ogc_cache::dc_invalidate_range;
-    use ogc_ipc::{FileDescriptor, IPC_OPEN_READ, IoctlBuffers, IoctlvEntry, open_file};
+    use ogc_ipc::{FileDescriptor, IPC_OPEN_READ, IoctlBuffers, Ioctlv, IoctlvEntry, open_file};
     use ogc_lwp_sys::sleep_ticks;
 
     const PAGE_SIZE_512: usize = 512;
@@ -67,7 +67,7 @@ mod imp {
     const SDIO_CMD_SENDIFCOND: u32 = 0x08;
     const SDIO_CMD_SENDCSD: u32 = 0x09;
     const SDIO_CMD_SETBLOCKLEN: u32 = 0x10;
-    const SDIO_CMD_READMULTIBLOCK: u32 = 0x12;
+    const SDIO_CMD_READMULTIBLOCK: u32 = sdio_rules::SDIO_CMD_READMULTIBLOCK;
     const SDIO_CMD_WRITEMULTIBLOCK: u32 = 0x19;
     const SDIO_CMD_APPCMD: u32 = 0x37;
 
@@ -125,6 +125,9 @@ mod imp {
 
     #[repr(C, align(32))]
     struct AlignedSdioResponse(SdioResponse);
+
+    #[repr(C, align(32))]
+    struct AlignedSdioVectors([Ioctlv; 3]);
 
     #[repr(C)]
     struct SdioRequest {
@@ -306,27 +309,52 @@ mod imp {
         });
 
         let rc = if request.0.isdma != 0 || SDHC.load(Ordering::Acquire) {
-            let empty = [];
-            let data = if buffer.is_null() || data_len == 0 {
-                &empty[..]
-            } else {
-                unsafe { core::slice::from_raw_parts(buffer.cast_const(), data_len) }
-            };
-            let rc = fd.ioctlv(
-                IOCTL_SDIO_SENDCMD,
-                2,
-                [
-                    IoctlvEntry::In(unsafe { bytes_of(&request.0) }),
-                    IoctlvEntry::In(data),
-                    IoctlvEntry::Out(unsafe { bytes_of_mut(&mut response.0) }),
-                ],
-            );
-            if !buffer.is_null() && data_len > 0 {
-                unsafe {
-                    dc_invalidate_range(buffer.cast_const().cast(), data_len as u32);
+            let dma_read =
+                !buffer.is_null() && data_len != 0 && sdio_rules::dma_writes_buffer(cmd, cmd_type);
+            if dma_read {
+                if !(buffer as usize).is_multiple_of(32) || !data_len.is_multiple_of(32) {
+                    return ogc_ipc::IPC_EINVAL;
                 }
+                let mut vectors = AlignedSdioVectors([
+                    Ioctlv {
+                        data: addr_of_mut!(request.0).cast(),
+                        len: core::mem::size_of::<SdioRequest>() as u32,
+                    },
+                    Ioctlv {
+                        data: buffer.cast(),
+                        len: data_len as u32,
+                    },
+                    Ioctlv {
+                        data: addr_of_mut!(response.0).cast(),
+                        len: core::mem::size_of::<SdioResponse>() as u32,
+                    },
+                ]);
+                // IOS places SDIO data in its input vector group even on reads.
+                // Keep the DMA destination a raw pointer rather than a shared
+                // Rust slice, and invalidate it explicitly on return.
+                // SAFETY: Both locals and the vector array own whole cache lines.
+                // Read callers provide a writable buffer: either aligned blocks,
+                // the aligned bounce area, or the bounded 64-byte function buffer.
+                let rc = unsafe { fd.ioctlv_raw(IOCTL_SDIO_SENDCMD, 2, 1, &mut vectors.0) };
+                unsafe { dc_invalidate_range(buffer.cast_const().cast(), data_len as u32) };
+                rc
+            } else {
+                let data = if buffer.is_null() || data_len == 0 {
+                    &[][..]
+                } else {
+                    // Non-empty write data is read-only during the IOS request.
+                    unsafe { core::slice::from_raw_parts(buffer.cast_const(), data_len) }
+                };
+                fd.ioctlv(
+                    IOCTL_SDIO_SENDCMD,
+                    2,
+                    [
+                        IoctlvEntry::In(unsafe { bytes_of(&request.0) }),
+                        IoctlvEntry::In(data),
+                        IoctlvEntry::Out(unsafe { bytes_of_mut(&mut response.0) }),
+                    ],
+                )
             }
-            rc
         } else {
             fd.ioctl(
                 IOCTL_SDIO_SENDCMD,

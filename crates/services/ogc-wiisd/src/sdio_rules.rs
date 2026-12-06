@@ -4,7 +4,14 @@ const SDIO_PAGE_BYTES: usize = 4096;
 pub(crate) const SDIOCMD_TYPE_NODATA: u32 = 0;
 pub(super) const SDIOCMD_TYPE_READ: u32 = 1;
 pub(super) const SDIOCMD_TYPE_TRANSFER: u32 = 3;
+pub(super) const SDIO_CMD_READMULTIBLOCK: u32 = 0x12;
 pub(crate) const SDIO_READ_BUFFER_ALIGNMENT: usize = 64;
+
+/// IOS's transfer command type is shared by read and write commands.
+pub(crate) fn dma_writes_buffer(command: u32, command_type: u32) -> bool {
+    command_type == SDIOCMD_TYPE_READ
+        || (command_type == SDIOCMD_TYPE_TRANSFER && command == SDIO_CMD_READMULTIBLOCK)
+}
 
 pub(crate) fn transfer_length(block_count: u32, block_size: u32) -> Option<usize> {
     block_count
@@ -61,6 +68,14 @@ mod tests {
         assert_eq!(READ, 1);
         assert_eq!(WRITE, 2);
         assert_eq!(TRANSFER, 3);
+    }
+
+    #[test]
+    fn distinguishes_dma_reads_from_writes_despite_the_shared_transfer_type() {
+        assert!(super::dma_writes_buffer(0x12, TRANSFER));
+        assert!(super::dma_writes_buffer(0x06, READ));
+        assert!(!super::dma_writes_buffer(0x19, TRANSFER));
+        assert!(!super::dma_writes_buffer(0x07, TRANSFER));
     }
 
     #[test]

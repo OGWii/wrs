@@ -33,7 +33,7 @@ ogc-exfat,src/disc.rs,write_handle,251,protocol,hardware-probe,probes/ogc-system
 ogc-exfat,src/disc.rs,write,368,protocol,hardware-probe,probes/ogc-system-probe/src/exfat_sd_probe.rs,probe_exfat_write_apis,file.write
 ogc-exfat,src/disc.rs,truncate_handle,267,protocol,hardware-probe,probes/ogc-system-probe/src/exfat_sd_probe.rs,probe_exfat_write_apis,volume.truncate_handle
 ogc-exfat,src/disc.rs,sync_handle,273,protocol,hardware-probe,probes/ogc-system-probe/src/exfat_sd_probe.rs,probe_exfat_write_apis,volume.sync_handle
-ogc-wiisd,src/lib.rs,sector_count,1114,ios,hardware-probe,probes/ogc-system-probe/src/exfat_sd_probe.rs,run,ogc_wiisd::sector_count
+ogc-wiisd,src/lib.rs,sector_count,1142,ios,hardware-probe,probes/ogc-system-probe/src/exfat_sd_probe.rs,run,ogc_wiisd::sector_count
 ogc-network-sys,src/lib.rs,net_bind,2091,ios,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_raw_udp,net::net_bind
 ogc-network-sys,src/lib.rs,net_close,2310,ios,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_raw_udp,net::net_close
 ogc-network-sys,src/lib.rs,net_connect,2123,ios,hardware-probe,probes/ogc-system-probe/src/runtime_probe.rs,probe_raw_udp,net::net_connect
@@ -317,10 +317,10 @@ ogc-fat,src/lib.rs,repair_interrupted_directory_rename,1435,protocol,hardware-pr
 ogc-fat,src/lib.rs,seek,987,protocol,hardware-probe,probes/ogc-system-probe/src/fat_sd_probe.rs,run,file.seek
 ogc-fat,src/lib.rs,truncate,1072,protocol,hardware-probe,probes/ogc-system-probe/src/fat_sd_probe.rs,run,file.truncate
 ogc-fat,src/lib.rs,volume_label,1396,protocol,hardware-probe,probes/ogc-system-probe/src/fat_sd_probe.rs,run,fat::volume_label
-ogc-wiisd,src/lib.rs,is_inserted,819,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.is_inserted
-ogc-wiisd,src/lib.rs,read_sectors,823,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.read_sectors
-ogc-wiisd,src/lib.rs,startup,788,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.startup
-ogc-wiisd,src/lib.rs,write_sectors,892,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.write_sectors
+ogc-wiisd,src/lib.rs,is_inserted,847,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.is_inserted
+ogc-wiisd,src/lib.rs,read_sectors,851,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.read_sectors
+ogc-wiisd,src/lib.rs,startup,816,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.startup
+ogc-wiisd,src/lib.rs,write_sectors,920,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.write_sectors
 ogc-usbstorage,src/lib.rs,flush,70,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/usbstorage_capacity_probe.rs,probe_public_facade,storage::flush
 ogc-usbstorage,src/lib.rs,flush_default,82,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/usbstorage_capacity_probe.rs,probe_public_facade,storage::flush_default
 ogc-usbstorage,src/lib.rs,is_dvd,153,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/usbstorage_capacity_probe.rs,probe_public_facade,storage::is_dvd
@@ -1115,7 +1115,7 @@ ogc-usbstorage-sys,src/lib.rs,suspend,373,hardware,hardware-probe,probes/ogc-sys
 ogc-usbstorage-sys,src/wii_backend.rs,suspend,2492,hardware,hardware-probe,probes/ogc-system-probe/src/usbstorage_capacity_probe.rs,probe_c_abi_without_device,storage::suspend
 ogc-wd,src/lib.rs,deinit,305,ios,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,run
 ogc-wd,src/lib.rs,init,284,ios,hardware-probe,probes/ogc-system-probe/src/network_probe.rs,run
-ogc-wiisd,src/lib.rs,shutdown,812,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.shutdown
+ogc-wiisd,src/lib.rs,shutdown,840,ios,hardware-probe,probes/ogc-system-probe/src/wiisd_probe.rs,run,WII_SD_INTERFACE.shutdown
 tuxedo-sys,src/lib.rs,k_thr_queue_block,835,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/main.rs,tuxedo_queue_worker
 tuxedo-sys,src/lib.rs,k_thr_queue_unblock_one_by_value,894,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/main.rs,run_tuxedo_compatibility
 tuxedo-sys,src/lib.rs,k_thread_join,691,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/main.rs,run_tuxedo_compatibility
