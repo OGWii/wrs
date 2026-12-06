@@ -5,7 +5,7 @@
 compile_error!("This crate targets Wii PowerPC only. Use the powerpc-nintendo-none target.");
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ogc_ipc::{FileDescriptor, IPC_OPEN_NONE, IoctlBuffers, open_file};
 
@@ -77,7 +77,6 @@ struct StmState {
     initialized: bool,
     eh_registered: bool,
     eh_clear: bool,
-    event_cb: StmCallback,
     eh_in: StmBuffer,
     eh_out: StmBuffer,
     imm_in: StmBuffer,
@@ -115,13 +114,13 @@ impl Drop for SpinGuard<'_> {
 
 static STM_LOCK: SpinLock = SpinLock::new();
 static STM_HOOK_RELEASING: AtomicBool = AtomicBool::new(false);
+static STM_EVENT_CALLBACK: AtomicUsize = AtomicUsize::new(0);
 static mut STM_STATE: StmState = StmState {
     imm_fd: None,
     eh_fd: None,
     initialized: false,
     eh_registered: false,
     eh_clear: false,
-    event_cb: None,
     eh_in: StmBuffer::zeroed(),
     eh_out: StmBuffer::zeroed(),
     imm_in: StmBuffer::zeroed(),
@@ -150,16 +149,18 @@ fn eh_fd() -> core::result::Result<FileDescriptor, i32> {
     open_file(path(b"/dev/stm/eventhook\0"), IPC_OPEN_NONE)
 }
 
-fn set_callback(cb: StmCallback) -> StmCallback {
-    let state = unsafe { &mut *state_ptr() };
-    let old = state.event_cb;
-    state.event_cb = cb;
-    old
+fn decode_callback(address: usize) -> StmCallback {
+    if address == 0 {
+        None
+    } else {
+        // Only register_event_handler publishes nonzero values to this slot.
+        Some(unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(address) })
+    }
 }
 
 unsafe extern "C" fn event_hook_handler(result: i32, _usrdata: *mut c_void) -> i32 {
     unsafe {
-        let (event, cb) = {
+        let event = {
             let _guard = loop {
                 if STM_HOOK_RELEASING.load(Ordering::Acquire) {
                     return result.min(0);
@@ -184,10 +185,10 @@ unsafe extern "C" fn event_hook_handler(result: i32, _usrdata: *mut c_void) -> i
                 return 0;
             }
 
-            (state.eh_out.0[0], state.event_cb)
+            state.eh_out.0[0]
         };
 
-        if let Some(cb) = cb {
+        if let Some(cb) = decode_callback(STM_EVENT_CALLBACK.load(Ordering::Acquire)) {
             cb(event);
         }
         let _ = _stm_set_event_hook();
@@ -470,7 +471,10 @@ pub fn try_close() -> StmResult<()> {
 }
 
 pub fn register_event_handler(newhandler: StmCallback) -> StmCallback {
-    set_callback(newhandler)
+    decode_callback(STM_EVENT_CALLBACK.swap(
+        newhandler.map_or(0, |handler| handler as usize),
+        Ordering::AcqRel,
+    ))
 }
 
 pub fn shutdown_to_standby() -> i32 {
@@ -589,6 +593,7 @@ mod tests {
             let _guard = STM_LOCK.lock();
             STM_STATE = StmState::default();
         }
+        STM_EVENT_CALLBACK.store(0, Ordering::Release);
         CLOSED_FDS.store(0, Ordering::Release);
     }
 
@@ -951,12 +956,19 @@ mod tests {
     }
 
     #[test]
-    fn event_callback_type_is_public_api() {
-        unsafe extern "C" fn cb(_event: u32) {}
+    fn event_dispatch_uses_the_registered_callback_slot() {
+        static EVENT: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "C" fn cb(event: u32) {
+            EVENT.store(event, Ordering::Release);
+        }
 
+        reset_test_state();
         let callback: StmCallback = Some(cb);
-        let previous = register_event_handler(callback);
-        assert!(previous.is_none());
+        assert!(register_event_handler(callback).is_none());
+        let registered = decode_callback(STM_EVENT_CALLBACK.load(Ordering::Acquire)).unwrap();
+        unsafe { registered(STM_EVENT_POWER) };
+        assert_eq!(EVENT.load(Ordering::Acquire), STM_EVENT_POWER);
         assert!(register_event_handler(None).is_some());
+        assert!(decode_callback(STM_EVENT_CALLBACK.load(Ordering::Acquire)).is_none());
     }
 }

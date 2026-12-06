@@ -15,6 +15,7 @@ ogc-cache = { path = "../ogc-cache" }
 ogc-ipc = { path = "../ogc-ipc" }
 ogc-irq = { path = "../ogc-irq" }
 ogc-ios-sys = { path = "../ogc-ios-sys" }
+ogc-stm = { path = "../ogc-stm" }
 ogc-lwp-sys = { path = "../ogc-lwp-sys" }
 ogc-lwp-driver = { path = "../ogc-lwp-driver" }
 ogc-sysbase = { path = "../ogc-sysbase" }

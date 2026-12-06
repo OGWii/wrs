@@ -194,8 +194,6 @@ static SYS_WIRELESS_ID3: AtomicU32 = AtomicU32::new(0);
 static SYS_GBS_MODE: AtomicU32 = AtomicU32::new(0);
 static SYS_RESET_CALLBACK: AtomicUsize = AtomicUsize::new(0);
 static SYS_POWER_CALLBACK: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
-static SYS_STM_EVENT_CALLBACK: AtomicUsize = AtomicUsize::new(0);
 static SYS_POWER_ENABLE_TIME: AtomicU32 = AtomicU32::new(0);
 static SYS_POWER_COOLDOWN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SYS_POWER_DISPATCH_CALLED: AtomicBool = AtomicBool::new(false);
@@ -365,8 +363,6 @@ pub fn set_reset_debug_hook(hook: SystemResetDebugHook) -> SystemResetDebugHook 
 }
 #[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
 const STM_IMMEDIATE_PATH: &CStr = c"/dev/stm/immediate";
-#[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
-const STM_EVENTHOOK_PATH: &CStr = c"/dev/stm/eventhook";
 #[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
 const IOCTL_STM_HOTRESET: u32 = 0x2001;
 #[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
@@ -679,7 +675,7 @@ fn read_timebase() -> u64 {
 }
 
 #[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
-unsafe fn sys_stm_event_handler(event: u32) {
+unsafe extern "C" fn sys_stm_event_handler(event: u32) {
     unsafe {
         match event {
             0x0002_0000 => {
@@ -717,42 +713,6 @@ unsafe fn sys_stm_event_handler(event: u32) {
     }
 }
 
-#[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
-fn stm_register_event_handler_local(handler: Option<unsafe fn(u32)>) -> Option<unsafe fn(u32)> {
-    let old = SYS_STM_EVENT_CALLBACK.swap(handler.map_or(0, |cb| cb as usize), Ordering::AcqRel);
-    if old == 0 {
-        None
-    } else {
-        Some(unsafe { core::mem::transmute::<usize, unsafe fn(u32)>(old) })
-    }
-}
-
-#[cfg(all(target_arch = "powerpc", any(not(gamecube), test)))]
-fn stm_init_local() -> i32 {
-    let imm = match open_stm_immediate_with(open_file) {
-        Ok(fd) => fd,
-        Err(err) => return err,
-    };
-    let hook = match open_file(STM_EVENTHOOK_PATH, IPC_OPEN_NONE) {
-        Ok(fd) => fd,
-        Err(err) => {
-            return match imm.close() {
-                Ok(()) => err,
-                Err(close_err) => close_err,
-            };
-        }
-    };
-    let mut result = 1;
-    if let Err(err) = imm.close() {
-        result = err;
-    }
-    if let Err(err) = hook.close()
-        && result > 0
-    {
-        result = err;
-    }
-    result
-}
 static SYS_ALARM_LAST_ID: AtomicU32 = AtomicU32::new(0);
 static SYS_ALARM_CALLBACK: AtomicUsize = AtomicUsize::new(0);
 static SYS_ALARM_PERIODIC_CALLBACK: AtomicUsize = AtomicUsize::new(0);
@@ -2007,14 +1967,13 @@ fn report_pre_main_progress(stage: u32) {
 }
 
 #[cfg(any(not(gamecube), test))]
-type StmHandler = Option<unsafe fn(u32)>;
+type StmHandler = ogc_stm::StmCallback;
 
 #[cfg(any(not(gamecube), test))]
 struct PreMainOperations {
     load_startup_ios: fn() -> i32,
     initialize_ios: fn() -> i32,
     register_stm_handler: fn(StmHandler) -> StmHandler,
-    initialize_stm: fn() -> i32,
     initialize_conf: fn() -> i32,
     initialize_wiilaunch: fn() -> i32,
 }
@@ -2055,18 +2014,9 @@ fn sys_pre_main_with_operations(operations: &PreMainOperations) -> i32 {
     report_pre_main_progress(3);
     let _previous_handler = (operations.register_stm_handler)(Some(sys_stm_event_handler));
 
+    // IOS subsystem startup already owns the live STM event hook.
+    // Keep the progress milestone without opening a second eventhook handle.
     report_pre_main_progress(4);
-    let result = (operations.initialize_stm)();
-    if result <= 0 && first_failure.is_none() {
-        first_failure = Some((
-            4,
-            if result < 0 {
-                result
-            } else {
-                SYS_PRE_MAIN_ESTM
-            },
-        ));
-    }
 
     report_pre_main_progress(5);
     let result = (operations.initialize_conf)();
@@ -2098,8 +2048,7 @@ pub unsafe fn sys_pre_main() {
             let operations = PreMainOperations {
                 load_startup_ios: ios::_ios_load_startup_ios,
                 initialize_ios: ios::_ios_initialize_subsystems,
-                register_stm_handler: stm_register_event_handler_local,
-                initialize_stm: stm_init_local,
+                register_stm_handler: ogc_stm::register_event_handler,
                 initialize_conf: conf::init,
                 initialize_wiilaunch: wiilaunch::initialize,
             };
@@ -4819,17 +4768,14 @@ mod tests {
     fn pre_main_initialize_ios() -> i32 {
         pre_main_test_result(2)
     }
-    fn pre_main_register_handler(handler: Option<unsafe fn(u32)>) -> Option<unsafe fn(u32)> {
+    fn pre_main_register_handler(handler: StmHandler) -> StmHandler {
         PRE_MAIN_TEST_CALLS.fetch_or(1 << 3, Ordering::AcqRel);
         PRE_MAIN_TEST_ORDER
             .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 Some(value.saturating_mul(10).saturating_add(3))
             })
             .expect("pre-main test order update cannot fail");
-        stm_register_event_handler_local(handler)
-    }
-    fn pre_main_initialize_stm() -> i32 {
-        pre_main_test_result(4)
+        ogc_stm::register_event_handler(handler)
     }
     fn pre_main_initialize_conf() -> i32 {
         pre_main_test_result(5)
@@ -4842,7 +4788,6 @@ mod tests {
             load_startup_ios: pre_main_load_ios,
             initialize_ios: pre_main_initialize_ios,
             register_stm_handler: pre_main_register_handler,
-            initialize_stm: pre_main_initialize_stm,
             initialize_conf: pre_main_initialize_conf,
             initialize_wiilaunch: pre_main_initialize_wiilaunch,
         }
@@ -4853,8 +4798,7 @@ mod tests {
         for result in &PRE_MAIN_TEST_RESULTS {
             result.store(0, Ordering::Release);
         }
-        PRE_MAIN_TEST_RESULTS[4].store(1, Ordering::Release);
-        let _previous_handler = stm_register_event_handler_local(None);
+        let _previous_handler = ogc_stm::register_event_handler(None);
     }
     unsafe fn reset_order_one(_final: i32) -> i32 {
         let _ = RESET_TEST_ORDER.try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
@@ -4996,8 +4940,8 @@ mod tests {
         reset_pre_main_test_state();
 
         assert_eq!(sys_pre_main_with_operations(&pre_main_test_operations()), 0);
-        assert_eq!(PRE_MAIN_TEST_CALLS.load(Ordering::Acquire), 0x7e);
-        assert_eq!(PRE_MAIN_TEST_ORDER.load(Ordering::Acquire), 123_456);
+        assert_eq!(PRE_MAIN_TEST_CALLS.load(Ordering::Acquire), 0x6e);
+        assert_eq!(PRE_MAIN_TEST_ORDER.load(Ordering::Acquire), 12_356);
         assert_eq!(
             snapshot_pre_main(),
             PreMainSnapshot {
@@ -5008,26 +4952,22 @@ mod tests {
             }
         );
 
-        let _previous_handler = stm_register_event_handler_local(None);
+        let _previous_handler = ogc_stm::register_event_handler(None);
     }
 
     #[test]
     fn pre_main_continues_all_operations_after_initialization_errors() {
-        for (stage, failure) in [(1usize, -11), (2, -12), (4, 0), (5, -15), (6, -16)] {
+        for (stage, failure) in [(1usize, -11), (2, -12), (5, -15), (6, -16)] {
             reset_pre_main_test_state();
             PRE_MAIN_TEST_RESULTS[stage].store(failure, Ordering::Release);
 
-            let expected = if stage == 4 {
-                SYS_PRE_MAIN_ESTM
-            } else {
-                failure
-            };
+            let expected = failure;
             assert_eq!(
                 sys_pre_main_with_operations(&pre_main_test_operations()),
                 expected
             );
-            assert_eq!(PRE_MAIN_TEST_CALLS.load(Ordering::Acquire), 0x7e);
-            assert_eq!(PRE_MAIN_TEST_ORDER.load(Ordering::Acquire), 123_456);
+            assert_eq!(PRE_MAIN_TEST_CALLS.load(Ordering::Acquire), 0x6e);
+            assert_eq!(PRE_MAIN_TEST_ORDER.load(Ordering::Acquire), 12_356);
             assert_eq!(
                 snapshot_pre_main(),
                 PreMainSnapshot {
@@ -5037,7 +4977,7 @@ mod tests {
                     result: expected,
                 }
             );
-            assert_ne!(SYS_STM_EVENT_CALLBACK.load(Ordering::Acquire), 0);
+            assert!(ogc_stm::register_event_handler(None).is_some());
         }
     }
 

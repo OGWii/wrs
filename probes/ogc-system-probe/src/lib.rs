@@ -287,7 +287,7 @@ fn init_probe_logger_with_page_reports_and_sync(
             1 => b"PRE 1/7: IOS startup\n",
             2 => b"PRE 2/7: IOS subsystems\n",
             3 => b"PRE 3/7: STM handler\n",
-            4 => b"PRE 4/7: STM devices\n",
+            4 => b"PRE 4/7: STM handler registered\n",
             5 => b"PRE 5/7: configuration\n",
             6 => b"PRE 6/7: Wii launch state\n",
             7 => b"PRE 7/7: complete\n",
