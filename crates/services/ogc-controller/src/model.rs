@@ -159,6 +159,34 @@ pub enum ControllerSource {
     BluetoothHidPair(u8, u8),
 }
 
+/// Physical link as reported by the console-side transport.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum ControllerConnection {
+    #[default]
+    Unknown,
+    Wired,
+    Wireless,
+}
+
+impl ControllerConnection {
+    /// HID sources identify the host link; GameCube ports need device status.
+    pub const fn for_device(source: ControllerSource, kind: ControllerKind) -> Self {
+        if matches!(
+            kind,
+            ControllerKind::JoyConLeft | ControllerKind::JoyConRight | ControllerKind::JoyConPair
+        ) {
+            return Self::Wireless;
+        }
+        match source {
+            ControllerSource::WiiBluetooth(_)
+            | ControllerSource::BluetoothHid(_)
+            | ControllerSource::BluetoothHidPair(_, _) => Self::Wireless,
+            ControllerSource::UsbHid(_) => Self::Wired,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// Current normalized state for one controller.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ControllerState {
@@ -348,11 +376,86 @@ impl ControllerMetadata {
     }
 }
 
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn hid_link_comes_from_the_source_not_from_the_model_name() {
+        use ControllerConnection::*;
+        for (source, kind, expected) in [
+            (
+                ControllerSource::UsbHid(0),
+                ControllerKind::SwitchPro,
+                Wired,
+            ),
+            (
+                ControllerSource::BluetoothHid(0),
+                ControllerKind::SwitchPro,
+                Wireless,
+            ),
+            (
+                ControllerSource::UsbHid(1),
+                ControllerKind::GenericUsbHid,
+                Wired,
+            ),
+            (
+                ControllerSource::BluetoothHid(1),
+                ControllerKind::GenericBluetoothHid,
+                Wireless,
+            ),
+            (
+                ControllerSource::Unknown,
+                ControllerKind::JoyConLeft,
+                Wireless,
+            ),
+            (
+                ControllerSource::Unknown,
+                ControllerKind::JoyConRight,
+                Wireless,
+            ),
+            (
+                ControllerSource::Unknown,
+                ControllerKind::JoyConPair,
+                Wireless,
+            ),
+            (
+                ControllerSource::GameCube(0),
+                ControllerKind::GameCube,
+                Unknown,
+            ),
+        ] {
+            assert_eq!(ControllerConnection::for_device(source, kind), expected);
+        }
+    }
+
+    #[test]
+    fn a_gamecube_link_is_reported_only_after_detection() {
+        use ControllerConnection::*;
+        let source = ControllerSource::GameCube(0);
+        let state = ControllerState {
+            source,
+            kind: ControllerKind::GameCube,
+            connected: true,
+            ..ControllerState::empty()
+        };
+        let mut snapshot = ControllerSnapshot::empty();
+        snapshot.push(state);
+        assert_eq!(snapshot.connection(source), Unknown);
+        snapshot.set_connection(source, Wired);
+        assert_eq!(snapshot.connection(source), Wired);
+        snapshot.set_connection(source, Wireless);
+        assert_eq!(snapshot.connection(source), Wireless);
+        assert_eq!(snapshot.connection(ControllerSource::GameCube(1)), Unknown);
+    }
+}
+
 /// Bounded controller list returned by one manager scan.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ControllerSnapshot {
     controllers: [ControllerState; MAX_CONTROLLERS],
     metadata: [ControllerMetadata; MAX_CONTROLLERS],
+    connections: [ControllerConnection; MAX_CONTROLLERS],
     identities: [Option<ControllerId>; MAX_CONTROLLERS],
     players: [ControllerState; MAX_CONTROLLERS],
     player_seen: [bool; MAX_CONTROLLERS],
@@ -367,6 +470,7 @@ impl ControllerSnapshot {
         Self {
             controllers: [ControllerState::empty(); MAX_CONTROLLERS],
             metadata: [ControllerMetadata::empty(); MAX_CONTROLLERS],
+            connections: [ControllerConnection::Unknown; MAX_CONTROLLERS],
             identities: [None; MAX_CONTROLLERS],
             players: [ControllerState::empty(); MAX_CONTROLLERS],
             player_seen: [false; MAX_CONTROLLERS],
@@ -381,7 +485,37 @@ impl ControllerSnapshot {
         if self.len < self.controllers.len() {
             self.controllers[self.len] = controller;
             self.metadata[self.len] = ControllerMetadata::for_state(controller);
+            self.connections[self.len] = if controller.connected {
+                ControllerConnection::for_device(controller.source, controller.kind)
+            } else {
+                ControllerConnection::Unknown
+            };
             self.len += 1;
+        }
+    }
+
+    /// Link for a controller in this snapshot, matched by physical source.
+    pub fn connection(&self, source: ControllerSource) -> ControllerConnection {
+        self.controllers()
+            .iter()
+            .position(|state| state.source == source)
+            .map_or(ControllerConnection::Unknown, |index| {
+                self.connections[index]
+            })
+    }
+
+    #[cfg(any(test, target_arch = "powerpc"))]
+    pub(crate) fn set_connection(
+        &mut self,
+        source: ControllerSource,
+        connection: ControllerConnection,
+    ) {
+        if let Some(index) = self
+            .controllers()
+            .iter()
+            .position(|state| state.source == source)
+        {
+            self.connections[index] = connection;
         }
     }
 

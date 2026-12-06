@@ -113,6 +113,9 @@ impl WiiHidHost {
     pub fn stop_search(&mut self) {
         self.protocol.stop_search();
     }
+    pub fn set_switch_player_lights(&mut self, slot: usize, handle: u16, mask: u8) -> bool {
+        self.protocol.set_switch_player_lights(slot, handle, mask)
+    }
     pub fn send_report(&mut self, slot: usize, report: &[u8]) -> bool {
         self.protocol.send_report(slot, report)
     }

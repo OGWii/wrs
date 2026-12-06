@@ -4,7 +4,7 @@ extern crate alloc;
 
 use crate::hid::{HidError, HidReportMap};
 use crate::reports::map_hat;
-use crate::{Axes, Buttons};
+use crate::{Axes, Buttons, ControllerConnection};
 #[cfg(any(test, target_arch = "powerpc"))]
 use crate::{ControllerKind, ControllerSource, ControllerState};
 #[cfg(any(test, target_arch = "powerpc"))]
@@ -159,6 +159,7 @@ pub struct UsbHidDecoded {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UsbGameCubePortReport {
     pub connected: bool,
+    pub connection: ControllerConnection,
     pub buttons: Buttons,
     pub axes: crate::Axes,
 }
@@ -192,13 +193,21 @@ pub fn decode_usb_gamecube_adapter_report(
     }
     let mut ports = [UsbGameCubePortReport {
         connected: false,
+        connection: ControllerConnection::Unknown,
         buttons: Buttons::empty(),
         axes: crate::Axes::default(),
     }; 4];
     for (port, decoded) in ports.iter_mut().enumerate() {
         let offset = 1 + port * 9;
         let status = bytes[offset];
-        decoded.connected = status & 0x10 != 0 || status & 0x22 == 0x22;
+        decoded.connection = if status & 0x10 != 0 {
+            ControllerConnection::Wired
+        } else if status & 0x22 == 0x22 {
+            ControllerConnection::Wireless
+        } else {
+            ControllerConnection::Unknown
+        };
+        decoded.connected = decoded.connection != ControllerConnection::Unknown;
         if !decoded.connected {
             continue;
         }
@@ -513,6 +522,7 @@ mod tests {
             ports[0],
             UsbGameCubePortReport {
                 connected: true,
+                connection: ControllerConnection::Wired,
                 buttons: Buttons::A | Buttons::LEFT | Buttons::Z | Buttons::L | Buttons::START,
                 axes: Axes {
                     left_x: -32767,
@@ -528,6 +538,7 @@ mod tests {
             ports[1],
             UsbGameCubePortReport {
                 connected: true,
+                connection: ControllerConnection::Wireless,
                 buttons: Buttons::empty(),
                 axes: Axes::default(),
             }
@@ -536,11 +547,12 @@ mod tests {
             && port.buttons.is_empty()
             && port.axes == Axes::default()));
 
-        report[1] = 0;
+        report[1] = 0x20; // receiver present, no WaveBird communication
         let disconnected = decode_usb_gamecube_adapter_report(&report).unwrap();
         assert_eq!(disconnected[0].buttons, Buttons::empty());
         assert_eq!(disconnected[0].axes, Axes::default());
         assert!(!disconnected[0].connected);
+        assert_eq!(disconnected[0].connection, ControllerConnection::Unknown);
     }
 
     #[test]

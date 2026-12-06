@@ -1245,6 +1245,17 @@ pub unsafe fn transfer(
     unsafe { transfer_now(chan, out, out_len, in_, in_len, cb, us_delay) }
 }
 
+/// Read the last probed device type without scheduling an SI transaction.
+pub fn cached_type(chan: i32) -> Option<u32> {
+    if !chan_valid(chan) {
+        return None;
+    }
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
+    let value = unsafe { SI_TYPE[chan as usize] };
+    // The low byte contains SI errors and the in-progress marker.
+    (value != 0 && value & 0xff == 0).then_some(value)
+}
+
 pub fn get_type(chan: i32) -> u32 {
     if !chan_valid(chan) {
         return SI_ERROR_UNKNOWN;

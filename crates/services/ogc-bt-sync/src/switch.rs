@@ -276,6 +276,13 @@ impl SwitchSetupEngine {
         }
     }
 
+    pub(crate) fn player_lights(&mut self, mask: u8) -> Option<SwitchOutputPacket> {
+        self.calibration()?;
+        let packet = build_switch_player_led_packet(self.packet_counter, mask);
+        self.packet_counter = self.packet_counter.wrapping_add(1) & 0x0f;
+        Some(packet)
+    }
+
     fn queue_step(
         &mut self,
         step: SwitchSetupStep,

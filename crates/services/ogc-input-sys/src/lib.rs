@@ -1377,6 +1377,22 @@ pub fn pad_set_spec(spec: u32) {
     pad_set_spec_inner(state, spec);
 }
 
+/// Physical PAD link from the SI cache, without probing or changing the device.
+pub fn pad_is_wireless(chan: i32) -> Option<bool> {
+    si::cached_type(chan)
+        .filter(|ty| ty & si::SI_TYPE_MASK == si::SI_TYPE_GC && ty & si::SI_GC_STANDARD != 0)
+        .map(|ty| ty & si::SI_GC_WIRELESS != 0)
+}
+
+/// Whether the current SI device advertises a usable motor.
+pub fn pad_has_rumble(chan: i32) -> bool {
+    si::cached_type(chan).is_some_and(|ty| {
+        ty & si::SI_TYPE_MASK == si::SI_TYPE_GC
+            && ty & si::SI_GC_STANDARD != 0
+            && ty & si::SI_GC_NOMOTOR == 0
+    })
+}
+
 pub fn pad_control_motor(chan: i32, cmd: u32) {
     let _guard = PAD_LOCK.lock();
     let state = pad_current_state();

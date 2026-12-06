@@ -1432,6 +1432,24 @@ impl HidHost {
         }
         Ok(())
     }
+    /// Queue Nintendo player lights only for the ready link we were asked to identify.
+    pub fn set_switch_player_lights(&mut self, slot: usize, handle: u16, mask: u8) -> bool {
+        let Some(link) = self.links.get_mut(slot).and_then(Option::as_mut) else {
+            return false;
+        };
+        if !link.ready || link.handle != Some(handle) || !link.family.is_switch() {
+            return false;
+        }
+        let Some(packet) = link
+            .switch_setup
+            .as_mut()
+            .and_then(|setup| setup.player_lights(mask))
+        else {
+            return false;
+        };
+        self.send_report(slot, packet.bytes())
+    }
+
     pub fn send_report(&mut self, slot: usize, report: &[u8]) -> bool {
         let Some(link) = self.links.get(slot).and_then(|l| l.as_ref()) else {
             return false;
@@ -3807,6 +3825,21 @@ mod tests {
         let left = calibration.left.unwrap();
         assert_eq!((left.x.min, left.x.center, left.x.max), (1100, 2000, 3000));
         assert_eq!(left.source, switch::SwitchCalibrationSource::User);
+        let handle = host.links[0].as_ref().unwrap().handle.unwrap();
+        assert!(!host.set_switch_player_lights(0, handle ^ 1, 0x40));
+        for (counter, mask) in [(3, 0x40), (4, 0x04)] {
+            assert!(host.set_switch_player_lights(0, handle, mask));
+            let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
+                panic!("missing locator output");
+            };
+            let acl = parse_acl_packet(&packet).unwrap();
+            let l2cap = parse_l2cap_packet(acl.payload).unwrap();
+            assert_eq!(l2cap.channel_id, L2CAP_HID_INTR_LOCAL_CID + 0x10);
+            assert_eq!(
+                l2cap.payload,
+                &[0xa2, 0x01, counter, 0, 1, 64, 64, 0, 1, 64, 64, 0x30, mask]
+            );
+        }
         report(&mut host, &[0xa1, 0x30, 1, 2, 3]);
         assert!(matches!(
             host.next_event(),

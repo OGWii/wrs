@@ -1956,6 +1956,9 @@ pub(crate) fn bluetooth_diagnostics() -> bt::HostDiagnostics {
 pub(crate) fn bluetooth_switch_calibration(slot: usize) -> Option<bt::switch::SwitchCalibration> {
     with_host(|host| host.switch_calibration(slot)).flatten()
 }
+pub(crate) fn bluetooth_switch_player_lights(slot: usize, handle: u16, mask: u8) -> bool {
+    with_host(|host| host.set_switch_player_lights(slot, handle, mask)).unwrap_or(false)
+}
 pub(crate) fn bluetooth_hid_state(slot: usize) -> crate::BluetoothHidState {
     let _guard = ServiceGuard(lwp::critical_enter());
     if slot >= bt::HID_SLOTS {

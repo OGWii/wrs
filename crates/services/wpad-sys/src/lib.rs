@@ -83,6 +83,15 @@ pub fn bluetooth_diagnostics() -> ogc_bt_sync::HostDiagnostics {
 pub fn bluetooth_switch_calibration(slot: usize) -> Option<ogc_bt_sync::switch::SwitchCalibration> {
     powerpc_backend::bluetooth_switch_calibration(slot)
 }
+/// Submit player lights only for the still-current, fully initialized Switch link.
+pub fn bluetooth_switch_player_lights(slot: usize, generation: u32, handle: u16, mask: u8) -> bool {
+    let state = bluetooth_hid_state(slot);
+    state.connected
+        && state.generation == generation
+        && state.handle == handle
+        && powerpc_backend::bluetooth_switch_player_lights(slot, handle, mask)
+}
+
 pub fn bluetooth_shutdown_complete() -> bool {
     #[cfg(target_arch = "powerpc")]
     {

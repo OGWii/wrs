@@ -142,6 +142,7 @@ pub struct UsbControllerDevice {
     switch_calibration: Option<bt::switch::SwitchCalibration>,
     gc_ports: [ControllerState; MAX_GAMECUBE_CONTROLLERS],
     gc_metadata: [ControllerMetadata; MAX_GAMECUBE_CONTROLLERS],
+    gc_connections: [ControllerConnection; MAX_GAMECUBE_CONTROLLERS],
 }
 
 /// Normalized snapshot and raw hardware samples captured by the same scan.
@@ -206,6 +207,7 @@ impl UsbControllerDevice {
             switch_calibration: None,
             gc_ports: [ControllerState::empty(); MAX_GAMECUBE_CONTROLLERS],
             gc_metadata: [ControllerMetadata::empty(); MAX_GAMECUBE_CONTROLLERS],
+            gc_connections: [ControllerConnection::Unknown; MAX_GAMECUBE_CONTROLLERS],
             state: ControllerState {
                 source: ControllerSource::UsbHid(slot as u8),
                 kind: ControllerKind::GenericUsbHid,
@@ -578,6 +580,7 @@ impl UsbControllerBus {
                                 Ok(ports) => {
                                     device.gc_ports =
                                         usb_hid::usb_gamecube_port_states(slot as u8, ports);
+                                    device.gc_connections = ports.map(|port| port.connection);
                                     for metadata in &mut device.gc_metadata {
                                         *metadata = ControllerMetadata {
                                             capabilities: ControllerCapabilities {
@@ -1657,6 +1660,12 @@ impl ControllerManager {
             raw_buttons.pad_up[chan] = raw_frame.up as u16;
             if let Some(state) = read_gamecube_controller(chan as i32, gc_scan) {
                 self.assign_with_transitions(&mut snapshot, &mut seen, GC_SLOT_BASE + chan, state);
+                let connection = match pad::pad_is_wireless(chan as i32) {
+                    Some(true) => ControllerConnection::Wireless,
+                    Some(false) => ControllerConnection::Wired,
+                    None => ControllerConnection::Unknown,
+                };
+                snapshot.set_connection(source, connection);
             }
         }
 
@@ -1740,6 +1749,10 @@ impl ControllerManager {
                         );
                         snapshot
                             .set_metadata(state.source, self.usb.devices[slot].gc_metadata[port]);
+                        snapshot.set_connection(
+                            state.source,
+                            self.usb.devices[slot].gc_connections[port],
+                        );
                     }
                 }
                 continue;
@@ -1824,6 +1837,97 @@ impl ControllerManager {
     }
 
     /// Current USB HID controller slots.
+    /// Check the identity, not just its slot, before sending a physical signal.
+    pub fn is_current(&self, id: ControllerId) -> bool {
+        let slot = match id.source {
+            ControllerSource::UsbGameCube { adapter_slot, port }
+                if usize::from(adapter_slot) < MAX_USB_CONTROLLERS
+                    && usize::from(port) < MAX_GAMECUBE_CONTROLLERS =>
+            {
+                Some(
+                    USB_GAMECUBE_SLOT_BASE
+                        + usize::from(adapter_slot) * MAX_GAMECUBE_CONTROLLERS
+                        + usize::from(port),
+                )
+            }
+            ControllerSource::UsbGameCube { .. } => None,
+            source => trace_slot(source),
+        };
+        slot.is_some_and(|index| self.transitions.id(index) == Some(id))
+    }
+
+    /// Send a bounded locator's on/off command. The caller owns its timeout.
+    pub fn set_locator(&mut self, id: ControllerId, player: u8, active: bool) -> bool {
+        if !self.is_current(id) || !(1..=4).contains(&player) {
+            return false;
+        }
+        match id.source {
+            ControllerSource::GameCube(port) if pad::pad_has_rumble(i32::from(port)) => {
+                pad::control_motor(
+                    i32::from(port),
+                    if active {
+                        pad::PAD_MOTOR_RUMBLE
+                    } else {
+                        pad::PAD_MOTOR_STOP
+                    },
+                );
+                true
+            }
+            ControllerSource::UsbGameCube { adapter_slot, port } => {
+                let device = &self.usb.devices[usize::from(adapter_slot)];
+                let Some(endpoint) = device.endpoint_out else {
+                    return false;
+                };
+                if !device.connected
+                    || device.gc_connections[usize::from(port)] != ControllerConnection::Wired
+                    || device.endpoint_out_size < 5
+                {
+                    return false;
+                }
+                let mut report = UsbReportBuffer([0; USB_REPORT_BYTES]);
+                report.0[0] = 0x11;
+                report.0[1 + usize::from(port)] = u8::from(active);
+                // HBC owns this adapter and has only one locator running at a time.
+                unsafe {
+                    usb::write_intr_msg(device.fd, endpoint, 5, report.0.as_mut_ptr().cast()) >= 0
+                }
+            }
+            ControllerSource::BluetoothHid(slot) => self.set_locator_switch(slot, player, active),
+            ControllerSource::BluetoothHidPair(left, right) => {
+                if !self.set_locator_switch(left, player, active) {
+                    return false;
+                }
+                if !self.set_locator_switch(right, player, active) {
+                    if active {
+                        let _ = self.set_locator_switch(left, player, false);
+                    }
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_locator_switch(&self, slot: u8, player: u8, active: bool) -> bool {
+        let slot = usize::from(slot);
+        let Some(device) = self.bluetooth.get(slot).filter(|device| device.connected) else {
+            return false;
+        };
+        let player_light = 1 << (player - 1);
+        let mask = if active {
+            player_light << 4
+        } else {
+            player_light
+        };
+        wpad::bluetooth_switch_player_lights(
+            slot,
+            device.generation,
+            device.connection_handle,
+            mask,
+        )
+    }
+
     pub fn usb_slots(&self) -> &[UsbControllerDevice; MAX_USB_CONTROLLERS] {
         &self.usb.devices
     }
