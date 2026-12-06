@@ -1,5 +1,6 @@
 #![no_std]
 
+mod black_state;
 mod framebuffer_state;
 mod platform_timing;
 mod retrace_wait;
@@ -65,7 +66,7 @@ pub struct VideoRegisterSnapshot {
     pub next_right_framebuffer: usize,
 }
 
-static VIDEO_BLACK: AtomicBool = AtomicBool::new(false);
+static VIDEO_BLACK: black_state::BlackState = black_state::BlackState::new();
 static LAST_CURRENT_TV_MODE: AtomicU32 = AtomicU32::new(0);
 static LAST_VIDEO_SCAN_MODE: AtomicU32 = AtomicU32::new(0);
 static LAST_HAVE_COMPONENT_CABLE: AtomicU32 = AtomicU32::new(0);
@@ -90,9 +91,6 @@ static FRAMEBUFFER_FLUSH_PENDING: AtomicBool = AtomicBool::new(false);
 static CONFIGURED_MODE_DIRTY: AtomicBool = AtomicBool::new(false);
 static FLUSHED_MODE_PENDING: AtomicBool = AtomicBool::new(false);
 static FLUSHED_MODE_CHANGE_PENDING: AtomicBool = AtomicBool::new(false);
-static VIDEO_BLACK_DIRTY: AtomicBool = AtomicBool::new(false);
-static FLUSHED_VIDEO_BLACK: AtomicBool = AtomicBool::new(false);
-static FLUSHED_BLACK_PENDING: AtomicBool = AtomicBool::new(false);
 
 const VI_INTERLACE: u32 = 0;
 const VI_NON_INTERLACE: u32 = 1;
@@ -436,40 +434,45 @@ fn video_retrace_tick() {
         FRAMEBUFFER_FLUSH_PENDING.store(false, Ordering::Release);
     }
     let mode_pending = flushed && FLUSHED_MODE_PENDING.swap(false, Ordering::AcqRel);
-    let black_pending = flushed && FLUSHED_BLACK_PENDING.swap(false, Ordering::AcqRel);
+    let black_update = VIDEO_BLACK.take_update(flushed, mode_pending);
     if mode_pending {
         FLUSHED_MODE_CHANGE_PENDING.store(false, Ordering::Release);
+        let mode = unsafe { *core::ptr::addr_of!(FLUSHED_MODE) };
         unsafe {
-            let mode = *core::ptr::addr_of!(FLUSHED_MODE);
             DEFAULT_MODE = mode;
             apply_timing_regs(&mode);
             apply_horizontal_regs(&mode);
             apply_picture_config(&mode);
-            apply_vertical_regs(&mode, FLUSHED_VIDEO_BLACK.load(Ordering::Acquire));
-            let fb = CONFIGURED_FRAMEBUFFER.load(Ordering::Acquire) as *mut c_void;
-            program_framebuffer_registers(fb, &mode);
         }
-        let mode = unsafe { (*core::ptr::addr_of!(FLUSHED_MODE)).vi_tv_mode };
-        LAST_CURRENT_TV_MODE.store(mode, Ordering::Release);
+        LAST_CURRENT_TV_MODE.store(mode.vi_tv_mode, Ordering::Release);
         LAST_VIDEO_SCAN_MODE.store(
-            platform_timing::vi_scan_mode_for_mode(mode),
+            platform_timing::vi_scan_mode_for_mode(mode.vi_tv_mode),
             Ordering::Release,
         );
-    } else if black_pending {
-        unsafe {
-            let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
-            apply_vertical_regs(mode, FLUSHED_VIDEO_BLACK.load(Ordering::Acquire));
-        }
     }
     let next = FLUSHED_NEXT_FRAMEBUFFER.load(Ordering::Acquire);
     let current = LAST_FRAMEBUFFER.load(Ordering::Acquire);
-    if let Some(next) = framebuffer_to_latch(flushed, next, current) {
+    // A mode change can change the address encoding even with the same XFB.
+    // Never read CONFIGURED_FRAMEBUFFER here: a setter since the last flush
+    // belongs to the next transaction, not this one.
+    let left_update = if mode_pending {
+        Some(next)
+    } else {
+        framebuffer_to_latch(flushed, next, current)
+    };
+    if let Some(next) = left_update {
         #[cfg(target_arch = "powerpc")]
         unsafe {
             let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
             program_framebuffer_registers(next as *mut c_void, mode);
         }
         LAST_FRAMEBUFFER.store(next, Ordering::Release);
+    }
+    if let Some(black) = black_update {
+        unsafe {
+            let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
+            apply_vertical_regs(mode, black);
+        }
     }
     let next_right = FLUSHED_NEXT_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
     let current_right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
@@ -529,10 +532,7 @@ fn reset_video_init_state() {
     CONFIGURED_MODE_DIRTY.store(false, Ordering::Release);
     FLUSHED_MODE_PENDING.store(false, Ordering::Release);
     FLUSHED_MODE_CHANGE_PENDING.store(false, Ordering::Release);
-    VIDEO_BLACK.store(true, Ordering::Release);
-    FLUSHED_VIDEO_BLACK.store(true, Ordering::Release);
-    VIDEO_BLACK_DIRTY.store(false, Ordering::Release);
-    FLUSHED_BLACK_PENDING.store(false, Ordering::Release);
+    VIDEO_BLACK.reset();
 }
 
 fn current_field_even_odd() -> bool {
@@ -854,6 +854,8 @@ pub fn init() {
 }
 
 pub fn flush() {
+    #[cfg(target_arch = "powerpc")]
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
     if CONFIGURED_MODE_DIRTY.swap(false, Ordering::AcqRel) {
         unsafe {
             FLUSHED_MODE = *core::ptr::addr_of!(CONFIGURED_MODE);
@@ -865,10 +867,7 @@ pub fn flush() {
         }
         FLUSHED_MODE_PENDING.store(true, Ordering::Release);
     }
-    if VIDEO_BLACK_DIRTY.swap(false, Ordering::AcqRel) {
-        FLUSHED_VIDEO_BLACK.store(VIDEO_BLACK.load(Ordering::Acquire), Ordering::Release);
-        FLUSHED_BLACK_PENDING.store(true, Ordering::Release);
-    }
+    VIDEO_BLACK.flush();
     let configured = CONFIGURED_FRAMEBUFFER.load(Ordering::Acquire);
     let current_next = LAST_NEXT_FRAMEBUFFER.load(Ordering::Acquire);
     if let Some(next) = framebuffer_to_publish(true, configured, current_next) {
@@ -882,26 +881,12 @@ pub fn flush() {
     FRAMEBUFFER_FLUSH_PENDING.store(true, Ordering::Release);
 }
 
+/// Stage a display blanking change. Like C VIDEO_SetBlack, this only
+/// affects VI after flush and an eligible retrace.
 pub fn set_black(black: Bool) {
-    let black = black != 0;
     #[cfg(target_arch = "powerpc")]
-    {
-        // BUG FIX: C VIDEO_SetBlack updates the vertical VI registers at once;
-        // it does not wait for VIDEO_Flush or the next retrace.
-        let _interrupt_guard = ogc_sys::InterruptGuard::new();
-        VIDEO_BLACK.store(black, Ordering::Release);
-        VIDEO_BLACK_DIRTY.store(false, Ordering::Release);
-        FLUSHED_VIDEO_BLACK.store(black, Ordering::Release);
-        FLUSHED_BLACK_PENDING.store(false, Ordering::Release);
-        unsafe {
-            apply_vertical_regs(&*core::ptr::addr_of!(CONFIGURED_MODE), black);
-        }
-    }
-    #[cfg(not(target_arch = "powerpc"))]
-    {
-        VIDEO_BLACK.store(black, Ordering::Release);
-        VIDEO_BLACK_DIRTY.store(true, Ordering::Release);
-    }
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
+    VIDEO_BLACK.stage(black != 0);
 }
 
 pub fn get_next_field() -> u32 {
@@ -939,6 +924,8 @@ pub fn get_current_tv_mode() -> u32 {
 /// # Safety
 /// `rmode` must be null or point to a valid mode object for the duration of the call.
 pub unsafe fn configure(rmode: *mut GxrModeObj) {
+    #[cfg(target_arch = "powerpc")]
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
     unsafe {
         if !rmode.is_null() && platform_timing::vi_timing_for_mode((*rmode).vi_tv_mode).is_some() {
             CONFIGURED_MODE = *rmode;
@@ -1359,10 +1346,8 @@ mod tests {
         CONFIGURED_MODE_DIRTY.store(true, Ordering::Release);
         FLUSHED_MODE_PENDING.store(true, Ordering::Release);
         FLUSHED_MODE_CHANGE_PENDING.store(true, Ordering::Release);
-        VIDEO_BLACK.store(false, Ordering::Release);
-        FLUSHED_VIDEO_BLACK.store(false, Ordering::Release);
-        VIDEO_BLACK_DIRTY.store(true, Ordering::Release);
-        FLUSHED_BLACK_PENDING.store(true, Ordering::Release);
+        VIDEO_BLACK.stage(false);
+        VIDEO_BLACK.flush();
 
         reset_video_init_state();
 
@@ -1373,10 +1358,8 @@ mod tests {
         assert!(!CONFIGURED_MODE_DIRTY.load(Ordering::Acquire));
         assert!(!FLUSHED_MODE_PENDING.load(Ordering::Acquire));
         assert!(!FLUSHED_MODE_CHANGE_PENDING.load(Ordering::Acquire));
-        assert!(VIDEO_BLACK.load(Ordering::Acquire));
-        assert!(FLUSHED_VIDEO_BLACK.load(Ordering::Acquire));
-        assert!(!VIDEO_BLACK_DIRTY.load(Ordering::Acquire));
-        assert!(!FLUSHED_BLACK_PENDING.load(Ordering::Acquire));
+        assert_eq!(VIDEO_BLACK.take_update(true, false), None);
+        assert_eq!(VIDEO_BLACK.take_update(true, true), Some(true));
     }
 
     #[test]

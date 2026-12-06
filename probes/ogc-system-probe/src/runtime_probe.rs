@@ -8645,14 +8645,24 @@ fn probe_video_framebuffer_updates(logger: &mut ProbeLogger) {
 
     let registers = 0xcc00_2000usize as *const u16;
     let saved_irq = ogc_irq::irq_disable();
-    let original_vertical = unsafe { core::ptr::read_volatile(registers) };
+    let original_vertical = raw_video::read_register_snapshot().vertical_timing;
     raw_video::set_black(1);
-    let black_vertical = unsafe { core::ptr::read_volatile(registers) };
+    let before_black_flush = raw_video::read_register_snapshot().vertical_timing;
+    raw_video::flush();
+    let before_black_retrace = raw_video::read_register_snapshot().vertical_timing;
+    // A new unflushed request must not overwrite the shadow state.
     raw_video::set_black(0);
-    let restored_vertical = unsafe { core::ptr::read_volatile(registers) };
+    let before_latch = raw_video::read_register_snapshot().vertical_timing;
+    ogc_irq::irq_restore(saved_irq);
+    let black_latched = raw_video::wait_v_sync_timeout_us(100_000);
+    let black_vertical = raw_video::read_register_snapshot().vertical_timing;
+    let still_black = raw_video::wait_v_sync_timeout_us(100_000)
+        && raw_video::read_register_snapshot().vertical_timing == black_vertical;
+    raw_video::flush();
+    let visible_latched = raw_video::wait_v_sync_timeout_us(100_000);
+    let restored_vertical = raw_video::read_register_snapshot().vertical_timing;
     let cable_register = unsafe { core::ptr::read_volatile(registers.add(55)) };
     let cable = raw_video::have_component_cable();
-    ogc_irq::irq_restore(saved_irq);
     let mut copied = unsafe { *mode };
     copied.vi_tv_mode = u32::MAX;
     copied.fb_width = 1;
@@ -8698,7 +8708,13 @@ fn probe_video_framebuffer_updates(logger: &mut ProbeLogger) {
     logger.record(
         "Video raw black toggles vertical display",
         original_vertical & 0xfff0 != 0
+            && before_black_flush == original_vertical
+            && before_black_retrace == original_vertical
+            && before_latch == original_vertical
+            && black_latched
             && black_vertical & 0xfff0 == 0
+            && still_black
+            && visible_latched
             && restored_vertical == original_vertical,
     );
     logger.record(

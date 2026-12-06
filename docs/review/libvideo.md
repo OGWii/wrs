@@ -20,7 +20,7 @@ Status: `ogc-video-sys` and `ogc-video` reviews are complete for the recorded sc
 
 `consoleInit` in C performs framebuffer allocation and video setup only on its first call. Rust repeated those operations on every call, allocating more framebuffer storage and resetting the active video state. Rust now runs that setup once and keeps the per-call console selection and clearing behavior.
 
-`VIDEO_SetBlack` in C updates the vertical VI registers immediately. Rust previously marked the value dirty and waited for a flush and retrace. Rust now updates the vertical registers under the interrupt guard and clears the pending black update.
+C `VIDEO_SetBlack` stages vertical timing through `__setVerticalRegs`, which updates `regs[]` and the `changed` mask, not MMIO. `VIDEO_Flush` copies to the shadow register list, and `__VISetRegs` applies it at an eligible retrace. Rust follows that boundary for blanking, mode and the scheduled framebuffer. The immediate `VIDEO_SetFramebuffer` remains a separate API.
 
 ## Validation boundary
 

@@ -1,4 +1,8 @@
 #[cfg(test)]
+#[path = "../../../crates/hardware/ogc-video-sys/src/black_state.rs"]
+mod black_state;
+
+#[cfg(test)]
 #[path = "../../../crates/hardware/ogc-video-sys/src/framebuffer_state.rs"]
 mod framebuffer_state;
 
