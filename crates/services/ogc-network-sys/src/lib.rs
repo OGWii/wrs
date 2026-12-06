@@ -355,6 +355,9 @@ fn write_ipv4_string(dst: *mut c_char, addr: u32) {
     }
 }
 
+#[cfg(any(target_arch = "powerpc", test))]
+mod init_abort;
+
 #[cfg(target_arch = "powerpc")]
 mod wii_backend {
     use super::*;
@@ -1085,6 +1088,14 @@ mod wii_backend {
         }
         NET_ASYNC_THREAD.store(thread, Ordering::Release);
         0
+    }
+
+    pub(super) fn net_try_request_init_abort() -> Result<bool, i32> {
+        init_abort::try_request_init_abort(&NET_INIT_ENTRY_LOCK, &NET_INIT_LOCK, &NET_INIT_ABORT)
+    }
+
+    pub(super) fn net_init_in_flight() -> bool {
+        NET_INIT_LOCK.load(Ordering::Acquire)
     }
 
     pub fn net_get_status() -> i32 {
@@ -1994,6 +2005,23 @@ pub unsafe fn net_init_async(cb: Netcallback, usrdata: *mut c_void) -> i32 {
         powerpc_return!(wii_backend::net_init_async(cb, usrdata));
         runtime_unreachable()
     }
+}
+
+/// Request an in-flight initialization to stop after its current IOS call.
+///
+/// Returns `Ok(true)` if the abort flag was set, `Ok(false)` if no initializer
+/// was observed, or `Err(-EBUSY)` if entry ownership was changing. This never
+/// waits for IOS, closes sockets, or guarantees that the worker has returned.
+pub fn net_try_request_init_abort() -> Result<bool, i32> {
+    powerpc_return!(wii_backend::net_try_request_init_abort());
+    runtime_unreachable()
+}
+
+/// Check whether the initializer still owns the startup call and its buffers.
+/// A terminal status can be published just before this ownership is released.
+pub fn net_init_in_flight() -> bool {
+    powerpc_return!(wii_backend::net_init_in_flight());
+    runtime_unreachable()
 }
 
 pub fn net_get_status() -> i32 {

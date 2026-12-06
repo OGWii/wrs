@@ -84,6 +84,16 @@ pub unsafe fn init_async(cb: Netcallback, usrdata: *mut c_void) -> i32 {
     unsafe { sys::net_init_async(cb, usrdata) }
 }
 
+/// Request a cooperative stop without waiting for the current IOS call.
+pub fn try_request_init_abort() -> Result<bool, i32> {
+    sys::net_try_request_init_abort()
+}
+
+/// Whether an initializer still owns the startup call and its buffers.
+pub fn init_in_flight() -> bool {
+    sys::net_init_in_flight()
+}
+
 pub fn get_status() -> i32 {
     sys::net_get_status()
 }
