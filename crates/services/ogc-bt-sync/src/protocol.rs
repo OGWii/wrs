@@ -73,6 +73,8 @@ pub const HCI_EVENT_CONN_COMPLETE: u8 = 0x03;
 pub const HCI_EVENT_CONNECTION_REQUEST: u8 = 0x04;
 pub const HCI_EVENT_DISCONN_COMPLETE: u8 = 0x05;
 pub const HCI_EVENT_REMOTE_NAME_COMPLETE: u8 = 0x07;
+pub const HCI_EVENT_ENCRYPTION_CHANGE: u8 = 0x08;
+pub const HCI_EVENT_ENCRYPTION_CHANGE_V2: u8 = 0x59;
 pub const HCI_EVENT_COMMAND_COMPLETE: u8 = 0x0e;
 pub const HCI_EVENT_COMMAND_STATUS: u8 = 0x0f;
 pub const HCI_EVENT_VENDOR_SPECIFIC: u8 = 0xff;
@@ -170,6 +172,7 @@ impl HciOpcode {
     pub const PIN_CODE_REQUEST_REPLY: Self = Self::new(0x01, 0x000d);
     pub const PIN_CODE_REQUEST_NEG_REPLY: Self = Self::new(0x01, 0x000e);
     pub const AUTH_REQUESTED: Self = Self::new(0x01, 0x0011);
+    pub const SET_CONNECTION_ENCRYPTION: Self = Self::new(0x01, 0x0013);
     pub const WRITE_LINK_POLICY: Self = Self::new(0x02, 0x000d);
     pub const REMOTE_NAME_REQUEST: Self = Self::new(0x01, 0x0019);
     pub const SET_EVENT_MASK: Self = Self::new(0x03, 0x0001);
@@ -271,6 +274,11 @@ pub enum HciEvent<'a> {
         status: u8,
         handle: u16,
         reason: u8,
+    },
+    EncryptionChange {
+        status: u8,
+        handle: u16,
+        enabled: u8,
     },
     RemoteNameComplete {
         status: u8,
@@ -825,6 +833,17 @@ pub fn parse_event(buf: &[u8]) -> Result<HciEvent<'_>> {
     let buf = &buf[..packet_len];
 
     match buf[0] {
+        HCI_EVENT_ENCRYPTION_CHANGE | HCI_EVENT_ENCRYPTION_CHANGE_V2 => {
+            let expected = if buf[0] == HCI_EVENT_ENCRYPTION_CHANGE { 6 } else { 7 };
+            if buf.len() != expected {
+                return Err(Error::MalformedEvent);
+            }
+            Ok(HciEvent::EncryptionChange {
+                status: buf[2],
+                handle: u16::from_le_bytes([buf[3], buf[4]]) & 0xfff,
+                enabled: buf[5],
+            })
+        }
         HCI_EVENT_COMMAND_COMPLETE => {
             if buf.len() < 6 {
                 return Err(Error::MalformedEvent);

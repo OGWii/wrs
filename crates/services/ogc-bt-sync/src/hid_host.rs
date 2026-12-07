@@ -190,6 +190,7 @@ pub enum AuthenticationFailureSource {
     Reply,
     AuthenticationComplete,
     SimplePairingComplete,
+    Encryption,
     Disconnect,
     Timeout,
 }
@@ -353,6 +354,14 @@ struct PendingConfig {
     configuration_request: Option<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkEncryption {
+    Legacy,
+    Required,
+    Pending,
+    Enabled,
+}
+
 #[derive(Clone)]
 struct Link {
     address: BluetoothAddress,
@@ -374,6 +383,7 @@ struct Link {
     registered_name: Option<[u8; 64]>,
     registration_write_requested: bool,
     authenticated: bool,
+    encryption: LinkEncryption,
     switch_setup: Option<switch::SwitchSetupEngine>,
     switch_setup_deadline: u64,
     assembly: Vec<u8>,
@@ -403,6 +413,7 @@ impl Link {
             registered_name: None,
             registration_write_requested: false,
             authenticated: false,
+            encryption: LinkEncryption::Legacy,
             switch_setup: None,
             switch_setup_deadline: 0,
             assembly: Vec::new(),
@@ -412,10 +423,22 @@ impl Link {
         }
     }
 
+    // Per-connection SSP evidence, not merely a capability of the local
+    // radio. Its persistent key store does not return a pairing method.
+    fn require_encryption(&mut self) {
+        if self.encryption == LinkEncryption::Legacy {
+            self.encryption = LinkEncryption::Required;
+        }
+    }
+
+    fn hid_security_satisfied(&self) -> bool {
+        matches!(self.encryption, LinkEncryption::Legacy | LinkEncryption::Enabled)
+    }
+
     fn waiting_for(&self) -> ConnectionStage {
         if self.handle.is_none() {
             ConnectionStage::BluetoothLink
-        } else if !self.authenticated {
+        } else if !self.authenticated || !self.hid_security_satisfied() {
             ConnectionStage::Authentication
         } else if !self.channels.ready() {
             ConnectionStage::InputChannels
@@ -463,7 +486,7 @@ impl Link {
 struct PendingCommand {
     opcode: HciOpcode,
     deadline: u64,
-    authentication_handle: Option<u16>,
+    connection_handle: Option<u16>,
     stored_key_address: Option<BluetoothAddress>,
     peer_address: Option<BluetoothAddress>,
 }
@@ -920,8 +943,10 @@ impl HidHost {
                         .then(|| BluetoothAddress::new(params[1..7].try_into().unwrap())),
                     peer_address: (Self::peer_command_stage(opcode).is_some() && params.len() >= 6)
                         .then(|| BluetoothAddress::new(params[..6].try_into().unwrap())),
-                    authentication_handle: if opcode == HciOpcode::AUTH_REQUESTED
-                        && params.len() == 2
+                    connection_handle: if matches!(
+                        (opcode, params.len()),
+                        (HciOpcode::AUTH_REQUESTED, 2) | (HciOpcode::SET_CONNECTION_ENCRYPTION, 3)
+                    )
                     {
                         Some(u16::from_le_bytes([params[0], params[1]]) & 0xfff)
                     } else {
@@ -1087,6 +1112,11 @@ impl HidHost {
                 .saturating_add(link.outstanding_acl)
                 .min(self.acl_capacity);
             if let Some(handle) = link.handle {
+                self.hci.retain(|entry| {
+                    !matches!(entry, Outgoing::Hci {
+                        opcode: HciOpcode::SET_CONNECTION_ENCRYPTION, params
+                    } if params.starts_with(&handle.to_le_bytes()))
+                });
                 self.acl
                     .retain(|p| u16::from_le_bytes([p[0], p[1]]) & 0xfff != handle);
             }
@@ -1099,6 +1129,12 @@ impl HidHost {
             .iter()
             .position(|l| l.as_ref().is_some_and(|l| l.address == address))
     }
+    fn ssp_link(&self, address: BluetoothAddress) -> Option<usize> {
+        self.slot_address(address).filter(|&slot| {
+            self.diagnostic.simple_pairing && self.links[slot].as_ref().unwrap().handle.is_some()
+        })
+    }
+
     fn slot_handle(&self, handle: u16) -> Option<usize> {
         self.links
             .iter()
@@ -1171,7 +1207,13 @@ impl HidHost {
     ) {
         let authentication = (stage == ConnectionStage::Authentication).then(|| {
             let source = if detail == ConnectionFailureDetail::Timeout {
-                AuthenticationFailureSource::Timeout
+                if self.links[slot].as_ref().is_some_and(|link| {
+                    link.authenticated && !link.hid_security_satisfied()
+                }) {
+                    AuthenticationFailureSource::Encryption
+                } else {
+                    AuthenticationFailureSource::Timeout
+                }
             } else {
                 AuthenticationFailureSource::Disconnect
             };
@@ -1310,13 +1352,17 @@ impl HidHost {
         detail: ConnectionFailureDetail,
     ) {
         if let Some(slot) = command
-            .authentication_handle
+            .connection_handle
             .and_then(|handle| self.slot_handle(handle))
         {
             self.record_authentication_failure(
                 slot,
                 detail,
-                AuthenticationFailureSource::Request,
+                if command.opcode == HciOpcode::SET_CONNECTION_ENCRYPTION {
+                    AuthenticationFailureSource::Encryption
+                } else {
+                    AuthenticationFailureSource::Request
+                },
                 None,
             );
         } else if let Some(slot) = command
@@ -1365,15 +1411,20 @@ impl HidHost {
         &mut self,
         opcode: HciOpcode,
         status: u8,
-        authentication_handle: Option<u16>,
+        connection_handle: Option<u16>,
     ) {
         self.diagnostic.failed_opcode = Some(opcode);
         self.diagnostic.hci_status = Some(status);
         self.diagnostic.hci_command_failures += 1;
         if self.diagnostic.stage != HostStage::Ready {
             self.fail(Failure::Protocol);
-        } else if let Some(handle) = authentication_handle {
-            self.authentication_failed(handle, status, AuthenticationFailureSource::Request);
+        } else if let Some(handle) = connection_handle {
+            let source = if opcode == HciOpcode::SET_CONNECTION_ENCRYPTION {
+                AuthenticationFailureSource::Encryption
+            } else {
+                AuthenticationFailureSource::Request
+            };
+            self.authentication_failed(handle, status, source);
         } else {
             if self.search_mode == SearchMode::WiiPermanent && opcode == HciOpcode::INQUIRY {
                 self.diagnostic.searching = false;
@@ -1460,7 +1511,7 @@ impl HidHost {
                     self.remember_command_failure(&command, ConnectionFailureDetail::Hci(status));
                 }
                 if status != 0 {
-                    self.command_failed(opcode, status, command.authentication_handle);
+                    self.command_failed(opcode, status, command.connection_handle);
                     return;
                 }
                 if opcode == HciOpcode::PIN_CODE_REQUEST_REPLY
@@ -1636,7 +1687,13 @@ impl HidHost {
                 }
                 if status != 0 {
                     self.remember_command_failure(&command, ConnectionFailureDetail::Hci(status));
-                    self.command_failed(opcode, status, command.authentication_handle);
+                    self.command_failed(opcode, status, command.connection_handle);
+                } else if opcode == HciOpcode::SET_CONNECTION_ENCRYPTION
+                    && let Some(slot) = command.connection_handle.and_then(|h| self.slot_handle(h))
+                    && let Some(link) = self.links[slot].as_mut()
+                    && link.authenticated && link.encryption == LinkEncryption::Required
+                {
+                    link.encryption = LinkEncryption::Pending;
                 }
             }
             HciEvent::InquiryComplete { status } => {
@@ -2002,7 +2059,8 @@ impl HidHost {
                 let address = BluetoothAddress::new(bytes);
                 self.note_pairing(address, PairingStep::IoCapabilities);
                 let mut params = payload.to_vec();
-                if self.diagnostic.simple_pairing && self.slot_address(address).is_some() {
+                if let Some(slot) = self.ssp_link(address) {
+                    self.links[slot].as_mut().unwrap().require_encryption();
                     // Core 5.4, Vol 4, Part E §7.1.29: NoInputNoOutput,
                     // no OOB data, dedicated bonding without local MITM requirement.
                     const HEADLESS_DEDICATED_BONDING: [u8; 3] = [0x03, 0x00, 0x02];
@@ -2025,8 +2083,11 @@ impl HidHost {
                 bytes.copy_from_slice(&payload[..6]);
                 let address = BluetoothAddress::new(bytes);
                 self.note_pairing(address, PairingStep::Confirmation);
-                let accepted =
-                    self.diagnostic.simple_pairing && self.slot_address(address).is_some();
+                let slot = self.ssp_link(address);
+                if let Some(slot) = slot {
+                    self.links[slot].as_mut().unwrap().require_encryption();
+                }
+                let accepted = slot.is_some();
                 self.queue_hci(
                     HciOpcode::new(1, if accepted { 0x2c } else { 0x2d }),
                     &bytes,
@@ -2040,7 +2101,12 @@ impl HidHost {
                     self.diagnostic.malformed += 1;
                     return;
                 }
-                if payload[0] != 0 {
+                if payload[0] == 0 {
+                    let address = BluetoothAddress::new(payload[1..].try_into().unwrap());
+                    if let Some(slot) = self.ssp_link(address) {
+                        self.links[slot].as_mut().unwrap().require_encryption();
+                    }
+                } else {
                     self.diagnostic.authentication_failures += 1;
                     self.diagnostic.last_authentication_status = Some(payload[0]);
                     let mut bytes = [0; 6];
@@ -2148,19 +2214,57 @@ impl HidHost {
                         return;
                     }
                     link.authenticated = true;
-                    let open_hid = !link.incoming && !link.channels.control.active;
-                    let mut params = handle.to_le_bytes().to_vec();
-                    params.extend_from_slice(&[5, 0]);
-                    self.queue_hci(HciOpcode::WRITE_LINK_POLICY, &params);
-                    if open_hid {
-                        self.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+                    if link.encryption == LinkEncryption::Required {
+                        let [low, high] = handle.to_le_bytes();
+                        self.queue_hci(HciOpcode::SET_CONNECTION_ENCRYPTION, &[low, high, 1]);
+                        return;
                     }
-                    self.check_ready(slot);
+                    self.finish_authentication(slot, handle);
+                }
+            }
+            HciEvent::EncryptionChange { status, handle, enabled } => {
+                let Some(slot) = self.slot_handle(handle) else {
+                    return;
+                };
+                let encryption = self.links[slot].as_ref().unwrap().encryption;
+                if !matches!(encryption, LinkEncryption::Pending | LinkEncryption::Enabled) {
+                    return;
+                }
+                if status == 0 && matches!(enabled, 1 | 2) {
+                    if encryption == LinkEncryption::Pending {
+                        self.links[slot].as_mut().unwrap().encryption = LinkEncryption::Enabled;
+                        self.finish_authentication(slot, handle);
+                    }
+                } else if status != 0 {
+                    self.authentication_failed(handle, status, AuthenticationFailureSource::Encryption);
+                } else {
+                    self.record_authentication_failure(
+                        slot, ConnectionFailureDetail::InvalidReply,
+                        AuthenticationFailureSource::Encryption, None,
+                    );
+                    self.disconnect(slot);
+                    self.emit(HidEvent::Failed {
+                        slot: Some(slot), failure: Failure::Authentication,
+                    });
                 }
             }
             _ => {}
         }
     }
+
+    fn finish_authentication(&mut self, slot: usize, handle: u16) {
+        let open_hid = self.links[slot].as_ref().is_some_and(|link| {
+            !link.incoming && !link.channels.control.active
+        });
+        let mut params = handle.to_le_bytes().to_vec();
+        params.extend_from_slice(&[5, 0]);
+        self.queue_hci(HciOpcode::WRITE_LINK_POLICY, &params);
+        if open_hid {
+            self.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+        }
+        self.check_ready(slot);
+    }
+
     fn next_id(&mut self) -> u8 {
         // At most two channels per link have a request pending. Do not reuse
         // one of their identifiers when the eight-bit counter wraps.
@@ -2186,7 +2290,7 @@ impl HidHost {
         let Some(handle) = link.handle else {
             return;
         };
-        if link.channel_signals_mut(cid).is_none() {
+        if !link.hid_security_satisfied() || link.channel_signals_mut(cid).is_none() {
             return;
         }
         let mut packet = [0; 64];
@@ -2310,14 +2414,17 @@ impl HidHost {
         // bte_connectasync_step2 starts only after control configuration has
         // completed. For inbound links, bte_listenasync_step2 keeps listening.
         if self.links[slot].as_ref().is_some_and(|link| {
-            !link.incoming && link.channels.control.ready() && !link.channels.interrupt.active
+            link.hid_security_satisfied()
+                && !link.incoming && link.channels.control.ready() && !link.channels.interrupt.active
         }) {
             self.connect_channel(slot, L2CAP_PSM_HID_INTR, L2CAP_HID_INTR_LOCAL_CID);
         }
         let Some(link) = self.links[slot].as_ref() else {
             return;
         };
-        if link.ready || !link.channels.ready() || link.naming || !link.authenticated {
+        if link.ready || !link.channels.ready() || link.naming || !link.authenticated
+            || !link.hid_security_satisfied()
+        {
             return;
         }
         if link.family.is_switch() {
@@ -2552,12 +2659,24 @@ impl HidHost {
                     L2CAP_PSM_HID_INTR => L2CAP_HID_INTR_LOCAL_CID,
                     _ => 0,
                 };
-                let result = if local == 0 { 2 } else { 0 };
+                let link = self.links[slot].as_ref().unwrap();
+                let native = link.family == ControllerFamily::WiiRemote
+                    || link.guest_pairing
+                    || link.registered_name.is_some();
+                let result = if local == 0 {
+                    2 // PSM not supported.
+                } else if !link.hid_security_satisfied()
+                    || (self.diagnostic.simple_pairing && !link.authenticated && !native)
+                {
+                    3 // Connection refused: security block.
+                } else {
+                    L2CAP_CONN_SUCCESS
+                };
                 if let Ok(len) = build_l2cap_connection_response(
                     &mut response,
                     handle,
                     signal.identifier,
-                    local,
+                    if result == L2CAP_CONN_SUCCESS { local } else { 0 },
                     source_cid,
                     result,
                 ) && let Err(failure) = self.try_queue_acl(&response[..len])
@@ -2565,7 +2684,7 @@ impl HidHost {
                     self.fail(failure);
                     return;
                 }
-                if local == 0 {
+                if result != L2CAP_CONN_SUCCESS {
                     return;
                 }
                 let (channel, pending) = self.links[slot]
@@ -3003,7 +3122,7 @@ mod tests {
         host.command = Some(PendingCommand {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
-            authentication_handle: None,
+            connection_handle: None,
             stored_key_address: None,
             peer_address: None,
         });
@@ -3033,7 +3152,7 @@ mod tests {
         host.command = Some(PendingCommand {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
-            authentication_handle: None,
+            connection_handle: None,
             stored_key_address: None,
             peer_address: None,
         });
@@ -3066,7 +3185,7 @@ mod tests {
         host.command = Some(PendingCommand {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
-            authentication_handle: None,
+            connection_handle: None,
             stored_key_address: None,
             peer_address: None,
         });
@@ -3125,7 +3244,7 @@ mod tests {
         host.command = Some(PendingCommand {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
-            authentication_handle: None,
+            connection_handle: None,
             stored_key_address: None,
             peer_address: None,
         });
@@ -3142,7 +3261,7 @@ mod tests {
         host.command = Some(PendingCommand {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
-            authentication_handle: None,
+            connection_handle: None,
             stored_key_address: None,
             peer_address: None,
         });
@@ -3172,7 +3291,7 @@ mod tests {
         host.command = Some(PendingCommand {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
-            authentication_handle: None,
+            connection_handle: None,
             stored_key_address: None,
             peer_address: None,
         });
@@ -3625,6 +3744,8 @@ mod tests {
     #[test]
     fn inbound_guest_remote_authenticates_and_exposes_key_only_when_ready() {
         let mut host = inbound_remote_awaiting_authentication();
+        // Local SSP capability alone does not change native guest timing.
+        host.diagnostic.simple_pairing = true;
         let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
         host.links[0].as_mut().unwrap().guest_pairing = true;
         let mut notification = alloc::vec![0x18, 23];
@@ -4424,6 +4545,130 @@ mod tests {
         host
     }
 
+    fn begin_ssp_encryption(host: &mut HidHost) {
+        host.diagnostic.simple_pairing = true;
+        // Simple Pairing Complete on an established synthetic ACL link.
+        host.receive_event(&[0x36, 7, 0, 6, 5, 4, 3, 2, 1], 0);
+        host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+        assert_eq!(
+            next_hci(host),
+            (HciOpcode::SET_CONNECTION_ENCRYPTION, alloc::vec![1, 0, 1])
+        );
+    }
+
+    #[test]
+    fn captured_joy_con_ssp_replay_waits_for_encryption_before_hid() {
+        let mut host = outbound_awaiting_authentication();
+        host.diagnostic.simple_pairing = true;
+        // Sanitized events from the known-good Joy-Con L capture: no real
+        // address, numeric value, link key, or PIN is retained.
+        for (event, opcode) in [
+            (&[0x17, 6, 6, 5, 4, 3, 2, 1][..], HciOpcode::LINK_KEY_REQUEST_NEG_REPLY),
+            (&[0x31, 6, 6, 5, 4, 3, 2, 1][..], HciOpcode::new(1, 0x2b)),
+            (&[0x33, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0][..], HciOpcode::new(1, 0x2c)),
+        ] {
+            host.receive_event(event, 0);
+            assert_eq!(next_hci(&mut host).0, opcode);
+            complete(&mut host, opcode, &[6, 5, 4, 3, 2, 1]);
+        }
+        begin_ssp_encryption(&mut host);
+        // Ignore notifications before acceptance, from another handle, or
+        // with missing bytes. A command acknowledgement alone cannot open HID.
+        host.receive_event(&[0x08, 4, 0, 1, 0, 1], 0);
+        assert!(host.next_outgoing(0).is_none());
+        command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
+        host.receive_event(&[0x08, 4, 0, 2, 0, 1], 0);
+        host.receive_event(&[0x08, 3, 0, 1, 0], 0);
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x08, 4, 0, 1, 0, 1], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::WRITE_LINK_POLICY);
+        complete(&mut host, HciOpcode::WRITE_LINK_POLICY, &[1, 0]);
+        let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
+            panic!("expected the outbound HID request after encryption");
+        };
+        let acl = parse_acl_packet(&packet).unwrap();
+        let l2cap = parse_l2cap_packet(acl.payload).unwrap();
+        let signal = parse_l2cap_signal(l2cap.payload).unwrap();
+        assert_eq!(
+            parse_l2cap_signal_payload(signal).unwrap(),
+            L2capSignalPayload::ConnectionRequest {
+                psm: L2CAP_PSM_HID_CTRL,
+                source_cid: L2CAP_HID_CTRL_LOCAL_CID,
+            }
+        );
+        host.receive_event(&[0x08, 4, 0, 1, 0, 1], 0);
+        assert!(host.next_outgoing(0).is_none());
+    }
+
+    #[test]
+    fn ssp_encryption_rejection_disabled_reply_and_timeout_never_open_hid() {
+        for (command, event, expected) in [
+            (0x0c, None, ConnectionFailureDetail::Hci(0x0c)),
+            (0, Some([0x08, 4, 0x05, 1, 0, 0]), ConnectionFailureDetail::Hci(0x05)),
+            (0, Some([0x08, 4, 0, 1, 0, 0]), ConnectionFailureDetail::InvalidReply),
+            (0, None, ConnectionFailureDetail::Timeout),
+        ] {
+            let mut host = outbound_awaiting_authentication();
+            begin_ssp_encryption(&mut host);
+            command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, command);
+            if let Some(event) = event {
+                host.receive_event(&event, 0);
+            } else if command == 0 {
+                host.tick(CONNECT_TIMEOUT_MS);
+            }
+            assert!(!host.has_link(0));
+            assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+            host.receive_event(&[0x08, 4, 0, 1, 0, 1], CONNECT_TIMEOUT_MS);
+            assert!(host.next_outgoing(CONNECT_TIMEOUT_MS).is_none());
+            let failure = host.diagnostics().last_connection_failure.unwrap();
+            assert_eq!(failure.detail, expected);
+            assert_eq!(failure.authentication.unwrap().source, AuthenticationFailureSource::Encryption);
+        }
+    }
+
+    #[test]
+    fn ssp_inbound_hid_refused_until_encrypted_and_disconnects_on_encryption_loss() {
+        let mut host = outbound_awaiting_authentication();
+        host.links[0].as_mut().unwrap().incoming = true;
+        begin_ssp_encryption(&mut host);
+        command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
+
+        let mut request = [0; 64];
+        for psm in [L2CAP_PSM_HID_CTRL, L2CAP_PSM_HID_INTR] {
+            let len = build_l2cap_connection_request(&mut request, 1, 1, psm, 0x50).unwrap();
+            host.receive_acl(&request[..len]);
+            let Some(Outgoing::Acl(reply)) = host.next_outgoing(0) else {
+                panic!("missing L2CAP security refusal");
+            };
+            let acl = parse_acl_packet(&reply).unwrap();
+            let l2cap = parse_l2cap_packet(acl.payload).unwrap();
+            let signal = parse_l2cap_signal(l2cap.payload).unwrap();
+            assert!(matches!(parse_l2cap_signal_payload(signal).unwrap(),
+                L2capSignalPayload::ConnectionResponse { result: 3, dest_cid: 0, .. }));
+        }
+        assert!(!host.links[0].as_ref().unwrap().channels.control.active);
+        assert!(!host.links[0].as_ref().unwrap().channels.interrupt.active);
+        host.receive_event(&[0x59, 5, 0, 1, 0, 2, 16], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::WRITE_LINK_POLICY);
+        complete(&mut host, HciOpcode::WRITE_LINK_POLICY, &[1, 0]);
+        configure_peer_channel(&mut host, 0x11, 0x40, 0x50);
+        assert!(host.links[0].as_ref().unwrap().channels.control.ready());
+        host.receive_event(&[0x08, 4, 0, 1, 0, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+        assert!(!host.has_link(0));
+    }
+
+    #[test]
+    fn ssp_disconnect_drops_unsent_encryption_command() {
+        let mut host = outbound_awaiting_authentication();
+        host.diagnostic.simple_pairing = true;
+        host.receive_event(&[0x36, 7, 0, 6, 5, 4, 3, 2, 1], 0);
+        host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+        host.receive_event(&[0x05, 4, 0, 1, 0, 0x13], 0);
+        assert!(!host.has_link(0));
+        assert!(host.next_outgoing(0).is_none());
+    }
+
     #[test]
     fn outbound_authentication_failure_never_opens_hid() {
         for status in [5, 6] {
@@ -5141,7 +5386,7 @@ mod tests {
         host.command = Some(PendingCommand {
             opcode: HciOpcode::new(3, 0x0d),
             deadline: COMMAND_TIMEOUT_MS,
-            authentication_handle: None,
+            connection_handle: None,
             stored_key_address: None,
             peer_address: None,
         });
@@ -5179,7 +5424,8 @@ mod tests {
             })
         );
         host.command = None;
-        host.allocate(BluetoothAddress::new([1, 2, 3, 4, 5, 6]), 0);
+        let slot = host.allocate(BluetoothAddress::new([1, 2, 3, 4, 5, 6]), 0).unwrap();
+        host.links[slot].as_mut().unwrap().handle = Some(1);
         host.receive_event(&[0x31, 6, 1, 2, 3, 4, 5, 6], 0);
         assert_eq!(
             host.next_outgoing(0),
