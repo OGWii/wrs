@@ -228,6 +228,43 @@ pub struct ConnectionFailure {
     pub authentication: Option<AuthenticationTrace>,
 }
 
+const READ_LOCAL_VERSION: HciOpcode = HciOpcode::new(4, 1);
+
+/// Non-sensitive firmware identity returned by Read Local Version Information.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct LocalControllerVersion {
+    pub hci_version: u8,
+    pub hci_revision: u16,
+    pub lmp_version: u8,
+    pub manufacturer: u16,
+    pub lmp_subversion: u16,
+}
+
+impl LocalControllerVersion {
+    fn parse(params: &[u8]) -> Option<Self> {
+        let &[
+            hci_version,
+            hci_revision_lo,
+            hci_revision_hi,
+            lmp_version,
+            manufacturer_lo,
+            manufacturer_hi,
+            lmp_subversion_lo,
+            lmp_subversion_hi,
+        ] = params
+        else {
+            return None;
+        };
+        Some(Self {
+            hci_version,
+            hci_revision: u16::from_le_bytes([hci_revision_lo, hci_revision_hi]),
+            lmp_version,
+            manufacturer: u16::from_le_bytes([manufacturer_lo, manufacturer_hi]),
+            lmp_subversion: u16::from_le_bytes([lmp_subversion_lo, lmp_subversion_hi]),
+        })
+    }
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct HostDiagnostics {
     pub stage: HostStage,
@@ -265,6 +302,8 @@ pub struct HostDiagnostics {
     pub simple_pairing: bool,
     /// Local controller feature bit, or None before a feature read.
     pub simple_pairing_supported: Option<bool>,
+    pub local_version_before_patch: Option<LocalControllerVersion>,
+    pub local_version_after_patch: Option<LocalControllerVersion>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outgoing {
@@ -509,6 +548,8 @@ impl HidHost {
                 hci_status: None,
                 simple_pairing: false,
                 simple_pairing_supported: None,
+                local_version_before_patch: None,
+                local_version_after_patch: None,
             },
             links: core::array::from_fn(|_| None),
             hci: VecDeque::new(),
@@ -703,7 +744,7 @@ impl HidHost {
                     HciOpcode::new(3, 0x33),
                     alloc::vec![0xfc, 3, 0xff, 8, 0, 1, 0],
                 ),
-                4 => (HciOpcode::new(4, 1), Vec::new()),
+                4 => (READ_LOCAL_VERSION, Vec::new()),
                 // BTE_InitCore's second phase runs before stored-key loading
                 // and the adapter patch.
                 5 => (HciOpcode::new(3, 0x45), alloc::vec![1]),
@@ -778,6 +819,7 @@ impl HidHost {
                 self.patch_applied = true;
                 self.diagnostic.simple_pairing = false;
                 self.diagnostic.simple_pairing_supported = None;
+                self.diagnostic.local_version_after_patch = None;
                 self.diagnostic.stage = HostStage::BufferSize;
                 self.queue_hci(HciOpcode::new(4, 5), &[]);
             }
@@ -1398,6 +1440,19 @@ impl HidHost {
                     return;
                 }
                 let command = self.command.take().unwrap();
+                if opcode == READ_LOCAL_VERSION
+                    && self.diagnostic.stage == HostStage::Features
+                    && self.patch_applied
+                {
+                    // The post-patch repeat is diagnostic only. On a complete
+                    // rejection or short payload, proceed with the feature read.
+                    if status == 0 {
+                        self.diagnostic.local_version_after_patch =
+                            LocalControllerVersion::parse(params);
+                    }
+                    self.read_local_features();
+                    return;
+                }
                 if self.duplicate_connection_command(&command, status) {
                     return;
                 }
@@ -1457,7 +1512,12 @@ impl HidHost {
                             return;
                         }
                         if self.patch_applied {
-                            self.read_local_features();
+                            if cfg!(any(test, feature = "native-radio-diagnostics")) {
+                                self.diagnostic.stage = HostStage::Features;
+                                self.queue_hci(READ_LOCAL_VERSION, &[]);
+                            } else {
+                                self.read_local_features();
+                            }
                         } else {
                             self.setup_step = 0;
                             self.configure_next();
@@ -1472,6 +1532,10 @@ impl HidHost {
                         self.read_local_features();
                     }
                     (HostStage::Configure, _) => {
+                        if opcode == READ_LOCAL_VERSION && !self.patch_applied {
+                            self.diagnostic.local_version_before_patch =
+                                LocalControllerVersion::parse(params);
+                        }
                         self.setup_step += 1;
                         if !self.patch_applied && self.setup_step == 5 {
                             self.diagnostic.stage = HostStage::Address;
@@ -1542,6 +1606,18 @@ impl HidHost {
             }
             HciEvent::CommandStatus { opcode, status } => {
                 if !self.command.as_ref().is_some_and(|c| c.opcode == opcode) {
+                    return;
+                }
+                if opcode == READ_LOCAL_VERSION
+                    && self.diagnostic.stage == HostStage::Features
+                    && self.patch_applied
+                {
+                    // A successful Status is not version data; leave the
+                    // command pending until its Complete (or existing timeout).
+                    if status != 0 {
+                        self.command = None;
+                        self.read_local_features();
+                    }
                     return;
                 }
                 if self.diagnostic.stage == HostStage::AdapterPatch {
@@ -3135,6 +3211,8 @@ mod tests {
         complete(&mut host, HciOpcode::new(4, 5), &[64, 0, 0, 8, 0, 0, 0]);
         assert!(!host.diagnostics().simple_pairing);
         assert_eq!(host.diagnostics().simple_pairing_supported, None);
+        assert_eq!(next_hci(&mut host).0, READ_LOCAL_VERSION);
+        complete(&mut host, READ_LOCAL_VERSION, &[]);
         let features = HciOpcode::new(4, 3);
         assert_eq!(next_hci(&mut host).0, features);
         let mut mask = [0; 8];
@@ -3193,6 +3271,72 @@ mod tests {
         assert!(host.adapter_patch.is_complete());
         host
     }
+    #[test]
+    fn captures_only_version_fields_on_matched_pre_and_post_patch_replies() {
+        let mut host = HidHost::new();
+        host.setup_step = 4;
+        host.configure_next();
+        assert_eq!(next_hci(&mut host).0, READ_LOCAL_VERSION);
+        let bytes = [3, 0x34, 0x12, 3, 0x0f, 0, 0xcd, 0xab];
+        complete(&mut host, HciOpcode::new(4, 3), &bytes);
+        assert_eq!(host.diagnostics().local_version_before_patch, None);
+        complete(&mut host, READ_LOCAL_VERSION, &bytes);
+        let before = LocalControllerVersion {
+            hci_version: 3,
+            hci_revision: 0x1234,
+            lmp_version: 3,
+            manufacturer: 15,
+            lmp_subversion: 0xabcd,
+        };
+        assert_eq!(host.diagnostics().local_version_before_patch, Some(before));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::READ_BD_ADDR);
+        host.command = None;
+        host.queue_adapter_patch_action(AdapterPatchAction::Reconfigure);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::new(4, 5));
+        complete(&mut host, HciOpcode::new(4, 5), &[64, 0, 0, 8, 0, 0, 0]);
+        assert_eq!(next_hci(&mut host).0, READ_LOCAL_VERSION);
+        complete(&mut host, HciOpcode::new(4, 3), &bytes);
+        command_status(&mut host, READ_LOCAL_VERSION, 0);
+        assert!(host.next_outgoing(0).is_none());
+        assert_eq!(host.diagnostics().local_version_after_patch, None);
+
+        let mut after_bytes = bytes;
+        after_bytes[1] += 1;
+        complete(&mut host, READ_LOCAL_VERSION, &after_bytes);
+        assert_eq!(host.diagnostics().local_version_before_patch, Some(before));
+        assert_eq!(
+            host.diagnostics().local_version_after_patch,
+            Some(LocalControllerVersion {
+                hci_revision: 0x1235,
+                ..before
+            })
+        );
+        assert_eq!(next_hci(&mut host).0, HciOpcode::new(4, 3));
+    }
+
+    #[test]
+    fn optional_post_patch_version_rejection_or_short_reply_keeps_legacy_setup_running() {
+        for response in 0..3 {
+            let mut host = HidHost::new();
+            host.queue_adapter_patch_action(AdapterPatchAction::Reconfigure);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::new(4, 5));
+            complete(&mut host, HciOpcode::new(4, 5), &[64, 0, 0, 8, 0, 0, 0]);
+            assert_eq!(next_hci(&mut host).0, READ_LOCAL_VERSION);
+            match response {
+                0 => complete(&mut host, READ_LOCAL_VERSION, &[3, 0, 0]),
+                1 => complete_with_status(&mut host, READ_LOCAL_VERSION, 1),
+                _ => command_status(&mut host, READ_LOCAL_VERSION, 1),
+            }
+            assert_eq!(host.diagnostics().local_version_after_patch, None);
+            assert_eq!(host.diagnostics().failure, None);
+            let features = HciOpcode::new(4, 3);
+            assert_eq!(next_hci(&mut host).0, features);
+            complete(&mut host, features, &[0; 8]);
+            assert_eq!(host.diagnostics().simple_pairing_supported, Some(false));
+            assert_eq!(next_hci(&mut host).0, HciOpcode::new(3, 0x45));
+        }
+    }
+
     #[test]
     fn capable_adapter_restores_ssp_after_patch_reset_before_page_scan() {
         assert!(ready_after_patch(true).diagnostics().simple_pairing);
