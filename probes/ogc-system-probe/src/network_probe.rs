@@ -708,6 +708,71 @@ fn exercise_udp_pair(logger: &mut ProbeLogger, sender: i32, receiver: i32) {
             && peer.sin_port == destination.sin_port
             && peer.sin_addr.s_addr == destination.sin_addr.s_addr,
     );
+    probe_udp_large_datagrams(logger, sender, receiver, &source, &destination);
+}
+
+fn probe_udp_large_datagrams(
+    logger: &mut ProbeLogger,
+    sender: i32,
+    receiver: i32,
+    source: &network::SockaddrIn,
+    destination: &network::SockaddrIn,
+) {
+    const LEN: usize = 4097;
+    let payload = (0..LEN)
+        .map(|i| (i % 251) as u8)
+        .collect::<alloc::vec::Vec<_>>();
+    let mut response = alloc::vec![0xa5; LEN + 1];
+    let mut poll = [network::PollFd {
+        fd: receiver,
+        events: network::POLLIN,
+        revents: 0,
+    }];
+    for connected in [false, true] {
+        if connected && network::connect_addr(sender, destination) != 0 {
+            logger.record("UDP large connected write stays in one datagram", false);
+            return;
+        }
+        let sent = if connected {
+            network::write_slice(sender, &payload)
+        } else {
+            network::send_to_slice(sender, &payload, 0, destination)
+        };
+        let mut peer = network::SockaddrIn::default();
+        let received = if sent == LEN as i32 && udp_readable(receiver) {
+            network::recv_from_slice(receiver, &mut response, 0, &mut peer)
+        } else {
+            -1
+        };
+        let empty = network::poll_slice(&mut poll, 0) == 0;
+        let label = if connected {
+            "UDP large connected write stays in one datagram"
+        } else {
+            "UDP large sendto stays in one datagram"
+        };
+        let passed = sent == LEN as i32
+            && received == LEN as i32
+            && response[..LEN] == payload
+            && response[LEN] == 0xa5
+            && peer.sin_port == source.sin_port
+            && peer.sin_addr.s_addr == source.sin_addr.s_addr
+            && empty;
+        logger.record_with_detail(
+            label,
+            passed,
+            &alloc::format!("send={sent}, receive={received}, queue_empty={empty}"),
+        );
+        if !passed {
+            return;
+        }
+    }
+    let oversized = alloc::vec![0; 32 * 1024 + 1];
+    let rejected = network::write_slice(sender, &oversized);
+    logger.record_with_detail(
+        "UDP oversized datagram is rejected without sending fragments",
+        rejected == -122 && network::poll_slice(&mut poll, 0) == 0,
+        &alloc::format!("write={rejected}"),
+    );
 }
 
 fn probe_wireless_scan(logger: &mut ProbeLogger) {
@@ -1064,7 +1129,8 @@ fn probe_short_wii_sockaddr(logger: &mut ProbeLogger) {
 
 fn probe_cleanup_before_init(logger: &mut ProbeLogger) {
     network::deinit();
-    network::wc24_cleanup();
+    let cleanup = network::wc24_cleanup();
+    logger.note_i32("WC24 cleanup before init result", cleanup);
     logger.record("network cleanup before init", network::get_status() == -100);
 }
 

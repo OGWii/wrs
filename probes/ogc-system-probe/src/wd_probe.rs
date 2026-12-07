@@ -13,6 +13,67 @@ fn scan_parameters() -> wd::ScanParameters {
     wd::default_scan_parameters()
 }
 
+#[cfg(feature = "dolphin-automation")]
+#[path = "../../../crates/services/ogc-wd/src/scan_settle.rs"]
+mod scan_settle;
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_settle_wait(raw_scan: i32) -> bool {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use ogc_lwp::{ThreadHandle, sys as lwp};
+    const STACK_BYTES: usize = 16 * 1024;
+    #[repr(align(32))]
+    struct Stack([u8; STACK_BYTES]);
+    static mut STACK: Stack = Stack([0; STACK_BYTES]);
+    static RAN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn peer(_: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
+        RAN.store(true, Ordering::Release);
+        core::ptr::null_mut()
+    }
+
+    RAN.store(false, Ordering::Release);
+    let mut raw = lwp::LWP_THREAD_NULL;
+    // SAFETY: The focused probe runs once, joins its peer, and provides a
+    // dedicated static stack. Lower-priority work needs the scan to block.
+    let thread = unsafe {
+        ThreadHandle::create(
+            &mut raw,
+            Some(peer),
+            core::ptr::null_mut(),
+            core::ptr::addr_of_mut!(STACK.0).cast(),
+            STACK_BYTES as u32,
+            32,
+        )
+    };
+    let started = lwp::now_ticks();
+    let already_ran = RAN.load(Ordering::Acquire);
+    // Isolate the actual production settle path from the IOS ioctl. The
+    // synthetic success response cannot independently yield to the peer.
+    let published_after_peer = core::cell::Cell::new(false);
+    let status = scan_settle::finish_scan(0, lwp::TICKS_PER_SECOND, lwp::sleep_ticks, || {
+        published_after_peer.set(RAN.load(Ordering::Acquire));
+    });
+    let elapsed = lwp::now_ticks().wrapping_sub(started);
+    let ran_before_return = RAN.load(Ordering::Acquire);
+    let joined = thread.is_ok_and(|thread| thread.join().is_ok());
+    let settled = status == 0
+        && joined
+        && !already_ran
+        && ran_before_return
+        && published_after_peer.get()
+        && elapsed >= lwp::TICKS_PER_SECOND.div_ceil(10);
+    ogc_system::report(format_args!(
+        "SDK_WD_SETTLE ok={} raw_scan={} lower_peer={} minimum_met={} ticks={}\n",
+        u8::from(settled),
+        raw_scan,
+        u8::from(ran_before_return && !already_ran),
+        u8::from(elapsed >= lwp::TICKS_PER_SECOND.div_ceil(10)),
+        elapsed,
+    ));
+    settled
+}
+
 pub fn run(logger: &mut ProbeLogger) {
     logger.section("WIRELESS DRIVER API PROBE");
 
@@ -33,6 +94,11 @@ pub fn run(logger: &mut ProbeLogger) {
     // SAFETY: The parameters and buffer are live, writable, and large enough for the call.
     let raw_scan =
         unsafe { wd::scan(&mut parameters, raw_buffer.as_mut_ptr(), BUFFER_SIZE as u16) };
+    #[cfg(feature = "dolphin-automation")]
+    logger.record(
+        "WD settle helper sleeps 100 ms and runs a lower-priority peer",
+        probe_settle_wait(raw_scan),
+    );
     logger.record(
         "WD raw scan succeeds with a valid result count",
         raw_scan == 0 && scan_count_is_valid(&raw_buffer),

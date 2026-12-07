@@ -14,6 +14,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 mod ios_socket_flags;
 mod socket_option_reply;
+#[cfg(any(target_arch = "powerpc", test))]
+mod socket_send;
 pub use ios_socket_flags::option_to_ios;
 
 macro_rules! powerpc_return {
@@ -422,12 +424,12 @@ mod wii_backend {
     static SOCKET_NONBLOCK: [AtomicBool; MAX_SOCKETS] =
         [const { AtomicBool::new(false) }; MAX_SOCKETS];
 
-    struct RecvBuffer {
+    struct AlignedSocketBuffer {
         ptr: *mut u8,
         layout: Layout,
     }
 
-    impl RecvBuffer {
+    impl AlignedSocketBuffer {
         fn new(size: usize) -> Result<Self, i32> {
             let layout = Layout::from_size_align(size, 32).map_err(|_| IPC_ENOMEM)?;
             let ptr = unsafe { alloc_zeroed(layout) };
@@ -443,7 +445,7 @@ mod wii_backend {
         }
     }
 
-    impl Drop for RecvBuffer {
+    impl Drop for AlignedSocketBuffer {
         fn drop(&mut self) {
             unsafe { dealloc(self.ptr, self.layout) };
         }
@@ -595,47 +597,48 @@ mod wii_backend {
         result
     }
 
-    fn ioctlv_sendto(data: *const c_void, len: i32, params: &mut SendToParams) -> i32 {
+    fn send_stream(data: &[u8], submit: impl FnMut(&[u8]) -> i32) -> i32 {
+        let mut message = Aligned([0u8; MAX_SEND_BLOCK]);
+        crate::socket_send::send_stream(data, &mut message.0, submit)
+    }
+
+    fn ioctlv_sendto(data: &[u8], params: SendToParams) -> i32 {
         let fd = match top_fd() {
             Ok(fd) => fd,
             Err(error) => return error,
         };
-        let mut message = Aligned([0u8; MAX_SEND_BLOCK]);
-        let aligned_params = Aligned(*params);
+        let aligned_params = Aligned(params);
         let params_bytes = unsafe {
             core::slice::from_raw_parts(
                 (&aligned_params.0 as *const SendToParams).cast::<u8>(),
                 size_of::<SendToParams>(),
             )
         };
-        let mut sent = 0usize;
-        while sent < len as usize {
-            let block = ((len as usize) - sent).min(MAX_SEND_BLOCK);
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.cast::<u8>().add(sent),
-                    message.0.as_mut_ptr(),
-                    block,
-                );
-            }
-            let result = fd.ioctlv(
+        let submit = |message: &[u8]| {
+            fd.ioctlv(
                 IOCTLV_SO_SENDTO,
                 2,
-                [
-                    IoctlvEntry::In(&message.0[..block]),
-                    IoctlvEntry::In(params_bytes),
-                ],
-            );
-            if result <= 0 || result as usize > block {
-                return if sent == 0 {
-                    result.min(0)
-                } else {
-                    sent as i32
+                [IoctlvEntry::In(message), IoctlvEntry::In(params_bytes)],
+            )
+        };
+        let datagram = socket_idx(params.socket as i32).is_some_and(|index| {
+            (SOCKET_TYPE[index].load(Ordering::Acquire) as u32 & !FLAG_MASK) == SOCK_DGRAM as u32
+        });
+        if datagram {
+            crate::socket_send::send_datagram(data, |bytes| {
+                // This length is capped by send_datagram, and staging lives
+                // off the caller's stack for the synchronous IOS transfer.
+                let mut staging = match AlignedSocketBuffer::new(bytes.len()) {
+                    Ok(buffer) => buffer,
+                    Err(error) => return error,
                 };
-            }
-            sent += result as usize;
+                let staging = staging.as_mut_slice(bytes.len());
+                staging.copy_from_slice(bytes);
+                submit(staging)
+            })
+        } else {
+            send_stream(data, submit)
         }
-        sent as i32
     }
 
     fn ioctlv_recvfrom_block(
@@ -1109,7 +1112,7 @@ mod wii_backend {
 
         let total_len = len as usize;
         let first_block = total_len.min(MAX_RECV_BLOCK);
-        let mut message = match RecvBuffer::new(first_block) {
+        let mut message = match AlignedSocketBuffer::new(first_block) {
             Ok(buffer) => buffer,
             Err(error) => return error,
         };
@@ -1203,7 +1206,8 @@ mod wii_backend {
                 );
             }
         }
-        ioctlv_sendto(data, size, &mut params)
+        let bytes = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size as usize) };
+        ioctlv_sendto(bytes, params)
     }
 
     /// # Safety

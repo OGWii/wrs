@@ -140,13 +140,16 @@ pub struct IeHdr {
 }
 
 #[cfg(target_arch = "powerpc")]
+mod scan_settle;
+
+#[cfg(target_arch = "powerpc")]
 mod runtime {
     use super::*;
     use core::ptr::copy_nonoverlapping;
     use core::sync::atomic::{AtomicI32, Ordering};
 
     use ogc_ipc::{FileDescriptor, IoctlvEntry, open_file};
-    use ogc_system_sys::sys_time;
+    use ogc_lwp_sys::{TICKS_PER_SECOND, sleep_ticks};
 
     const IOCTLV_NCD_LOCK: i32 = 0x01;
     const IOCTLV_NCD_UNLOCK: i32 = 0x02;
@@ -227,16 +230,6 @@ mod runtime {
                 (value as *mut T).cast::<u8>(),
                 core::mem::size_of::<T>(),
             )
-        }
-    }
-
-    #[inline]
-    fn scan_settle_delay() {
-        const TB_TICKS_PER_MILLISECOND: u64 = 60_750;
-        let start = unsafe { sys_time() };
-        let delay = 100 * TB_TICKS_PER_MILLISECOND;
-        while (unsafe { sys_time() }).wrapping_sub(start) < delay {
-            core::hint::spin_loop();
         }
     }
 
@@ -413,14 +406,10 @@ mod runtime {
                     IoctlvEntry::Out(&mut scan_slice[..buffsize as usize]),
                 ],
             );
-            if rc < 0 {
-                return rc;
-            }
-            scan_settle_delay();
-            unsafe {
+            // Match libogc's 100 ms usleep, but preserve immediate I/O errors.
+            super::scan_settle::finish_scan(rc, TICKS_PER_SECOND, sleep_ticks, || unsafe {
                 copy_nonoverlapping(scan_slice.as_ptr(), buff, buffsize as usize);
-            }
-            0
+            })
         }
     }
 

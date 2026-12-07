@@ -7,7 +7,9 @@ license.workspace = true
 [dependencies]
 ogc-ipc = { path = "../../core/ogc-ipc" }
 ogc-sys = { path = "../../abi/ogc-sys" }
-ogc-system-sys = { path = "../../core/ogc-system-sys" }
+
+[target.'cfg(target_arch = "powerpc")'.dependencies]
+ogc-lwp-sys = { path = "../../core/ogc-lwp-sys" }
 
 [lib]
 path = "src/lib.rs"

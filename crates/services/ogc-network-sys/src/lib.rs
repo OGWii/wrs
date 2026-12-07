@@ -396,7 +396,6 @@ mod wii_backend {
     const IOCTL_SO_STARTUP: i32 = 0x1f;
     const IOCTL_SO_POLL: i32 = 0x0b;
     const GETHOSTBYNAME_IOCTL: i32 = 0x11;
-    const WC24_CLEANUP_PATH: &[u8] = b"/dev/net/kd/request\0";
     const WC24_CLEANUP_IOCTL: i32 = 7;
     const MAX_TRACKED_SOCKETS: usize = 128;
     const MAX_INIT_RETRIES: usize = 32;
@@ -413,13 +412,9 @@ mod wii_backend {
     const ETIMEDOUT: i32 = 110;
     static SOCKET_NONBLOCK: [AtomicBool; MAX_TRACKED_SOCKETS] =
         [const { AtomicBool::new(false) }; MAX_TRACKED_SOCKETS];
-    static WC24_CLEANUP_LOCK: AtomicBool = AtomicBool::new(false);
 
     #[repr(align(32))]
     struct HostEntBuffer([u8; 0x460]);
-
-    #[repr(align(32))]
-    struct Wc24CleanupBuffer([u8; 0x20]);
 
     #[repr(align(32))]
     struct NetworkStartupBuffer([u8; 0x20]);
@@ -465,7 +460,6 @@ mod wii_backend {
     const _: () = assert!(size_of::<GetInterfaceOptIpRoute>() == 24);
 
     static mut HOSTENT_BUFFER: HostEntBuffer = HostEntBuffer([0; 0x460]);
-    static mut WC24_CLEANUP_BUFFER: Wc24CleanupBuffer = Wc24CleanupBuffer([0; 0x20]);
 
     fn wait_network_startup_retry() {
         let delay = NET_STARTUP_RETRY_DELAY_MS * TB_TICKS_PER_MILLISECOND;
@@ -490,8 +484,6 @@ mod wii_backend {
         }
         ip_addr
     }
-
-    struct CleanupGuard;
 
     struct NetDeinitGuard;
 
@@ -587,24 +579,6 @@ mod wii_backend {
             }
             Err(_) if is_aborted() => Err(-ENETDOWN),
             result => result,
-        }
-    }
-
-    impl CleanupGuard {
-        fn lock() -> Self {
-            while WC24_CLEANUP_LOCK
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                core::hint::spin_loop();
-            }
-            Self
-        }
-    }
-
-    impl Drop for CleanupGuard {
-        fn drop(&mut self) {
-            WC24_CLEANUP_LOCK.store(false, Ordering::Release);
         }
     }
 
@@ -1085,26 +1059,16 @@ mod wii_backend {
     }
 
     pub fn net_wc24cleanup() -> i32 {
-        let _guard = CleanupGuard::lock();
-        let Ok(path) = core::ffi::CStr::from_bytes_with_nul(WC24_CLEANUP_PATH) else {
-            return SOCKET_ERROR;
-        };
-        let fd = match open_file(path, 0) {
-            Ok(fd) => fd,
-            Err(rc) => return rc,
-        };
-        let cleanup = unsafe {
-            core::slice::from_raw_parts_mut(
-                core::ptr::addr_of_mut!(WC24_CLEANUP_BUFFER.0).cast::<u8>(),
-                0x20,
-            )
-        };
-        cleanup.fill(0);
-        let result = fd.ioctl(
-            WC24_CLEANUP_IOCTL,
-            IoctlBuffers::from_slices(None, Some(cleanup)),
-        );
-        finish_file_operation(fd, result)
+        super::ipc_cleanup::wc24_cleanup(
+            || open_file(c"/dev/net/kd/request", 0),
+            |fd, output| {
+                fd.ioctl(
+                    WC24_CLEANUP_IOCTL,
+                    IoctlBuffers::from_slices(None, Some(output)),
+                )
+            },
+            FileDescriptor::close,
+        )
     }
 
     /// # Safety
