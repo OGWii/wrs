@@ -65,6 +65,10 @@ impl WiiHidHost {
     pub fn switch_calibration(&self, slot: usize) -> Option<switch::SwitchCalibration> {
         self.protocol.switch_calibration(slot)
     }
+    /// Supply read-only Wii Remote identities from the platform's pairing configuration.
+    pub fn set_saved_wii_remotes(&mut self, addresses: &[BluetoothAddress]) {
+        self.protocol.set_saved_wii_remotes(addresses);
+    }
     /// Load a paired controller key from the platform's persistent store.
     pub fn load_link_key(&mut self, address: BluetoothAddress, key: [u8; 16]) {
         self.protocol.load_link_key(address, key);

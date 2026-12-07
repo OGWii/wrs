@@ -273,6 +273,10 @@ enum SearchMode {
     WiiGuest,
 }
 
+// BT.DINF records at most ten registered Remotes and four active Remotes.
+const MAX_SAVED_WII_REMOTES: usize = 14;
+const EMPTY_ADDRESS: BluetoothAddress = BluetoothAddress::new([0; 6]);
+
 /// One host owns HCI event routing, pairing, channel setup, and HID reports.
 pub struct HidHost {
     diagnostic: HostDiagnostics,
@@ -283,6 +287,7 @@ pub struct HidHost {
     command: Option<PendingCommand>,
     local_address: BluetoothAddress,
     keys: [Option<StoredLinkKey>; LINK_KEY_CAPACITY],
+    saved_wii_remotes: [BluetoothAddress; MAX_SAVED_WII_REMOTES],
     acl_credits: u16,
     acl_capacity: u16,
     acl_size: usize,
@@ -339,6 +344,7 @@ impl HidHost {
             command: None,
             local_address: BluetoothAddress::new([0; 6]),
             keys: [None; LINK_KEY_CAPACITY],
+            saved_wii_remotes: [EMPTY_ADDRESS; MAX_SAVED_WII_REMOTES],
             acl_credits: 0,
             acl_capacity: 0,
             acl_size: 0,
@@ -383,9 +389,18 @@ impl HidHost {
     /// Reset HCI state while retaining the active key cache.
     pub fn reset_preserving_keys(&mut self) {
         let keys = self.keys;
+        let saved_wii_remotes = self.saved_wii_remotes;
         *self = Self::new();
         self.keys = keys;
+        self.saved_wii_remotes = saved_wii_remotes;
     }
+    /// Replace saved Wii Remote classification hints. These are not link keys.
+    pub fn set_saved_wii_remotes(&mut self, addresses: &[BluetoothAddress]) {
+        self.saved_wii_remotes.fill(EMPTY_ADDRESS);
+        let count = addresses.len().min(self.saved_wii_remotes.len());
+        self.saved_wii_remotes[..count].copy_from_slice(&addresses[..count]);
+    }
+
     /// Add a link key loaded from the platform's persistent pairing store.
     pub fn load_link_key(&mut self, address: BluetoothAddress, key: [u8; 16]) {
         self.save_key(address, key, LinkKeyOrigin::Registered);
@@ -1157,6 +1172,9 @@ impl HidHost {
                 let guest_pairing =
                     self.diagnostic.searching && self.search_mode == SearchMode::WiiGuest;
                 let existing_slot = self.slot_address(address);
+                let saved_wii_remote = !guest_pairing
+                    && address != EMPTY_ADDRESS
+                    && self.saved_wii_remotes.contains(&address);
                 let acceptable_device = if guest_pairing {
                     // Inquiry results start an outgoing link. Accept a guest
                     // request only when no link for this address is pending.
@@ -1164,7 +1182,8 @@ impl HidHost {
                 } else {
                     // Registered peers can advertise a different class during
                     // reconnect. libogc identifies those Remotes by address.
-                    ClassOfDevice::new(class_of_device).likely_game_controller()
+                    saved_wii_remote
+                        || ClassOfDevice::new(class_of_device).likely_game_controller()
                         || existing_slot.is_some()
                         || self
                             .keys
@@ -1183,13 +1202,22 @@ impl HidHost {
                     let link = self.links[slot].as_mut().unwrap();
                     link.incoming = true;
                     link.guest_pairing = guest_pairing;
+                    if saved_wii_remote {
+                        // Like libogc, trust BT.DINF for classification, not for
+                        // authentication. Do not put a radio name lookup on the
+                        // registered Remote's inbound HID handshake path.
+                        link.family = ControllerFamily::WiiRemote;
+                        link.naming = false;
+                    }
                     let mut params = address.bytes.to_vec();
                     // libogc accepts as master and listens for the peer's HID
                     // channel requests instead of starting competing requests.
                     params.push(0);
                     self.queue_hci(HciOpcode::ACCEPT_CONNECTION_REQUEST, &params);
                     self.diagnostic.connection_attempts += 1;
-                    self.request_name(address, 1, 0);
+                    if !saved_wii_remote {
+                        self.request_name(address, 1, 0);
+                    }
                 } else {
                     let mut params = address.bytes.to_vec();
                     params.push(0x0d);
@@ -1203,6 +1231,11 @@ impl HidHost {
             } => {
                 if let Some(slot) = self.slot_address(address) {
                     let link = self.links[slot].as_mut().unwrap();
+                    if !link.naming {
+                        // A previously discovered peer can reconnect while a
+                        // name lookup is outstanding. Ignore that stale result.
+                        return;
+                    }
                     if status == 0 {
                         link.family = ControllerFamily::from_name(name);
                     }
@@ -2579,6 +2612,57 @@ mod tests {
         assert_eq!(host.diagnostics().connections, 0);
         command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+    }
+
+    #[test]
+    fn saved_wii_remote_reconnects_without_lookup_but_requires_authentication() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        host.set_saved_wii_remotes(&[address]);
+        host.load_link_key(address, [0x9a; 16]);
+
+        host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 0, 4, 0x48, 1], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+        command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+
+        // Registered identity is enough for classification, but no key is
+        // sent until requested and no ready event precedes authentication.
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+        command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+        host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
+        let (op, params) = next_hci(&mut host);
+        assert_eq!(op, HciOpcode::LINK_KEY_REQUEST_REPLY);
+        assert_eq!(&params[6..], &[0x9a; 16]);
+        complete(&mut host, op, &address.bytes);
+
+        configure_peer_channel(&mut host, 0x11, 0x40, 0x50);
+        configure_peer_channel(&mut host, 0x13, 0x41, 0x51);
+        assert!(host.next_event().is_none());
+        host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected {
+                family: ControllerFamily::WiiRemote,
+                ..
+            })
+        ));
+        assert_eq!(host.diagnostics().link_key_matches, 1);
+    }
+
+    #[test]
+    fn saved_remote_identity_is_not_a_key_and_survives_adapter_restart() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        host.set_saved_wii_remotes(&[address]);
+        host.reset_preserving_keys();
+        assert!(host.saved_wii_remotes.contains(&address));
+        host.diagnostic.stage = HostStage::Ready;
+
+        host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_NEG_REPLY);
+        assert_eq!(host.diagnostics().link_key_misses, 1);
     }
 
     #[test]

@@ -48,6 +48,8 @@ struct GuestConfigCell(UnsafeCell<MaybeUninit<conf::ConfPadGuests>>);
 unsafe impl Sync for GuestConfigCell {}
 static GUEST_CONFIG: GuestConfigCell = GuestConfigCell(UnsafeCell::new(MaybeUninit::uninit()));
 static GUEST_CONFIG_READY: AtomicBool = AtomicBool::new(false);
+static GUEST_CONFIG_PERSISTABLE: AtomicBool = AtomicBool::new(false);
+static GUEST_CONFIG_DIRTY: AtomicBool = AtomicBool::new(false);
 const BT_WORKER_STACK_BYTES: usize = 32 * 1024;
 const DISCONNECT_WAIT_POLLS: usize = 3_000;
 const DISCONNECT_POLL_TICKS: u64 = lwp::TICKS_PER_SECOND / 20_000;
@@ -123,24 +125,23 @@ fn guest_at_mut(guests: &mut conf::ConfPadGuests, index: usize) -> &mut conf::Co
     }
 }
 
-fn load_paired_keys() -> Result<conf::ConfPadGuests, i32> {
-    let init = conf::init();
-    if init < 0 && init != conf::CONF_ENOTINIT {
-        return Err(init);
-    }
+fn load_guest_keys() -> Option<conf::ConfPadGuests> {
     let mut guests = conf::ConfPadGuests::default();
-    let result = conf::get_pad_guest_devices(&mut guests);
-    if result < 0 {
-        return Err(result);
+    if conf::get_pad_guest_devices(&mut guests) < 0 || guests.num_guests > BT_GUEST_SLOTS as u8 {
+        // Guest records are not used for a previously registered Remote's
+        // primary keys; those come from the adapter's own persistent store.
+        return None;
     }
-    Ok(guests)
+    Some(guests)
 }
 
-fn store_volatile_guests(guests: conf::ConfPadGuests) {
+fn store_volatile_guests(guests: Option<conf::ConfPadGuests>) {
     let _guard = ServiceGuard(lwp::critical_enter());
     unsafe {
-        (*GUEST_CONFIG.0.get()).write(guests);
+        (*GUEST_CONFIG.0.get()).write(guests.unwrap_or_default());
     }
+    GUEST_CONFIG_PERSISTABLE.store(guests.is_some(), Ordering::Relaxed);
+    GUEST_CONFIG_DIRTY.store(false, Ordering::Relaxed);
     GUEST_CONFIG_READY.store(true, Ordering::Release);
 }
 
@@ -182,6 +183,7 @@ fn save_registered_remote(address: bt::BluetoothAddress, name: [u8; 64]) -> Resu
             guests.guests.copy_within(index + 1..count, index);
             guests.guests[count - 1] = conf::ConfPadGuestDevice::default();
             guests.num_guests -= 1;
+            GUEST_CONFIG_DIRTY.store(true, Ordering::Relaxed);
         }
     })
 }
@@ -206,6 +208,7 @@ fn record_guest_pairing(address: bt::BluetoothAddress, key: [u8; 16]) -> Result<
             };
             guests.num_guests = guests.num_guests.saturating_add(1).min(4);
         }
+        GUEST_CONFIG_DIRTY.store(true, Ordering::Relaxed);
     })
 }
 
@@ -2317,19 +2320,23 @@ pub(crate) fn init() -> i32 {
             BT_HOST_READY.store(true, Ordering::Release);
         }
     }
-    let paired_keys = match load_paired_keys() {
-        Ok(guests) => guests,
-        Err(_) => return WPAD_ERR_BADCONF as i32,
-    };
-    if paired_keys.num_guests > BT_GUEST_SLOTS as u8 {
-        return WPAD_ERR_BADCONF as i32;
-    }
+    let _ = conf::init();
+    let paired_keys = load_guest_keys();
+    // Startup is read-only. In particular, don't stage a cleared BT.CDIF that
+    // an unrelated SYSCONF save could write to NAND during this session.
     store_volatile_guests(paired_keys);
-    if conf::set_pad_guest_devices(None) < 0 {
-        return WPAD_ERR_BADCONF as i32;
-    }
+    let mut pads = conf::ConfPads::default();
+    // A missing or unsupported BT.DINF must not take down generic Bluetooth
+    // or emulated controllers. An empty table keeps the original inquiry path.
+    let saved_remotes = if conf::get_pad_devices(&mut pads) >= 0 {
+        crate::registered_remote::saved_wii_remotes(&pads)
+    } else {
+        crate::registered_remote::saved_wii_remotes(&conf::ConfPads::default())
+    };
     match with_host(|host| {
         host.start(now_ms())?;
+        host.set_saved_wii_remotes(&saved_remotes);
+        let paired_keys = paired_keys.unwrap_or_default();
         for index in 0..usize::from(paired_keys.num_guests.min(BT_GUEST_SLOTS as u8)) {
             let guest = guest_at(&paired_keys, index);
             if guest.bdaddr != [0; 6] {
@@ -2452,9 +2459,14 @@ pub(crate) fn shutdown() -> i32 {
         return error;
     }
     // BTE_Close is synchronous in libogc. Rust starts its asynchronous adapter
-    // close above, then commits the same guest list before publishing disabled
-    // WPAD state. Keep a save error visible, but finish the shutdown cleanup.
+    // close above, then commits a changed and validated guest list before
+    // publishing disabled WPAD state. Never overwrite an unreadable record.
     let save_result = with_volatile_guests(|guests| {
+        if !GUEST_CONFIG_PERSISTABLE.load(Ordering::Relaxed)
+            || !GUEST_CONFIG_DIRTY.load(Ordering::Relaxed)
+        {
+            return 0;
+        }
         let set_result = conf::set_pad_guest_devices(Some(guests));
         if set_result < 0 {
             return set_result;
