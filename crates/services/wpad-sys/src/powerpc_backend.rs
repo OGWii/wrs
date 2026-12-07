@@ -1123,6 +1123,33 @@ pub(crate) fn control_speaker_if_present(slot_idx: usize, enable: bool) -> i32 {
     control_speaker(slot_idx, enable)
 }
 
+/// Restore controllers to their resting output without dropping acknowledgments
+/// needed by a setup or extension transaction.
+pub(super) fn restore_remote_output(slot_idx: usize) -> i32 {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    let Some(idle) = with_slot(slot_idx, |slot| {
+        slot.initial_handshake.is_complete()
+            && !slot.expansion_handshake_active
+            && slot.command_queue.active().is_none()
+            && !slot.wii_u_pro
+    }) else {
+        return WPAD_ERR_NO_CONTROLLER as i32;
+    };
+    if !slot_is_wii_remote(slot_idx) || !idle || super::speaker_stream_pending(slot_idx as i32) {
+        return WPAD_ERR_NOT_READY as i32;
+    }
+    // The service guard prevents IRQ/poll publication between the flush and
+    // submitting resting state. The output queue's normal ACK path is used.
+    if super::flush(slot_idx as i32) < 0 || rumble(slot_idx, false) != WPAD_ERR_NONE as i32 {
+        return WPAD_ERR_TRANSFER as i32;
+    }
+    let mut led = wii_remote_led_command(slot_idx);
+    if !send_wii_raw_command(slot_idx, &mut led) || !refresh_wii_remote_reporting(slot_idx) {
+        return WPAD_ERR_TRANSFER as i32;
+    }
+    WPAD_ERR_NONE as i32
+}
+
 pub(crate) fn rumble_if_present(slot_idx: usize, enabled: bool) -> i32 {
     if !slot_is_wii_remote(slot_idx) {
         return WPAD_ERR_NONE as i32;

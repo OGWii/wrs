@@ -125,6 +125,14 @@ impl<T> SpinLock<T> {
         }
     }
 
+    fn try_lock(&self) -> Option<SpinGuard<'_, T>> {
+        if !FAT_MUTEX_READY.load(Ordering::Acquire) {
+            return None;
+        }
+        let mutex = fat_mutex();
+        (lwp::mutex_try_lock(mutex) == lwp::LWP_SUCCESSFUL).then(|| SpinGuard { lock: self, mutex })
+    }
+
     fn lock(&self) -> SpinGuard<'_, T> {
         let mutex = fat_mutex();
         if lwp::mutex_lock(mutex) != lwp::LWP_SUCCESSFUL {
@@ -1150,6 +1158,20 @@ fn volume_statistics_from_fields(
         total_bytes: total_blocks.checked_mul(fragment_size)?,
         available_bytes: available_blocks.checked_mul(fragment_size)?,
     })
+}
+
+/// Usable byte capacity and read-only status from the already mounted
+/// geometry. Never scan the FAT, read media, or wait on an active transfer.
+pub fn try_mounted_capacity(mount_name: &CStr) -> Option<(u64, bool)> {
+    let key = normalize_lookup_name(mount_name)?;
+    let mounts = MOUNTS.try_lock()?;
+    let registered = mounts.get(&key)?;
+    let mount = registered.mount.try_lock()?;
+    if !registered.registered || !mount.is_online() {
+        return None;
+    }
+    let bytes = u64::from(mount.cluster_size()) * u64::from(mount.cluster_count);
+    Some((bytes, mount.read_only))
 }
 
 /// Return total and available bytes for a mounted volume path, such as `sd:/`.
@@ -2938,8 +2960,8 @@ fn write_file_bytes(
     bytes: &[u8],
     partial_error: &mut Option<FatError>,
 ) -> Result<usize, FatError> {
-    // A writable handle may change its own cluster chain.
-    file_state.read_cursor = read_cursor::ReadCursor::default();
+    // An exclusive writable handle extends its own chain without moving
+    // cached clusters. Truncation resets the cursor separately.
     if file_state.position > file_state.size {
         let mut remaining = file_state.position - file_state.size;
         file_state.position = file_state.size;
@@ -2962,10 +2984,18 @@ fn write_file_bytes(
         let offset = file_state.position;
         let cluster_index = offset / cluster_size;
         let within_cluster = offset % cluster_size;
+        if cluster_index > mount.cluster_count {
+            return Err(FatError::Io);
+        }
+        let cursor = &mut file_state.read_cursor;
         let cluster = file_transfer::allocation(
             &mut file_state.start_cluster,
             &mut file_state.dirty,
-            |start| mount.nth_cluster(start, cluster_index, true),
+            |start| {
+                cursor.resolve_writable(start, cluster_index, |anchor, distance| {
+                    mount.nth_cluster(anchor, distance, true)
+                })
+            },
         )?;
         let cluster_sector = mount.cluster_to_sector(cluster)?;
         let sector_delta = within_cluster / mount.bytes_per_sector as u32;

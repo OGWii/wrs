@@ -1611,6 +1611,27 @@ pub fn scan_pads() -> i32 {
     }
     read_pending(WPAD_CHAN_ALL, None)
 }
+/// Clear pending input and reassert rumble-off, player LED, and the active
+/// reporting/IR setup. Busy, disconnected, or unsupported controllers are
+/// left alone; this never disconnects or edits pairing keys.
+pub fn restore_remote_output(chan: i32) -> i32 {
+    let Some(slot) = valid_chan(chan) else {
+        return WPAD_ERR_BAD_CHANNEL as i32;
+    };
+    if cfg!(target_arch = "powerpc") {
+        return powerpc_backend::restore_remote_output(slot);
+    }
+    if !wpad_host_compatibility_enabled()
+        || unsafe { probe(chan, core::ptr::null_mut()) } != WPAD_ERR_NONE as i32
+    {
+        return WPAD_ERR_NOT_READY as i32;
+    }
+    if flush(chan) < 0 {
+        return WPAD_ERR_TRANSFER as i32;
+    }
+    rumble(chan, 0)
+}
+
 pub fn rumble(chan: i32, status: i32) -> i32 {
     if chan == WPAD_CHAN_ALL {
         if cfg!(target_arch = "powerpc") {

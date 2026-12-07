@@ -4418,6 +4418,36 @@ pub unsafe fn cancel_interrupt_in_async(
     result
 }
 
+/// Return cached IOS USB v5 device-change data without opening USB
+/// descriptors, waiting for a reply, or falling back to legacy IOS IO.
+pub fn cached_v5_device_list(output: &mut [UsbDeviceEntry], hid_only: bool) -> Result<usize, i32> {
+    let mut count = 0;
+    let mut sampled = false;
+    for host in [HostKind::Vendor, HostKind::Hid] {
+        if (hid_only && matches!(host, HostKind::Vendor))
+            || !host.detected().load(Ordering::Acquire)
+        {
+            continue;
+        }
+        let snapshot = with_usb_v5_host_events(host, |state| {
+            if state.unavailable_status().is_some() {
+                return None;
+            }
+            // The host event lock serializes list publication and copying.
+            Some((state.snapshot().len(), unsafe { *host.devices() }))
+        });
+        if let Ok(Some((len, entries))) = snapshot {
+            let n = len
+                .min(entries.len())
+                .min(output.len().saturating_sub(count));
+            output[count..count + n].copy_from_slice(&entries[..n]);
+            count += n;
+            sampled = true;
+        }
+    }
+    if sampled { Ok(count) } else { Err(IPC_ENOENT) }
+}
+
 /// # Safety
 ///
 /// `descr_buffer` and `cnt_descr` must be valid writable pointers when non-null.

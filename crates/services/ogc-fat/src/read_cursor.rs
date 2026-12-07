@@ -1,4 +1,4 @@
-//! Per-open read cursor. The FAT chain remains the source of truth.
+//! Per-open sequential FAT cursor. The FAT chain remains the source of truth.
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct ReadCursor {
@@ -24,6 +24,22 @@ impl ReadCursor {
         let cluster = walk(start, skip)?;
         *self = Self { index, cluster };
         Ok(cluster)
+    }
+
+    /// Allocate the start separately so a later allocation error cannot
+    /// lose the directory entry's ownership of the first cluster.
+    pub(crate) fn resolve_writable<E>(
+        &mut self,
+        first: &mut u32,
+        index: u32,
+        mut walk: impl FnMut(&mut u32, u32) -> Result<u32, E>,
+    ) -> Result<u32, E> {
+        if *first == 0 {
+            walk(first, 0)?;
+        }
+        self.resolve(*first, index, |mut anchor, distance| {
+            walk(&mut anchor, distance)
+        })
     }
 }
 
@@ -62,6 +78,56 @@ mod tests {
                 Ok::<_, ()>(6)
             }),
             Ok(6)
+        );
+    }
+    #[test]
+    fn sequential_writes_keep_the_root_and_continue_from_the_previous_cluster() {
+        let mut cursor = ReadCursor::default();
+        let mut first = 0;
+        let mut calls = alloc::vec::Vec::new();
+        let mut walk = |start: &mut u32, distance: u32| {
+            calls.push((*start, distance));
+            if *start == 0 {
+                *start = 2;
+            }
+            let chain = [2, 11, 5, 20];
+            let from = chain.iter().position(|value| value == start).unwrap();
+            Ok::<_, ()>(chain[from + distance as usize])
+        };
+        for (index, expected) in [(0, 2), (0, 2), (1, 11), (2, 5), (1, 11), (3, 20)] {
+            assert_eq!(
+                cursor.resolve_writable(&mut first, index, &mut walk),
+                Ok(expected)
+            );
+            assert_eq!(first, 2);
+        }
+        assert_eq!(
+            calls,
+            [(0, 0), (2, 0), (2, 0), (2, 1), (11, 1), (2, 1), (11, 2)]
+        );
+    }
+
+    #[test]
+    fn failure_after_allocating_the_root_preserves_the_start_for_cleanup() {
+        let mut cursor = ReadCursor::default();
+        let mut first = 0;
+        let attempt = cursor.resolve_writable(&mut first, 3, |start, distance| {
+            if *start == 0 {
+                *start = 17;
+                Ok(17)
+            } else {
+                assert_eq!((*start, distance), (17, 3));
+                Err("media removed")
+            }
+        });
+        assert_eq!(attempt, Err("media removed"));
+        assert_eq!(first, 17);
+        assert_eq!(
+            cursor.resolve_writable(&mut first, 0, |start, distance| {
+                assert_eq!((*start, distance), (17, 0));
+                Ok::<_, ()>(17)
+            }),
+            Ok(17)
         );
     }
 }
