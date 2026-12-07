@@ -211,6 +211,10 @@ pub struct AuthenticationTrace {
     pub source: AuthenticationFailureSource,
     pub step: PairingStep,
     pub simple_pairing: bool,
+    /// Local controller feature bit, or None before a feature read.
+    pub simple_pairing_supported: Option<bool>,
+    /// The adapter acknowledged our PIN reply, not necessarily the remote peer.
+    pub pin_reply_acknowledged: bool,
 }
 
 /// One bounded diagnostic for an unsuccessful connection attempt. No
@@ -259,6 +263,8 @@ pub struct HostDiagnostics {
     pub failed_opcode: Option<HciOpcode>,
     pub hci_status: Option<u8>,
     pub simple_pairing: bool,
+    /// Local controller feature bit, or None before a feature read.
+    pub simple_pairing_supported: Option<bool>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outgoing {
@@ -317,6 +323,7 @@ struct Link {
     failure_recorded: bool,
     duplicate_connection: Option<DuplicateLinkSource>,
     pairing_step: PairingStep,
+    pin_reply_acknowledged: bool,
     name_after_acl: Option<(u8, u16)>,
     channels: HidL2capState,
     deadline: u64,
@@ -345,6 +352,7 @@ impl Link {
             failure_recorded: false,
             duplicate_connection: None,
             pairing_step: PairingStep::None,
+            pin_reply_acknowledged: false,
             name_after_acl: None,
             channels: HidL2capState::new(),
             deadline: now + CONNECT_TIMEOUT_MS,
@@ -500,6 +508,7 @@ impl HidHost {
                 failed_opcode: None,
                 hci_status: None,
                 simple_pairing: false,
+                simple_pairing_supported: None,
             },
             links: core::array::from_fn(|_| None),
             hci: VecDeque::new(),
@@ -718,6 +727,11 @@ impl HidHost {
         params.push(1);
         self.queue_hci(HciOpcode::new(3, 0x0d), &params);
     }
+    fn read_local_features(&mut self) {
+        self.diagnostic.stage = HostStage::Features;
+        self.queue_hci(HciOpcode::new(4, 3), &[]);
+    }
+
     fn continue_after_pairing(&mut self) {
         if self.patch_applied {
             self.continue_post_patch_configuration();
@@ -759,7 +773,11 @@ impl HidHost {
                 self.queue_hci(HciOpcode::new(ogf, ocf), params);
             }
             AdapterPatchAction::Reconfigure => {
+                // The adapter patch just completed an HCI Reset. Its earlier
+                // pairing configuration is no longer authoritative.
                 self.patch_applied = true;
+                self.diagnostic.simple_pairing = false;
+                self.diagnostic.simple_pairing_supported = None;
                 self.diagnostic.stage = HostStage::BufferSize;
                 self.queue_hci(HciOpcode::new(4, 5), &[]);
             }
@@ -1134,6 +1152,10 @@ impl HidHost {
                     .map_or(PairingStep::None, |link| link.pairing_step)
             }),
             simple_pairing: self.diagnostic.simple_pairing,
+            simple_pairing_supported: self.diagnostic.simple_pairing_supported,
+            pin_reply_acknowledged: self.links[slot]
+                .as_ref()
+                .is_some_and(|link| link.pin_reply_acknowledged),
         }
     }
 
@@ -1386,6 +1408,13 @@ impl HidHost {
                     self.command_failed(opcode, status, command.authentication_handle);
                     return;
                 }
+                if opcode == HciOpcode::PIN_CODE_REQUEST_REPLY
+                    && let Some(address) = command.peer_address
+                    && params == address.bytes
+                    && let Some(slot) = self.slot_address(address)
+                {
+                    self.links[slot].as_mut().unwrap().pin_reply_acknowledged = true;
+                }
                 if params.first() == Some(&1)
                     && let Some(address) = command.stored_key_address
                     && let Some(slot) = self.slot_address(address)
@@ -1427,8 +1456,12 @@ impl HidHost {
                             self.fail(Failure::Protocol);
                             return;
                         }
-                        self.setup_step = 0;
-                        self.configure_next();
+                        if self.patch_applied {
+                            self.read_local_features();
+                        } else {
+                            self.setup_step = 0;
+                            self.configure_next();
+                        }
                     }
                     (HostStage::Address, HciOpcode::READ_BD_ADDR) => {
                         if params.len() != 6 {
@@ -1436,8 +1469,7 @@ impl HidHost {
                             return;
                         }
                         self.local_address.bytes.copy_from_slice(params);
-                        self.diagnostic.stage = HostStage::Features;
-                        self.queue_hci(HciOpcode::new(4, 3), &[]);
+                        self.read_local_features();
                     }
                     (HostStage::Configure, _) => {
                         self.setup_step += 1;
@@ -1453,7 +1485,9 @@ impl HidHost {
                             self.fail(Failure::Protocol);
                             return;
                         }
-                        if params[6] & 0x08 != 0 {
+                        let supported = params[6] & 0x08 != 0;
+                        self.diagnostic.simple_pairing_supported = Some(supported);
+                        if supported {
                             // Core 5.4 §7.3.1: reset enables bits 0–44 only.
                             // Preserve those and enable our three SSP events:
                             // IO Capability Request, User Confirmation Request,
@@ -1807,6 +1841,7 @@ impl HidHost {
                     return;
                 };
                 self.note_pairing(address, PairingStep::LegacyPin);
+                self.links[slot].as_mut().unwrap().pin_reply_acknowledged = false;
                 // BTE pin_req selects the peer address for guest (1+2) pairing
                 // and the adapter address for normal pairing. Keep the mode
                 // on the link so ending inquiry does not change an active PIN.
@@ -3072,7 +3107,14 @@ mod tests {
         assert!(host.next_outgoing(COMMAND_TIMEOUT_MS).is_none());
     }
     fn ready() -> HidHost {
+        ready_after_patch(false)
+    }
+
+    fn ready_after_patch(supports_ssp: bool) -> HidHost {
         let mut host = awaiting_patch_start();
+        // Simulate pairing being enabled before the vendor patch reset.
+        host.diagnostic.simple_pairing = true;
+        host.diagnostic.simple_pairing_supported = Some(true);
         let vendor_start = HciOpcode::new(0x3f, 0x4f);
         let vendor_continue = HciOpcode::new(0x3f, 0x4c);
         let (opcode, params) = next_hci(&mut host);
@@ -3091,6 +3133,33 @@ mod tests {
         complete(&mut host, HciOpcode::RESET, &[]);
         assert_eq!(next_hci(&mut host).0, HciOpcode::new(4, 5));
         complete(&mut host, HciOpcode::new(4, 5), &[64, 0, 0, 8, 0, 0, 0]);
+        assert!(!host.diagnostics().simple_pairing);
+        assert_eq!(host.diagnostics().simple_pairing_supported, None);
+        let features = HciOpcode::new(4, 3);
+        assert_eq!(next_hci(&mut host).0, features);
+        let mut mask = [0; 8];
+        mask[6] = if supports_ssp { 8 } else { 0 };
+        complete(&mut host, features, &mask);
+        assert_eq!(
+            host.diagnostics().simple_pairing_supported,
+            Some(supports_ssp)
+        );
+        if supports_ssp {
+            let event_mask = HciOpcode::new(3, 1);
+            assert_eq!(
+                next_hci(&mut host),
+                (
+                    event_mask,
+                    alloc::vec![0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0x25, 0]
+                )
+            );
+            complete(&mut host, event_mask, &[]);
+            let mode = HciOpcode::new(3, 0x56);
+            assert_eq!(next_hci(&mut host), (mode, alloc::vec![1]));
+            assert!(!host.diagnostics().simple_pairing);
+            complete(&mut host, mode, &[]);
+        }
+        assert_eq!(host.diagnostics().simple_pairing, supports_ssp);
         for (opcode, expected_params) in [
             (HciOpcode::new(3, 0x45), &[1][..]),
             (HciOpcode::new(3, 0x47), &[1][..]),
@@ -3124,6 +3193,18 @@ mod tests {
         assert!(host.adapter_patch.is_complete());
         host
     }
+    #[test]
+    fn capable_adapter_restores_ssp_after_patch_reset_before_page_scan() {
+        assert!(ready_after_patch(true).diagnostics().simple_pairing);
+    }
+
+    #[test]
+    fn legacy_adapter_never_gets_ssp_setup_after_patch_reset() {
+        let diagnostics = ready_after_patch(false).diagnostics();
+        assert_eq!(diagnostics.simple_pairing_supported, Some(false));
+        assert!(!diagnostics.simple_pairing);
+    }
+
     fn configured(family: ControllerFamily) -> HidHost {
         let mut host = ready();
         let slot = host
@@ -3475,8 +3556,37 @@ mod tests {
                     source: AuthenticationFailureSource::AuthenticationComplete,
                     step,
                     simple_pairing: false,
+                    simple_pairing_supported: Some(false),
+                    pin_reply_acknowledged: with_legacy_pin,
                 })
             );
+        }
+    }
+
+    #[test]
+    fn pin_reply_ack_requires_a_successful_completion_for_the_same_peer() {
+        for (status, reply, expected) in [
+            (0, [6, 5, 4, 3, 2, 1], true),
+            (0, [1, 2, 3, 4, 5, 6], false),
+            (0x0c, [6, 5, 4, 3, 2, 1], false),
+        ] {
+            let mut host = inbound_remote_awaiting_authentication();
+            command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+            host.receive_event(&[0x16, 6, 6, 5, 4, 3, 2, 1], 0);
+            let (opcode, _) = next_hci(&mut host);
+            assert_eq!(opcode, HciOpcode::PIN_CODE_REQUEST_REPLY);
+            let [low, high] = opcode.raw().to_le_bytes();
+            let mut event = alloc::vec![0x0e, 10, 1, low, high, status];
+            event.extend_from_slice(&reply);
+            host.receive_event(&event, 0);
+            host.receive_event(&[0x06, 3, 0x06, 1, 0], 0);
+            let trace = host
+                .diagnostics()
+                .last_connection_failure
+                .unwrap()
+                .authentication
+                .unwrap();
+            assert_eq!(trace.pin_reply_acknowledged, expected);
         }
     }
 
@@ -3518,7 +3628,9 @@ mod tests {
                 Some(AuthenticationTrace {
                     source,
                     step,
-                    simple_pairing: true
+                    simple_pairing: true,
+                    simple_pairing_supported: Some(false),
+                    pin_reply_acknowledged: false,
                 })
             );
         }
@@ -3555,7 +3667,9 @@ mod tests {
                 Some(AuthenticationTrace {
                     source,
                     step: PairingStep::None,
-                    simple_pairing: false
+                    simple_pairing: false,
+                    simple_pairing_supported: Some(false),
+                    pin_reply_acknowledged: false,
                 })
             );
             assert_eq!(
