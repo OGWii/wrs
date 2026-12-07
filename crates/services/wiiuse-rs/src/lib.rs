@@ -39,5 +39,6 @@ pub use read_assembly::{ReadAssembly, ReadFragmentResult};
 pub use status::RemoteStatusReport;
 
 pub use initial_handshake::{
-    HandshakeAction, InitialHandshake, InitialHandshakeError, WII_U_PRO_EXPANSION_ID,
+    HandshakeAction, InitialHandshake, InitialHandshakeError, StatusReporting,
+    WII_U_PRO_EXPANSION_ID,
 };

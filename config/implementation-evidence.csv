@@ -1135,12 +1135,12 @@ wiikeyboard-sys,src/lib.rs,set_led,1390,hardware,hardware-probe,probes/ogc-syste
 wiikeyboard-sys,src/lib.rs,start_worker_before_stdin_install,1485,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
 wiikeyboard-sys,src/lib.rs,toggle_led,1413,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
 wpad-sys,src/lib.rs,init,856,hardware,hardware-probe,probes/ogc-system-probe/src/wpad_probe.rs,run
-wiiuse-rs,src/initial_handshake.rs,new,47,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,remote_without_expansion_reads_calibration_before_ready
-wiiuse-rs,src/initial_handshake.rs,status_report,54,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,standard_remote_reads_expansion_id_then_calibration
-wiiuse-rs,src/initial_handshake.rs,expansion_id,71,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,standard_remote_reads_expansion_id_then_calibration
-wiiuse-rs,src/initial_handshake.rs,calibration_complete,85,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,standard_remote_reads_expansion_id_then_calibration
-wiiuse-rs,src/initial_handshake.rs,retry,94,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,invalid_order_is_returned_and_failed_request_can_retry
-wiiuse-rs,src/initial_handshake.rs,is_complete,101,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,remote_without_expansion_reads_calibration_before_ready
+wiiuse-rs,src/initial_handshake.rs,new,58,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,remote_without_expansion_reads_calibration_before_ready
+wiiuse-rs,src/initial_handshake.rs,status_report,65,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,standard_remote_reads_expansion_id_then_calibration
+wiiuse-rs,src/initial_handshake.rs,expansion_id,82,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,standard_remote_reads_expansion_id_then_calibration
+wiiuse-rs,src/initial_handshake.rs,calibration_complete,96,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,standard_remote_reads_expansion_id_then_calibration
+wiiuse-rs,src/initial_handshake.rs,retry,105,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,invalid_order_is_returned_and_failed_request_can_retry
+wiiuse-rs,src/initial_handshake.rs,is_complete,127,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,remote_without_expansion_reads_calibration_before_ready
 wiiuse-rs,src/adapter_patch.rs,new,75,protocol,host-test,crates/services/wiiuse-rs/src/adapter_patch.rs,adapter_patch_uses_exact_payloads_and_command_order
 wiiuse-rs,src/adapter_patch.rs,start,80,protocol,host-test,crates/services/wiiuse-rs/src/adapter_patch.rs,adapter_patch_uses_exact_payloads_and_command_order
 wiiuse-rs,src/adapter_patch.rs,command_complete,89,protocol,host-test,crates/services/wiiuse-rs/src/adapter_patch.rs,adapter_patch_uses_exact_payloads_and_command_order
@@ -3364,3 +3364,4 @@ ogc-std-runtime,src/lib.rs,initialize,69,compatibility-forwarder,hardware-probe,
 ogc-controller,src/roster.rs,slots,24,protocol,host-test,crates/services/ogc-controller/src/roster.rs,wired_ports_are_reserved_before_wireless_joins,roster.slots
 ogc-controller,src/roster.rs,sync_presence,29,protocol,host-test,crates/services/ogc-controller/src/roster.rs,hotplug_evicts_only_the_wireless_player_in_that_port,roster.sync_presence
 ogc-controller,src/roster.rs,update,56,protocol,host-test,crates/services/ogc-controller/src/roster.rs,a_full_wired_roster_has_no_wireless_slot,roster.update
+wiiuse-rs,src/initial_handshake.rs,status_reporting,112,protocol,host-test,crates/services/wiiuse-rs/src/initial_handshake.rs,bare_remote_applies_reporting_after_each_connection

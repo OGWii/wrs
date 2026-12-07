@@ -13,8 +13,8 @@ use ogc_lwp_driver as lwp;
 use wiiuse_rs::{
     AckCompletion, BalanceBoardCalibration, CommandEnqueue, CommandTag, ExpansionSetup,
     ExpansionSetupAction, HandshakeAction, InitialHandshake, InitialHandshakeError,
-    NunchukCalibration, RemoteStatusReport, WII_COMMAND_MAX_BYTES, WiiCommandQueue,
-    encode_wii_read_command, encode_wii_write_command,
+    NunchukCalibration, RemoteStatusReport, StatusReporting, WII_COMMAND_MAX_BYTES,
+    WiiCommandQueue, encode_wii_read_command, encode_wii_write_command,
 };
 
 use crate::{
@@ -363,6 +363,7 @@ struct ControllerSlot {
     closed_hid_channels: u8,
     attachment_present: bool,
     ir_enabled: bool,
+    reporting_configured: bool,
 }
 
 #[derive(Copy, Clone)]
@@ -424,6 +425,7 @@ impl ControllerSlot {
             closed_hid_channels: 0,
             attachment_present: false,
             ir_enabled: false,
+            reporting_configured: false,
         }
     }
 
@@ -1471,43 +1473,42 @@ fn sync_ir_config(slot_idx: usize) {
     }
 }
 
-fn refresh_wii_remote_reporting(slot_idx: usize) -> bool {
-    let Some(fmt) = WPAD_FORMAT
-        .get(slot_idx)
-        .map(|fmt| fmt.load(Ordering::Acquire))
-    else {
-        return false;
-    };
+fn wii_reporting_format(slot_idx: usize) -> Option<(i32, bool)> {
+    let fmt = WPAD_FORMAT.get(slot_idx)?.load(Ordering::Acquire);
     let has_expansion = slot_is_wii_remote(slot_idx)
         && unsafe { WPAD_DATA_STATE[slot_idx].exp.type_ != WPAD_EXP_NONE as i32 };
+    Some((fmt, has_expansion))
+}
+
+fn send_wii_report_type(slot_idx: usize, fmt: i32, has_expansion: bool) -> bool {
     let Some((continuous, report_type)) = report_type_for_format(fmt, has_expansion) else {
         return false;
     };
-    let mut report_cmd = [WM_CMD_REPORT_TYPE, 0x00, report_type];
-    report_cmd[1] = if continuous { 0x04 } else { 0x00 };
-    if report_cmd.len() > 1 {
-        report_cmd[1] |= 0x02;
-    }
-    if !send_wii_raw_command(slot_idx, &mut report_cmd) {
-        return false;
-    }
+    let flags = if continuous { 0x06 } else { 0x02 };
+    send_wii_raw_command(slot_idx, &mut [WM_CMD_REPORT_TYPE, flags, report_type])
+}
 
-    let wants_ir = fmt == WPAD_FMT_BTNS_ACC_IR;
-    if wants_ir {
-        if !enable_wii_ir(slot_idx, has_expansion) {
-            return false;
-        }
-    } else if !disable_wii_ir(slot_idx) {
+fn refresh_wii_remote_reporting(slot_idx: usize) -> bool {
+    let Some((fmt, has_expansion)) = wii_reporting_format(slot_idx) else {
+        return false;
+    };
+    let configured = if fmt == WPAD_FMT_BTNS_ACC_IR {
+        enable_wii_ir(slot_idx, has_expansion)
+    } else {
+        disable_wii_ir(slot_idx)
+    };
+    // The setup queues a status request. Like Wiiuse, reselect the input
+    // mode in that status handler after the camera has switched mode.
+    if !configured {
         return false;
     }
-    true
+    with_slot_mut(slot_idx, |slot| slot.reporting_configured = true).is_some()
 }
 
 fn enable_wii_ir(slot_idx: usize, has_expansion: bool) -> bool {
     let wii_u_pro = with_slot(slot_idx, |slot| slot.wii_u_pro).unwrap_or(false);
     if wii_u_pro {
-        let _ = request_wii_status(slot_idx);
-        return true;
+        return request_wii_status(slot_idx);
     }
     sync_ir_config(slot_idx);
     let sensitivity = ir_sensitivity_blocks(current_ir_sensitivity());
@@ -1533,7 +1534,9 @@ fn enable_wii_ir(slot_idx: usize, has_expansion: bool) -> bool {
     ) {
         return false;
     }
-    let _ = request_wii_status(slot_idx);
+    if !request_wii_status(slot_idx) {
+        return false;
+    }
     with_slot_mut(slot_idx, |slot| {
         slot.ir_enabled = true;
     });
@@ -1550,7 +1553,9 @@ fn disable_wii_ir(slot_idx: usize) -> bool {
             return false;
         }
     }
-    let _ = request_wii_status(slot_idx);
+    if !request_wii_status(slot_idx) {
+        return false;
+    }
     with_slot_mut(slot_idx, |slot| {
         slot.ir_enabled = false;
     });
@@ -1647,6 +1652,7 @@ fn initialize_wii_remote(slot_idx: usize) -> bool {
         slot.pending_read = PendingReadKind::None;
         slot.expansion_handshake_active = false;
         slot.ir_enabled = false;
+        slot.reporting_configured = false;
     })
     .is_some()
     {
@@ -1679,11 +1685,14 @@ fn handle_wii_status_report(slot_idx: usize, report: &[u8]) -> bool {
 
     let mut needs_init = false;
     let mut handshake_complete = false;
-    let mut attachment_changed = false;
+    let mut reporting = StatusReporting::Defer;
     let mut pending_read = PendingReadKind::None;
     let Some(()) = with_slot_mut(slot_idx, |slot| unsafe {
         slot.kind = ControllerKind::WiiRemote;
-        attachment_changed = slot.attachment_present != status.attachment;
+        let attachment_changed = slot.attachment_present != status.attachment;
+        reporting = slot
+            .initial_handshake
+            .status_reporting(slot.reporting_configured, attachment_changed);
         slot.attachment_present = status.attachment;
         slot.ir_enabled = status.ir;
         needs_init = !slot.wii_initialized;
@@ -1730,9 +1739,12 @@ fn handle_wii_status_report(slot_idx: usize, report: &[u8]) -> bool {
     if needs_expansion {
         return begin_expansion_handshake(slot_idx);
     }
-    // A reporting refresh requests status itself. Refresh only after an
-    // attachment change so the reply cannot start another setup sequence.
-    !attachment_changed || refresh_wii_remote_reporting(slot_idx)
+    match reporting {
+        StatusReporting::Defer => true,
+        StatusReporting::Configure => refresh_wii_remote_reporting(slot_idx),
+        StatusReporting::ReportType => wii_reporting_format(slot_idx)
+            .is_some_and(|(fmt, has_expansion)| send_wii_report_type(slot_idx, fmt, has_expansion)),
+    }
 }
 
 fn handle_wii_read_report(slot_idx: usize, report: &[u8]) -> bool {
@@ -2280,7 +2292,10 @@ pub(crate) fn set_data_format(chan: i32, fmt: i32) -> i32 {
     if result != WPAD_ERR_NONE as i32 || !connected {
         return result;
     }
-    if slot_is_wii_remote(chan) && !refresh_wii_remote_reporting(chan) {
+    if slot_is_wii_remote(chan)
+        && with_slot(chan, |slot| slot.initial_handshake.is_complete()).unwrap_or(false)
+        && !refresh_wii_remote_reporting(chan)
+    {
         return WPAD_ERR_TRANSFER as i32;
     }
     WPAD_ERR_NONE as i32

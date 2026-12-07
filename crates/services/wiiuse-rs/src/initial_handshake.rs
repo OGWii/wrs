@@ -17,6 +17,17 @@ pub enum HandshakeAction {
     RefreshStatus,
 }
 
+/// Reporting work triggered by a status report after calibration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatusReporting {
+    /// The initial handshake still owns the connection.
+    Defer,
+    /// Apply the requested reporting format and IR camera setup.
+    Configure,
+    /// Reassert the report type without another status request.
+    ReportType,
+}
+
 /// Invalid report order for the initial handshake.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InitialHandshakeError {
@@ -97,6 +108,21 @@ impl InitialHandshake {
         }
     }
 
+    /// On every new connection, configure reporting even without an attachment change.
+    pub const fn status_reporting(
+        &self,
+        configured: bool,
+        attachment_changed: bool,
+    ) -> StatusReporting {
+        if !self.is_complete() {
+            StatusReporting::Defer
+        } else if !configured || attachment_changed {
+            StatusReporting::Configure
+        } else {
+            StatusReporting::ReportType
+        }
+    }
+
     /// Return whether the initial handshake completed.
     pub const fn is_complete(&self) -> bool {
         matches!(self.phase, Phase::Complete)
@@ -126,6 +152,43 @@ mod tests {
             Ok(HandshakeAction::RefreshStatus)
         );
         assert!(handshake.is_complete());
+    }
+
+    #[test]
+    fn bare_remote_applies_reporting_after_each_connection() {
+        // A fresh socket and a reconnect both begin with an empty slot;
+        // neither has ever reported an attachment change.
+        for _connection in 0..2 {
+            let mut handshake = InitialHandshake::new();
+            assert_eq!(
+                handshake.status_reporting(false, false),
+                StatusReporting::Defer
+            );
+            assert_eq!(
+                handshake.status_report(false),
+                Ok(HandshakeAction::ReadCalibration)
+            );
+            assert_eq!(
+                handshake.status_reporting(false, false),
+                StatusReporting::Defer
+            );
+            assert_eq!(
+                handshake.calibration_complete(),
+                Ok(HandshakeAction::RefreshStatus)
+            );
+            assert_eq!(
+                handshake.status_reporting(false, false),
+                StatusReporting::Configure
+            );
+            assert_eq!(
+                handshake.status_reporting(true, false),
+                StatusReporting::ReportType
+            );
+            assert_eq!(
+                handshake.status_reporting(true, true),
+                StatusReporting::Configure
+            );
+        }
     }
 
     #[test]
