@@ -577,6 +577,54 @@ static FAIL_READ: AtomicBool = AtomicBool::new(false);
 static FAIL_WRITE: AtomicBool = AtomicBool::new(false);
 static BATCH_FAULT_SEEN: AtomicBool = AtomicBool::new(false);
 
+// The FSInfo failure fixture is deliberately restricted to the writable,
+// synthetic Dolphin SD probe; ordinary real-device probes do not arm it.
+#[cfg(feature = "dolphin-automation")]
+use core::sync::atomic::AtomicU32;
+#[cfg(feature = "dolphin-automation")]
+static FSINFO_LBA: AtomicU32 = AtomicU32::new(u32::MAX);
+#[cfg(feature = "dolphin-automation")]
+static FSINFO_WRITES: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "dolphin-automation")]
+static FAIL_FSINFO_WRITE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "dolphin-automation")]
+fn fixture_fsinfo_lba() -> Option<u32> {
+    let mut sector = CardSector([0; SECTOR_BYTES]);
+    let read = WII_SD_INTERFACE.read_sectors?;
+    // The disposable fixture uses a sector-zero FAT32 filesystem.
+    if !unsafe { read(0, 1, sector.0.as_mut_ptr().cast()) } || &sector.0[82..90] != b"FAT32   " {
+        return None;
+    }
+    let reserved = u16::from_le_bytes([sector.0[14], sector.0[15]]);
+    let offset = u16::from_le_bytes([sector.0[48], sector.0[49]]);
+    (offset != 0 && offset < reserved).then_some(u32::from(offset))
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_fsinfo_after_teardown(logger: &mut ProbeLogger, lba: u32, after_shutdown: bool) {
+    let mut sector = CardSector([0; SECTOR_BYTES]);
+    let persisted = WII_SD_INTERFACE.read_sectors.is_some_and(|read| {
+        // Borrowed SD transport remains initialized after the FAT shutdown.
+        unsafe { read(lba, 1, sector.0.as_mut_ptr().cast()) }
+    }) && &sector.0[..4] == b"RRaA"
+        && &sector.0[0x1e4..0x1e8] == b"rrAa"
+        && sector.0[0x1e8..0x1ec] == [0xff; 4]
+        && sector.0[0x1fc..0x200] == [0, 0, 0x55, 0xaa];
+    logger.record(
+        "FAT32 dirty shutdown persists unknown FSInfo count",
+        after_shutdown && persisted,
+    );
+    let no_rewrite = after_shutdown
+        && mount_fault_sd()
+        && fat::shutdown_all().is_ok()
+        && FSINFO_WRITES.load(Ordering::Relaxed) == 2;
+    logger.record(
+        "FAT32 clean remount and shutdown do not rewrite FSInfo",
+        no_rewrite,
+    );
+}
+
 // Use the full payload to select the second data sector. FAT and directory
 // sector traffic must continue during the injected failure.
 unsafe extern "C" fn fault_read(lba: u32, count: u32, out: *mut c_void) -> bool {
@@ -606,6 +654,13 @@ unsafe extern "C" fn fault_read(lba: u32, count: u32, out: *mut c_void) -> bool 
 }
 
 unsafe extern "C" fn fault_write(lba: u32, count: u32, data: *const c_void) -> bool {
+    #[cfg(feature = "dolphin-automation")]
+    if count == 1 && lba == FSINFO_LBA.load(Ordering::Relaxed) {
+        FSINFO_WRITES.fetch_add(1, Ordering::Relaxed);
+        if FAIL_FSINFO_WRITE.swap(false, Ordering::Relaxed) {
+            return false;
+        }
+    }
     if count == 1 && FAIL_WRITE.load(Ordering::Relaxed)
         // SAFETY: The caller supplies one initialized 512-byte SD sector.
         && unsafe { data.cast::<[u8; SECTOR_BYTES]>().read() } == REJECTED_WRITE
@@ -696,7 +751,30 @@ fn probe_partial_io_on_sd(logger: &mut ProbeLogger) {
         persisted,
     );
     let removed = owned && (remounted || !unmounted) && fat::remove_file(FAULT_FILE).is_ok();
+    #[cfg(feature = "dolphin-automation")]
+    let fsinfo = fixture_fsinfo_lba();
+    #[cfg(feature = "dolphin-automation")]
+    if let Some(lba) = fsinfo {
+        FSINFO_WRITES.store(0, Ordering::Relaxed);
+        FSINFO_LBA.store(lba, Ordering::Relaxed);
+        FAIL_FSINFO_WRITE.store(true, Ordering::Relaxed);
+        let failure = removed
+            && fat::shutdown_all() == Err(fat::FatError::Io)
+            && !FAIL_FSINFO_WRITE.load(Ordering::Relaxed)
+            && FSINFO_WRITES.load(Ordering::Relaxed) == 1
+            && fat::is_mounted(FAULT_MOUNT);
+        logger.record(
+            "FAT32 FSInfo write failure retains the mounted volume for retry",
+            failure,
+        );
+        FAIL_FSINFO_WRITE.store(false, Ordering::Relaxed);
+    }
     let clean = fat::is_mounted(FAULT_MOUNT) && fat::shutdown_all().is_ok();
+    #[cfg(feature = "dolphin-automation")]
+    if let Some(lba) = fsinfo {
+        probe_fsinfo_after_teardown(logger, lba, clean);
+        FSINFO_LBA.store(u32::MAX, Ordering::Relaxed);
+    }
     let borrowed_preserved = clean
         && !fat::is_mounted(FAULT_MOUNT)
         && FAULT_SD.is_inserted.is_some_and(|inserted| {

@@ -10,6 +10,7 @@ extern crate alloc;
 mod entry_name;
 mod fat_error;
 mod file_transfer;
+mod fs_info;
 mod gpt;
 mod read_cursor;
 mod rename_transaction;
@@ -275,7 +276,7 @@ struct FatMount {
     fat_cache: RefCell<sector_cache::SectorCache>,
     directory_cache: RefCell<sector_cache::SectorCache<128>>,
     next_free_hint: u32,
-    last_alloc_cluster: u32,
+    fs_info: fs_info::FsInfo,
     fs_info_sector: Option<u32>,
     boot_label: [u8; 11],
     cwd_cluster: u32,
@@ -514,55 +515,35 @@ impl FatMount {
         Ok(())
     }
 
-    fn load_or_create_fs_info(&mut self) -> Result<(), FatError> {
+    fn load_fs_info(&mut self) -> Result<(), FatError> {
         let Some(sector) = self.fs_info_sector else {
             return Ok(());
         };
-        if self.fat_type != FatType::Fat32 {
-            return Ok(());
-        }
         let mut buffer = [0u8; MAX_SECTOR_BYTES];
         self.read_sector(sector, &mut buffer)?;
-        let valid = &buffer[0..4] == b"RRaA"
-            && &buffer[0x1e4..0x1e8] == b"rrAa"
-            && buffer[0x1fe] == 0x55
-            && buffer[0x1ff] == 0xaa;
-        if valid {
-            let free = u32::from_le_bytes(buffer[0x1e8..0x1ec].try_into().unwrap());
-            let last = u32::from_le_bytes(buffer[0x1ec..0x1f0].try_into().unwrap());
-            if last >= 2 && last <= self.cluster_count + 1 {
-                self.next_free_hint = last;
-                self.last_alloc_cluster = last;
-            }
-            // A valid cached free count is advisory. The Rust implementation
-            // still scans the FAT for statvfs/allocation correctness.
-            if free != 0 && free != u32::MAX {
-                return Ok(());
-            }
+        if let Some(hint) = self.fs_info.load(&buffer, self.cluster_count) {
+            self.next_free_hint = hint;
         }
-        if self.read_only {
-            return Ok(());
-        }
-        self.sync_fs_info()
+        Ok(())
     }
 
-    fn sync_fs_info(&mut self) -> Result<(), FatError> {
-        let Some(sector) = self.fs_info_sector else {
-            return Ok(());
-        };
-        if self.fat_type != FatType::Fat32 || self.read_only {
-            return Ok(());
-        }
-        let free_clusters = count_free_clusters(self)?;
-        let mut buffer = [0u8; MAX_SECTOR_BYTES];
-        buffer[0..4].copy_from_slice(b"RRaA");
-        buffer[0x1e4..0x1e8].copy_from_slice(b"rrAa");
-        buffer[0x1e8..0x1ec].copy_from_slice(&free_clusters.to_le_bytes());
-        buffer[0x1ec..0x1f0].copy_from_slice(&self.last_alloc_cluster.to_le_bytes());
-        buffer[0x1fe] = 0x55;
-        buffer[0x1ff] = 0xaa;
-        self.write_sector(sector, &buffer)?;
-        Ok(())
+    fn flush_for_teardown(&mut self) -> Result<(), FatError> {
+        let mut fs_info = core::mem::take(&mut self.fs_info);
+        let result = fs_info.finish(
+            self.next_free_hint,
+            self.cluster_count,
+            !self.read_only && self.fs_info_sector.is_some(),
+            |update| {
+                let sector = self.fs_info_sector.ok_or(FatError::Io)?;
+                let mut buffer = [0u8; MAX_SECTOR_BYTES];
+                self.read_sector(sector, &mut buffer)?;
+                update(&mut buffer);
+                self.write_sector(sector, &buffer)
+            },
+            || self.flush_transport(),
+        );
+        self.fs_info = fs_info;
+        result
     }
 
     fn read_fat_sector(&self, sector: u32, buffer: &mut [u8]) -> Result<(), FatError> {
@@ -624,7 +605,7 @@ impl FatMount {
         }
     }
 
-    fn write_fat_entry(&self, cluster: u32, value: u32) -> Result<(), FatError> {
+    fn write_fat_entry(&mut self, cluster: u32, value: u32) -> Result<(), FatError> {
         let fat_range = if self.mirror_fats {
             0..self.fat_count as u32
         } else {
@@ -687,6 +668,9 @@ impl FatMount {
                     self.read_sector(sector, &mut buffer)?;
                     let existing =
                         u32::from_le_bytes(buffer[offset..offset + 4].try_into().unwrap());
+                    // A failed multi-copy update may still have changed a
+                    // sector. Invalidate the advisory count before attempting it.
+                    self.fs_info.fat_entry_about_to_change(existing, value);
                     let encoded = (existing & 0xf000_0000) | value;
                     buffer[offset..offset + 4].copy_from_slice(&encoded.to_le_bytes());
                     self.write_sector(sector, &buffer)?;
@@ -732,7 +716,6 @@ impl FatMount {
                         self.write_fat_entry(prev, cluster)?;
                     }
                     self.next_free_hint = cluster.saturating_add(1);
-                    self.last_alloc_cluster = cluster;
                     return Ok(cluster);
                 }
             }
@@ -2104,11 +2087,7 @@ fn unmount_inner(name: &CStr) -> Result<(), FatError> {
             return Err(FatError::Busy);
         }
         if mount.is_online() {
-            // libfat persists FAT32 FSInfo during partition teardown. Fail
-            // loudly if metadata cannot be written rather than silently
-            // discarding the error.
-            mount.sync_fs_info()?;
-            mount.flush_transport()?;
+            mount.flush_for_teardown()?;
         }
         (mount.disc, registered.manage_transport)
     };
@@ -2179,9 +2158,9 @@ pub fn shutdown_all() -> Result<(), FatError> {
             return Err(FatError::Busy);
         }
         for registered in mounts.values() {
-            let mount = registered.mount.lock();
+            let mut mount = registered.mount.lock();
             if mount.is_online() {
-                mount.flush_transport()?;
+                mount.flush_for_teardown()?;
             }
         }
         let mut remove_error = None;
@@ -2523,14 +2502,14 @@ fn mount_fat_bpb(
         fat_cache: RefCell::new(sector_cache::SectorCache::default()),
         directory_cache: RefCell::new(sector_cache::SectorCache::default()),
         next_free_hint: 2,
-        last_alloc_cluster: 0,
+        fs_info: fs_info::FsInfo::default(),
         fs_info_sector,
         boot_label: parsed.boot_label,
         cwd_cluster: parsed.root_cluster,
         open_files: BTreeMap::new(),
         open_dirs: BTreeMap::new(),
     };
-    mount.load_or_create_fs_info()?;
+    mount.load_fs_info()?;
     Ok(mount)
 }
 
@@ -2689,8 +2668,8 @@ fn parse_bpb(sector: &[u8]) -> Result<ParsedBpb, FatError> {
             return Err(FatError::InvalidBootSector);
         }
         let fs_info = u16::from_le_bytes(sector[48..50].try_into().unwrap());
-        let fs_info = if fs_info == 0 { 1 } else { fs_info };
-        (root_cluster, active_fat, mirror_fats, Some(fs_info))
+        let fs_info = fs_info::reserved_sector(fs_info, reserved_sectors);
+        (root_cluster, active_fat, mirror_fats, fs_info)
     } else {
         if root_entry_count == 0 || fat16 == 0 {
             return Err(FatError::InvalidBootSector);

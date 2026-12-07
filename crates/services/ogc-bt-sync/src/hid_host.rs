@@ -2684,34 +2684,46 @@ mod tests {
         host.set_saved_wii_remotes(&[address]);
         host.load_link_key(address, [0x9a; 16]);
 
-        host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 0, 4, 0x48, 1], 0);
-        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
-        command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+        for cycle in 1..=2 {
+            host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 0, 4, 0x48, 1], 0);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+            command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
 
-        // Registered identity is enough for classification, but no key is
-        // sent until requested and no ready event precedes authentication.
-        assert!(host.next_outgoing(0).is_none());
-        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
-        assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
-        command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
-        host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
-        let (op, params) = next_hci(&mut host);
-        assert_eq!(op, HciOpcode::LINK_KEY_REQUEST_REPLY);
-        assert_eq!(&params[6..], &[0x9a; 16]);
-        complete(&mut host, op, &address.bytes);
+            // Registered identity is enough for classification, but no key is
+            // sent until requested and no ready event precedes authentication.
+            assert!(host.next_outgoing(0).is_none());
+            host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+            command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+            host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
+            let (op, params) = next_hci(&mut host);
+            assert_eq!(op, HciOpcode::LINK_KEY_REQUEST_REPLY);
+            assert_eq!(&params[6..], &[0x9a; 16]);
+            complete(&mut host, op, &address.bytes);
 
-        configure_peer_channel(&mut host, 0x11, 0x40, 0x50);
-        configure_peer_channel(&mut host, 0x13, 0x41, 0x51);
-        assert!(host.next_event().is_none());
-        host.receive_event(&[0x06, 3, 0, 1, 0], 0);
-        assert!(matches!(
-            host.next_event(),
-            Some(HidEvent::Connected {
-                family: ControllerFamily::WiiRemote,
-                ..
-            })
-        ));
-        assert_eq!(host.diagnostics().link_key_matches, 1);
+            configure_peer_channel(&mut host, 0x11, 0x40, 0x50);
+            configure_peer_channel(&mut host, 0x13, 0x41, 0x51);
+            assert!(host.next_event().is_none());
+            host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+            assert!(matches!(
+                host.next_event(),
+                Some(HidEvent::Connected {
+                    family: ControllerFamily::WiiRemote,
+                    ..
+                })
+            ));
+            assert_eq!(host.diagnostics().link_key_matches, cycle);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::WRITE_LINK_POLICY);
+            complete(&mut host, HciOpcode::WRITE_LINK_POLICY, &[]);
+            // Tear down the authenticated link before reusing the same address/
+            // handle. Its next connection must build both channels from scratch.
+            host.receive_event(&[0x05, 4, 0, 1, 0, 0x16], 0);
+            assert!(matches!(
+                host.next_event(),
+                Some(HidEvent::Disconnected { slot: 0, .. })
+            ));
+            assert!(!host.has_link(0));
+        }
     }
 
     #[test]

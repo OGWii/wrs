@@ -1,14 +1,21 @@
 //! Long-running Wii Remote stability check through the production input path.
-use crate::controller::{ControllerKind, ControllerManager, ControllerSource, ControllerState};
+use crate::controller::ControllerManager;
+#[cfg(any(test, not(feature = "dolphin-automation")))]
+use crate::controller::{ControllerKind, ControllerSource, ControllerState};
 use crate::probe_support::ProbeLogger;
+#[cfg(not(feature = "dolphin-automation"))]
 use alloc::format;
 use ogc_system as system;
 
+#[cfg(any(test, not(feature = "dolphin-automation")))]
 const PAIRING_WINDOW_SECONDS: u64 = 90;
+#[cfg(any(test, not(feature = "dolphin-automation")))]
 const HOLD_WINDOW_SECONDS: u64 = 180;
+#[cfg(any(test, not(feature = "dolphin-automation")))]
 const STATUS_INTERVAL_SECONDS: u64 = 15;
 const TICKS_PER_SECOND: u64 = 60_750_000;
 
+#[cfg(any(test, not(feature = "dolphin-automation")))]
 #[derive(Default)]
 struct StabilityCounts {
     scans: u32,
@@ -23,6 +30,7 @@ struct StabilityCounts {
     last_kind: Option<ControllerKind>,
 }
 
+#[cfg(any(test, not(feature = "dolphin-automation")))]
 impl StabilityCounts {
     fn observe(&mut self, remote: Option<ControllerState>) {
         self.scans = self.scans.saturating_add(1);
@@ -53,8 +61,135 @@ impl StabilityCounts {
     }
 }
 
+#[cfg(feature = "dolphin-automation")]
+pub fn run(logger: &mut ProbeLogger) {
+    use wpad_sys as wpad;
+    logger.section("EMULATED WII REMOTE RECONNECT");
+    let mut manager = ControllerManager::new();
+    manager.init();
+    let init = manager.enable_wpad();
+    let format = wpad::set_data_format(wpad::WPAD_CHAN_0, wpad::WPAD_FMT_BTNS_ACC_IR);
+    logger.record(
+        "WPAD start and preconnection IR format",
+        init == 0 && format == 0,
+    );
+
+    fn wait_until(
+        manager: &mut ControllerManager,
+        mut ready: impl FnMut(ogc_bt_sync::HostDiagnostics, crate::controller::RawInputFrame) -> bool,
+    ) -> bool {
+        let deadline = system::time().saturating_add(9 * TICKS_PER_SECOND);
+        while system::time() < deadline {
+            let frame = manager.scan_with_raw();
+            if ready(manager.bluetooth_diagnostics(), frame) {
+                return true;
+            }
+            crate::probe_support::wait_vsync();
+        }
+        false
+    }
+
+    fn pointer(frame: &crate::controller::RawInputFrame) -> Option<i32> {
+        frame.wpad_data[0].as_ref().and_then(|data| {
+            (data.err == wpad::WPAD_ERR_NONE
+                && data.ir.valid != 0
+                && data.data_present & wpad::WPAD_DATA_IR != 0)
+                .then_some(data.ir.x as i32)
+        })
+    }
+
+    system::report(format_args!("SDK_WPAD_RECONNECT aim cycle=0\n"));
+    let initial = wait_until(&mut manager, |_, frame| pointer(&frame).is_some());
+    logger.record("Initially connected Remote provides IR", initial);
+    system::report(format_args!(
+        "SDK_WPAD_RECONNECT initial_ir={}\n",
+        u8::from(initial)
+    ));
+    if !initial {
+        finish_bluetooth(logger, &mut manager);
+        return;
+    }
+    for cycle in 1..=2 {
+        let before = manager.bluetooth_diagnostics();
+        let request = wpad::disconnect(wpad::WPAD_CHAN_0);
+        let disconnected = request == 0
+            && wait_until(&mut manager, |diag, frame| {
+                // WPAD_Data returns a record even for a valid empty channel.
+                // Assert the normalized controller has gone and its IR is invalid.
+                diag.disconnects > before.disconnects
+                    && pointer(&frame).is_none()
+                    && !frame.snapshot.controllers().iter().any(|state| {
+                        state.source == crate::controller::ControllerSource::WiiBluetooth(0)
+                            && state.connected
+                    })
+            });
+        logger.record(
+            "WPAD disconnect removes the IR/controller sample",
+            disconnected,
+        );
+        system::report(format_args!(
+            "SDK_WPAD_RECONNECT disconnected cycle={cycle} ok={} request={request} hci_disconnects={}\n",
+            u8::from(disconnected),
+            manager
+                .bluetooth_diagnostics()
+                .disconnects
+                .saturating_sub(before.disconnects),
+        ));
+        if !disconnected {
+            break;
+        }
+
+        let mut initial_x = None;
+        let reconnected = wait_until(&mut manager, |diag, frame| {
+            if diag.connections > before.connections
+                && let Some(x) = pointer(&frame)
+            {
+                initial_x = Some(x);
+                return true;
+            }
+            false
+        });
+        logger.record(
+            "New HCI connection restores the Remote's IR reports",
+            reconnected,
+        );
+        system::report(format_args!(
+            "SDK_WPAD_RECONNECT linked cycle={cycle} ok={} x={}\n",
+            u8::from(reconnected),
+            initial_x.unwrap_or(-1),
+        ));
+        let Some(initial_x) = initial_x else { break };
+
+        let mut pressed = false;
+        let mut released = false;
+        let mut moved = false;
+        let controls = wait_until(&mut manager, |_, frame| {
+            pressed |= frame.wpad_buttons_down[0] & wpad::WPAD_BUTTON_A != 0;
+            released |= pressed && frame.wpad_buttons_up[0] & wpad::WPAD_BUTTON_A != 0;
+            moved |= pointer(&frame).is_some_and(|x| x.abs_diff(initial_x) > 100);
+            pressed && released && moved
+        });
+        logger.record(
+            "Reconnected Remote moves pointer and delivers A press/release",
+            controls,
+        );
+        system::report(format_args!(
+            "SDK_WPAD_RECONNECT controls cycle={cycle} ok={} moved={} pressed={} released={}\n",
+            u8::from(controls),
+            u8::from(moved),
+            u8::from(pressed),
+            u8::from(released),
+        ));
+        if !controls {
+            break;
+        }
+    }
+    finish_bluetooth(logger, &mut manager);
+}
+
 /// Check Remote discovery, continuous connection, and physical button input.
 /// The probe does not erase saved pairing data or request a disconnect.
+#[cfg(not(feature = "dolphin-automation"))]
 pub fn run(logger: &mut ProbeLogger) {
     logger.section("WII REMOTE CONNECTION HOLD TEST");
     logger.enable_activity_indicator();
@@ -152,6 +287,7 @@ pub fn run(logger: &mut ProbeLogger) {
     finish_bluetooth(logger, &mut manager);
 }
 
+#[cfg(any(test, not(feature = "dolphin-automation")))]
 fn is_wii_remote(state: &ControllerState) -> bool {
     matches!(state.source, ControllerSource::WiiBluetooth(_))
         && matches!(

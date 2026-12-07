@@ -33,6 +33,12 @@ const BLUETOOTH_SEARCH_RETRY_FRAMES: u32 = 60;
 const USB_REPORT_BYTES: usize = 64;
 const USB_HID_DESCRIPTOR_MAX_BYTES: usize = 4096;
 
+#[cfg(feature = "usb-hotplug-probe")]
+#[path = "usb_hotplug_probe.rs"]
+mod usb_hotplug_probe;
+#[cfg(feature = "usb-hotplug-probe")]
+pub use usb_hotplug_probe::{UsbHotplugProbeStage, run_usb_hotplug_probe};
+
 fn frame_deadline_reached(frame: u32, deadline: u32) -> bool {
     frame.wrapping_sub(deadline) < (u32::MAX / 2)
 }
@@ -330,6 +336,7 @@ struct UsbControllerBus {
     hotplug_gate: UsbHotplugGate,
     hotplug_entries: [usb::UsbDeviceEntry; 8],
     hotplug_cursor: usize,
+    hotplug_attempted: u8,
     hotplug_count: usize,
     next_close_slot: usize,
     close_failed: bool,
@@ -380,6 +387,7 @@ impl UsbControllerBus {
                 token: 0,
             }; 8],
             hotplug_cursor: 0,
+            hotplug_attempted: 0,
             hotplug_count: 0,
             next_close_slot: 0,
             close_failed: false,
@@ -432,7 +440,7 @@ impl UsbControllerBus {
                 if self.offload_hotplug {
                     self.hotplug_entries = entries;
                     self.hotplug_count = count;
-                    self.hotplug_cursor = 0;
+                    self.hotplug_attempted = 0;
                     self.retire_missing(&entries[..count]);
                 } else {
                     self.reconcile(&entries[..count]);
@@ -556,10 +564,17 @@ impl UsbControllerBus {
 
     fn next_open_job(&mut self) -> Option<UsbHotplugJob> {
         if self.enabled && self.hotplug_gate.allows_open() {
-            while self.hotplug_cursor < self.hotplug_count {
-                let entry = self.hotplug_entries[self.hotplug_cursor];
-                self.hotplug_cursor += 1;
-                if let Some(job) = self.open_job(entry) {
+            for offset in 0..self.hotplug_count {
+                let index = (self.hotplug_cursor + offset) % self.hotplug_count;
+                let bit = 1 << index;
+                if self.hotplug_attempted & bit == 0
+                    && let Some(job) = self.open_job(self.hotplug_entries[index])
+                {
+                    // Only actual open requests spend their retry. An entry
+                    // still blocked on its old handle or an idle report slot
+                    // must remain eligible when that owner drains.
+                    self.hotplug_attempted |= bit;
+                    self.hotplug_cursor = index + 1;
                     return Some(job);
                 }
             }
@@ -1535,6 +1550,7 @@ impl ControllerManager {
         if pause {
             self.clear_usb_discovery();
             self.usb.hotplug_cursor = 0;
+            self.usb.hotplug_attempted = 0;
             self.usb.hotplug_count = 0;
         }
     }
@@ -2004,29 +2020,7 @@ impl ControllerManager {
         if let Some(hook) = self.input_scan_hook {
             hook("USB POLL DONE");
         }
-        for slot in 0..MAX_USB_CONTROLLERS {
-            if let Some(error) = self.usb.errors[slot].take() {
-                self.source_errors[USB_SLOT_BASE + slot] = Some(error);
-            }
-            if let Some(error) = self.usb.trace_errors[slot].take() {
-                let destination = &mut self.source_errors[USB_SLOT_BASE + slot];
-                if destination.is_none() {
-                    *destination = Some(error);
-                }
-            }
-            if let Some(reason) = self.usb.reset_reasons[slot].take() {
-                if self.usb.devices[slot].gc_adapter {
-                    for port in 0..MAX_GAMECUBE_CONTROLLERS {
-                        self.reset_input(
-                            USB_GAMECUBE_SLOT_BASE + slot * MAX_GAMECUBE_CONTROLLERS + port,
-                            reason,
-                        );
-                    }
-                } else {
-                    self.reset_input(USB_SLOT_BASE + slot, reason);
-                }
-            }
-        }
+        self.drain_usb_transitions();
 
         let mut snapshot = ControllerSnapshot::empty();
         let mut seen = [false; MAX_CONTROLLERS];
@@ -2121,36 +2115,7 @@ impl ControllerManager {
             }
         }
 
-        for slot in 0..MAX_USB_CONTROLLERS {
-            let connected = self.usb.devices[slot].connected;
-            let state = self.usb.devices[slot].state;
-            if connected && self.usb.devices[slot].gc_adapter {
-                for port in 0..MAX_GAMECUBE_CONTROLLERS {
-                    let state = self.usb.devices[slot].gc_ports[port];
-                    if state.connected {
-                        let transition_slot =
-                            USB_GAMECUBE_SLOT_BASE + slot * MAX_GAMECUBE_CONTROLLERS + port;
-                        self.assign_with_transitions(
-                            &mut snapshot,
-                            &mut seen,
-                            transition_slot,
-                            state,
-                        );
-                        snapshot
-                            .set_metadata(state.source, self.usb.devices[slot].gc_metadata[port]);
-                        snapshot.set_connection(
-                            state.source,
-                            self.usb.devices[slot].gc_connections[port],
-                        );
-                    }
-                }
-                continue;
-            }
-            if connected && state.connected {
-                self.assign_with_transitions(&mut snapshot, &mut seen, USB_SLOT_BASE + slot, state);
-                snapshot.set_metadata(state.source, self.usb.devices[slot].metadata);
-            }
-        }
+        self.collect_usb_snapshot(&mut snapshot, &mut seen);
 
         let active_pair = if wpad_ready {
             self.active_joycon_pair()
@@ -2682,8 +2647,71 @@ impl ControllerManager {
             .position(|slot| slot.connected && slot.state.connected && slot.kind == kind)
     }
 
+    fn drain_usb_transitions(&mut self) {
+        for slot in 0..MAX_USB_CONTROLLERS {
+            if let Some(error) = self.usb.errors[slot].take() {
+                self.source_errors[USB_SLOT_BASE + slot] = Some(error);
+            }
+            if let Some(error) = self.usb.trace_errors[slot].take() {
+                let destination = &mut self.source_errors[USB_SLOT_BASE + slot];
+                if destination.is_none() {
+                    *destination = Some(error);
+                }
+            }
+            if let Some(reason) = self.usb.reset_reasons[slot].take() {
+                if self.usb.devices[slot].gc_adapter {
+                    for port in 0..MAX_GAMECUBE_CONTROLLERS {
+                        self.reset_input(
+                            USB_GAMECUBE_SLOT_BASE + slot * MAX_GAMECUBE_CONTROLLERS + port,
+                            reason,
+                        );
+                    }
+                } else {
+                    self.reset_input(USB_SLOT_BASE + slot, reason);
+                }
+            }
+        }
+    }
+
+    fn collect_usb_snapshot(
+        &mut self,
+        snapshot: &mut ControllerSnapshot,
+        seen: &mut [bool; MAX_CONTROLLERS],
+    ) {
+        for slot in 0..MAX_USB_CONTROLLERS {
+            let connected = self.usb.devices[slot].connected;
+            let state = self.usb.devices[slot].state;
+            if connected && self.usb.devices[slot].gc_adapter {
+                for port in 0..MAX_GAMECUBE_CONTROLLERS {
+                    let state = self.usb.devices[slot].gc_ports[port];
+                    if state.connected {
+                        let transition_slot =
+                            USB_GAMECUBE_SLOT_BASE + slot * MAX_GAMECUBE_CONTROLLERS + port;
+                        self.assign_with_transitions(snapshot, seen, transition_slot, state);
+                        snapshot
+                            .set_metadata(state.source, self.usb.devices[slot].gc_metadata[port]);
+                        snapshot.set_connection(
+                            state.source,
+                            self.usb.devices[slot].gc_connections[port],
+                        );
+                    }
+                }
+                continue;
+            }
+            if connected && state.connected {
+                self.assign_with_transitions(snapshot, seen, USB_SLOT_BASE + slot, state);
+                snapshot.set_metadata(state.source, self.usb.devices[slot].metadata);
+            }
+        }
+    }
+
     fn reset_input(&mut self, slot: usize, reason: ResetReason) {
-        if let Err(error) = self.transitions.reset(slot, reason) {
+        let result = if (USB_SLOT_BASE..BT_SLOT_BASE).contains(&slot) {
+            self.transitions.reset_actionable(slot, reason)
+        } else {
+            self.transitions.reset(slot, reason)
+        };
+        if let Err(error) = result {
             self.source_errors[slot] = Some(ControllerError {
                 source: ControllerSource::Unknown,
                 operation: "input reset",
@@ -2712,7 +2740,12 @@ impl ControllerManager {
                 return;
             }
         };
-        let Some(sample) = self.transitions.take(slot) else {
+        let next = if (USB_SLOT_BASE..BT_SLOT_BASE).contains(&slot) {
+            self.transitions.take_actionable(slot)
+        } else {
+            self.transitions.take(slot)
+        };
+        let Some(sample) = next else {
             return;
         };
         state = sample;

@@ -216,6 +216,7 @@ pub fn run_gx_api_probe(logger: &mut ProbeLogger) {
         return;
     }
     logger.record("GX API probe FIFO initialization", true);
+    probe_gx_delayed_finish(logger);
     probe_gx_interrupt_delivery(logger);
     probe_gx_watermark_delivery(logger, false);
     probe_gx_unverified_apis(logger);
@@ -238,6 +239,56 @@ pub fn run_gx_api_probe(logger: &mut ProbeLogger) {
     probe_texture_field_vectors(logger);
     probe_tpl_file_backing(logger);
     logger.summary();
+}
+
+fn probe_gx_delayed_finish(logger: &mut ProbeLogger) {
+    use ogc_gx as gx;
+    use ogc_lwp::sys as lwp;
+    logger.report_step("GX delayed untagged PE finish");
+    let old = gx::set_draw_done_callback(Some(probe_gx_done_callback));
+    GX_DONE_COUNT.store(0, Ordering::Release);
+
+    // Delay delivery of the real PE completion, not the command itself.
+    // Mask only the finish line so the underlying PE/PI cause can still latch.
+    const FINISH: u32 = 1 << ogc_irq::IRQ_PI_PEFINISH;
+    let pi = 0xcc00_3000usize as *const u32;
+    let pending = || unsafe { core::ptr::read_volatile(pi) } & (1 << 10) != 0;
+    let budget = lwp::TICKS_PER_SECOND / 20;
+    ogc_irq::mask(FINISH);
+    let started = lwp::now_ticks();
+    let timed_out = !unsafe { gx::finish_frame_and_wait_ticks(budget) };
+    let elapsed = lwp::now_ticks().wrapping_sub(started);
+    let held = pending();
+    let blocked_while_pending = !unsafe { gx::finish_frame_and_wait_ticks(budget) };
+    let recovery_without_drain = unsafe { gx::recover_draw_done_after_abort() };
+    ogc_irq::unmask(FINISH);
+
+    let started = lwp::now_ticks();
+    while pending() && lwp::now_ticks().wrapping_sub(started) < lwp::TICKS_PER_SECOND {
+        core::hint::spin_loop();
+    }
+    let stale_was_suppressed = !pending() && GX_DONE_COUNT.load(Ordering::Acquire) == 0;
+    let blocked_after_late_irq = !unsafe { gx::finish_frame_and_wait_ticks(budget) };
+    let recovered = unsafe { gx::recover_draw_done_after_abort() };
+    let fresh_completed = recovered && unsafe { gx::finish_frame_and_wait() };
+    gx::set_draw_done_callback(old);
+
+    logger.note_u32("GX delayed-finish elapsed ticks", elapsed as u32);
+    logger.note_u32("GX delayed-finish hold", held as u32);
+    logger.note_u32("GX delayed-finish recovered", recovered as u32);
+    logger.record(
+        "GX bounded timeout rejects stale PE completion until proven recovery",
+        timed_out
+            && elapsed >= budget
+            && elapsed < lwp::TICKS_PER_SECOND
+            && held
+            && blocked_while_pending
+            && !recovery_without_drain
+            && stale_was_suppressed
+            && blocked_after_late_irq
+            && fresh_completed
+            && GX_DONE_COUNT.load(Ordering::Acquire) == 1,
+    );
 }
 
 // Keep the abort experiment separate from the normal rendering FIFO.

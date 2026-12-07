@@ -109,6 +109,7 @@ struct Slot {
     blocked: Buttons,
     down: Buttons,
     up: Buttons,
+    actionable_up: Buttons,
 }
 
 impl Slot {
@@ -118,6 +119,7 @@ impl Slot {
         blocked: Buttons::empty(),
         down: Buttons::empty(),
         up: Buttons::empty(),
+        actionable_up: Buttons::empty(),
     };
 }
 
@@ -184,14 +186,17 @@ impl<const N: usize> InputTransitions<N> {
             // A button already held at connection cannot trigger an action.
             slot.blocked = state.buttons;
         }
+        let prior_blocked = slot.blocked;
         slot.blocked = slot.blocked & state.buttons;
         slot.down |= Buttons::from_bits(
             state.buttons.bits() & !slot.state.buttons.bits() & !slot.blocked.bits(),
         );
-        slot.up |= Buttons::from_bits(slot.state.buttons.bits() & !state.buttons.bits());
+        let up = Buttons::from_bits(slot.state.buttons.bits() & !state.buttons.bits())
+            | state.buttons_up;
+        slot.up |= up;
+        slot.actionable_up |= Buttons::from_bits(up.bits() & !prior_blocked.bits());
         // Preserve source edges, including a tap coalesced by WPAD polling.
         slot.down |= Buttons::from_bits(state.buttons_down.bits() & !slot.blocked.bits());
-        slot.up |= state.buttons_up;
         slot.state = state;
         Ok(ControllerId {
             source: state.source,
@@ -201,15 +206,31 @@ impl<const N: usize> InputTransitions<N> {
 
     /// Take accumulated edges once. Held input remains available next frame.
     pub fn take(&mut self, index: usize) -> Option<ControllerState> {
+        self.take_with_edges(index, false)
+    }
+
+    /// Synthetic connection-held buttons are not actionable until released.
+    #[cfg(any(test, target_arch = "powerpc"))]
+    pub(crate) fn take_actionable(&mut self, index: usize) -> Option<ControllerState> {
+        self.take_with_edges(index, true)
+    }
+
+    fn take_with_edges(&mut self, index: usize, actionable_only: bool) -> Option<ControllerState> {
         let slot = self.slots.get_mut(index)?;
         if !slot.state.connected {
             return None;
         }
         let mut state = slot.state;
         state.buttons_down = slot.down;
-        state.buttons_up = slot.up;
+        if actionable_only {
+            state.buttons = Buttons::from_bits(state.buttons.bits() & !slot.blocked.bits());
+            state.buttons_up = slot.actionable_up;
+        } else {
+            state.buttons_up = slot.up;
+        }
         slot.down = Buttons::empty();
         slot.up = Buttons::empty();
+        slot.actionable_up = Buttons::empty();
         // Source edges are consumed once, even if the sample remains unchanged.
         slot.state.buttons_down = Buttons::empty();
         slot.state.buttons_up = Buttons::empty();
@@ -225,6 +246,24 @@ impl<const N: usize> InputTransitions<N> {
     }
 
     pub fn reset(&mut self, index: usize, reason: ResetReason) -> Result<(), TransitionError> {
+        self.reset_with_edges(index, reason, false)
+    }
+
+    #[cfg(any(test, target_arch = "powerpc"))]
+    pub(crate) fn reset_actionable(
+        &mut self,
+        index: usize,
+        reason: ResetReason,
+    ) -> Result<(), TransitionError> {
+        self.reset_with_edges(index, reason, true)
+    }
+
+    fn reset_with_edges(
+        &mut self,
+        index: usize,
+        reason: ResetReason,
+        actionable_only: bool,
+    ) -> Result<(), TransitionError> {
         let slot = self
             .slots
             .get_mut(index)
@@ -241,7 +280,12 @@ impl<const N: usize> InputTransitions<N> {
         // BUG FIX: keep every edge collected before disconnect in the reset event.
         // A quick tap can have both edges pending when the source disappears.
         state.buttons_down = slot.down;
-        state.buttons_up = slot.up | slot.state.buttons;
+        state.buttons_up = if actionable_only {
+            slot.actionable_up
+                | Buttons::from_bits(slot.state.buttons.bits() & !slot.blocked.bits())
+        } else {
+            slot.up | slot.state.buttons
+        };
         state.axes = Axes::default();
         self.resets[index] = Some(ControllerReset {
             id: ControllerId {
@@ -300,6 +344,31 @@ mod tests {
         assert_eq!(input.take(0).unwrap().buttons_down, Buttons::A);
         assert_eq!(input.take(0).unwrap().buttons_down, Buttons::empty());
     }
+    #[test]
+    fn actionable_snapshot_ignores_connect_hold_without_hiding_a_new_press_or_release() {
+        let mut input = InputTransitions::<1>::new();
+        input.sample(0, state(Buttons::A)).unwrap();
+        let held = input.take_actionable(0).unwrap();
+        assert!(held.buttons.is_empty() && held.buttons_down.is_empty());
+
+        input.sample(0, state(Buttons::empty())).unwrap();
+        assert!(input.take_actionable(0).unwrap().buttons_up.is_empty());
+        input.sample(0, state(Buttons::A)).unwrap();
+        let held = input.take_actionable(0).unwrap();
+        assert_eq!(held.buttons, Buttons::A);
+        assert_eq!(held.buttons_down, Buttons::A);
+        input
+            .reset_actionable(0, ResetReason::Disconnected)
+            .unwrap();
+        assert_eq!(input.take_reset(0).unwrap().state.buttons_up, Buttons::A);
+
+        input.sample(0, state(Buttons::A)).unwrap();
+        input
+            .reset_actionable(0, ResetReason::Disconnected)
+            .unwrap();
+        assert!(input.take_reset(0).unwrap().state.buttons_up.is_empty());
+    }
+
     #[test]
     fn a_quick_tap_between_frames_keeps_both_edges() {
         let mut input = InputTransitions::<1>::new();

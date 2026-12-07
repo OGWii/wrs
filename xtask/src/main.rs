@@ -33,6 +33,9 @@ mod es_consumption_tests;
 #[path = "../../crates/services/ogc-fat/src/file_transfer.rs"]
 mod fat_file_transfer_tests;
 #[cfg(test)]
+#[path = "../../crates/services/ogc-fat/src/fs_info.rs"]
+mod fat_fs_info_tests;
+#[cfg(test)]
 #[path = "../../crates/services/ogc-fat/src/media_presence.rs"]
 mod fat_media_presence_tests;
 #[cfg(test)]

@@ -45,8 +45,21 @@ mod tests {
     #[test]
     fn fifo_wrapped_distance_keeps_both_addresses_in_the_buffer() {
         use super::fifo_rules::fifo_pointers;
-        assert_eq!(fifo_pointers(0x8000_0000, 0x10000, 0x8000_f000, 0x8000_1000), Some((0x8000_f000, 0x8000_1000, 0x2000)));
-        assert_eq!(fifo_pointers(0x8000_0000, 0x10000, 0x8000_1000, 0x8000_f000), Some((0x8000_1000, 0x8000_f000, 0xe000)));
-        assert_eq!(fifo_pointers(0x8000_0000, 0x10000, 0x8001_0000, 0x8000_1000), None);
+        assert_eq!(
+            fifo_pointers(0x8000_0000, 0x10000, 0x8000_f000, 0x8000_1000),
+            Some((0x8000_f000, 0x8000_1000, 0x2000))
+        );
+        assert_eq!(
+            fifo_pointers(0x8000_0000, 0x10000, 0x8000_1000, 0x8000_f000),
+            Some((0x8000_1000, 0x8000_f000, 0xe000))
+        );
+        assert_eq!(
+            fifo_pointers(0x8000_0000, 0x10000, 0x8001_0000, 0x8000_1000),
+            None
+        );
     }
 }
+
+#[cfg(test)]
+#[path = "../../../crates/hardware/ogc-gx/src/draw_fence.rs"]
+mod draw_fence;

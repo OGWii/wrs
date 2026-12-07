@@ -8,6 +8,7 @@ compile_error!(
 );
 
 mod copy_scale;
+mod draw_fence;
 mod fifo_rules;
 mod register_state;
 use copy_scale::{copy_y_scale, fits_framebuffer, num_xfb_lines, scale_enable_bit, y_scale_factor};
@@ -878,6 +879,10 @@ const GX_CP_FIFO_INT_LO_ENABLE: u16 = 1 << 3;
 const GX_CP_FIFO_LINK: u16 = 1 << 4;
 static GX_FIFO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static GX_DRAW_DONE: AtomicBool = AtomicBool::new(false);
+static GX_TIMED_FENCE: draw_fence::DrawFence = draw_fence::DrawFence::new();
+// The C-shaped paths can queue asynchronous events. The guarded path must
+// not attach an untagged legacy completion to a new timed request.
+static GX_LEGACY_FINISHES: AtomicU32 = AtomicU32::new(0);
 static GX_WAIT_FINISH_QUEUE: AtomicU32 = AtomicU32::new(0);
 static GX_AUTO_TEX_DIRTY: AtomicBool = AtomicBool::new(false);
 static GX_TEX_MAP_SIZE: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
@@ -1352,7 +1357,12 @@ fn poke_blend_word(mut word: u16, type_: u8, src_fact: u8, dst_fact: u8, op: u8)
 }
 
 const GX_PE_FINISH_STATUS: *mut u16 = (GX_PE_BASE + 5 * core::mem::size_of::<u16>()) as *mut u16;
-const GX_DRAW_DONE_MAX_POLLS: u32 = 10_000_000;
+const GX_DRAW_DONE_TIMEOUT_TICKS: u64 = ogc_lwp_sys::TICKS_PER_SECOND;
+const GX_PE_FINISH_CAUSE: u32 = 1 << 10;
+
+fn pe_finish_pending() -> bool {
+    unsafe { ptr::read_volatile(GX_PI_FIFO_BASE as *const u32) & GX_PE_FINISH_CAUSE != 0 }
+}
 
 fn ensure_draw_done_queue() -> u32 {
     let existing = GX_WAIT_FINISH_QUEUE.load(Ordering::Acquire);
@@ -1393,8 +1403,21 @@ unsafe extern "C" fn pe_finish_interrupt(id: ogc_irq::KIrqId, _user: *mut c_void
     if id != ogc_irq::IRQ_PI_PEFINISH {
         return;
     }
+    // Test the PI cause rather than PE's write-one-to-ack bit. A stale
+    // dispatcher entry with no physical assertion cannot finish a fence.
+    let pending = pe_finish_pending();
     let status = unsafe { ptr::read_volatile(GX_PE_FINISH_STATUS) };
-    unsafe { ptr::write_volatile(GX_PE_FINISH_STATUS, (status & !0x0008) | 0x0008) };
+    // Mask the token acknowledge bit so an independent token is preserved.
+    unsafe {
+        ptr::write_volatile(GX_PE_FINISH_STATUS, (status & !0x000c) | 0x0008);
+        core::arch::asm!("eieio", options(nostack, preserves_flags));
+    }
+    if !pending || !GX_TIMED_FENCE.on_hardware_finish() {
+        return;
+    }
+    let _ = GX_LEGACY_FINISHES.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        count.checked_sub(1)
+    });
     GX_DRAW_DONE.store(true, Ordering::Release);
     if let Some(cb) = unsafe { callback0_from_bits(GX_DRAW_DONE_CALLBACK.load(Ordering::Acquire)) }
     {
@@ -1417,7 +1440,7 @@ unsafe extern "C" fn pe_token_interrupt(id: ogc_irq::KIrqId, _user: *mut c_void)
         unsafe { cb(token) };
     }
     let status = unsafe { ptr::read_volatile(GX_PE_FINISH_STATUS) };
-    unsafe { ptr::write_volatile(GX_PE_FINISH_STATUS, (status & !0x0004) | 0x0004) };
+    unsafe { ptr::write_volatile(GX_PE_FINISH_STATUS, (status & !0x000c) | 0x0004) };
 }
 
 fn set_fifo_interrupt_enable(high: bool, low: bool) {
@@ -2189,6 +2212,13 @@ pub fn abort_frame_with_status() -> bool {
             release_fifo_suspension();
             ogc_irq::irq_restore(irq_state);
         }
+    }
+    if pixel_engine_idle {
+        let irq_state = ogc_irq::irq_disable();
+        if !pe_finish_pending() {
+            GX_LEGACY_FINISHES.store(0, Ordering::Release);
+        }
+        ogc_irq::irq_restore(irq_state);
     }
     pixel_engine_idle
 }
@@ -4040,14 +4070,18 @@ pub unsafe fn copy_display(config: FrameConfig, clear: bool) {
     }
 }
 
-/// Queues the C `GX_SetDrawDone` completion event without waiting.
+/// Queues C's asynchronous draw-done when no guarded fence owns PE.
+/// Does not queue while a guarded operation is waiting or poisoned.
 pub fn set_draw_done() {
-    GX_DRAW_DONE.store(false, Ordering::Release);
     unsafe { finish_frame() };
 }
 
-/// Blocks until the PE finish interrupt reports completion.
+/// Blocks for a legacy PE completion. After a guarded failure this API
+/// cannot report completion; use the bool-returning guarded API and recover.
 pub fn wait_draw_done() {
+    if !GX_TIMED_FENCE.can_queue_legacy() {
+        return;
+    }
     let queue = ensure_draw_done_queue();
     if queue == 0 {
         while !GX_DRAW_DONE.load(Ordering::Acquire) {
@@ -4062,41 +4096,117 @@ pub fn wait_draw_done() {
     ogc_irq::irq_restore(irq_state);
 }
 
-/// Queues a draw-done event and blocks until it completes.
+/// Queues a legacy draw-done event and blocks until it completes.
 pub fn draw_done() {
     set_draw_done();
     wait_draw_done();
 }
 
-/// Queue a GX draw-done event after all earlier commands.
-///
-/// This returns after it queues the event. It does not wait for the GPU to finish. A blocking
-/// completion wait needs the PE finish interrupt and the LWP synchronization APIs.
-///
-/// # Safety
-/// GX must be initialized and the GP FIFO must be ready.
-pub unsafe fn finish_frame() {
+unsafe fn emit_draw_done() {
     unsafe {
         load_bp_reg(GX_BP_DRAW_DONE, 0x0000_0002);
         flush();
     }
 }
 
-/// Queue a GX draw-done event and wait for the PE finish interrupt.
+/// Queue a legacy GX draw-done event without waiting.
+/// A guarded fence owns the finish interrupt while waiting or poisoned.
 ///
 /// # Safety
-/// GX must be initialized by [`GxFifo::initialize_mem2`] and the GP FIFO must be ready.
+/// GX must be initialized and the GP FIFO must be ready.
+pub unsafe fn finish_frame() {
+    let irq_state = ogc_irq::irq_disable();
+    if GX_TIMED_FENCE.can_queue_legacy() {
+        let _ = GX_LEGACY_FINISHES.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            Some(count.saturating_add(1))
+        });
+        GX_DRAW_DONE.store(false, Ordering::Release);
+        unsafe { emit_draw_done() };
+    }
+    ogc_irq::irq_restore(irq_state);
+}
+
+/// Queue one guarded PE fence with the default bounded elapsed-tick wait.
+///
+/// # Safety
+/// GX and the GP FIFO must be ready, the caller owns submission, and all
+/// referenced memory must stay live until a successful fence or proven abort.
 pub unsafe fn finish_frame_and_wait() -> bool {
-    GX_DRAW_DONE.store(false, Ordering::Release);
-    unsafe { ptr::write_volatile(GX_PE_FINISH_STATUS, 0x000f) };
-    unsafe { finish_frame() };
-    for _ in 0..GX_DRAW_DONE_MAX_POLLS {
-        if GX_DRAW_DONE.load(Ordering::Acquire) {
+    unsafe { finish_frame_and_wait_ticks(GX_DRAW_DONE_TIMEOUT_TICKS) }
+}
+
+/// Queue a guarded PE fence with a caller-selected budget (at most one second).
+/// On timeout, refuse any new completion command until safe recovery. A
+/// legacy completion still in flight also prevents guarded submission.
+///
+/// # Safety
+/// The caller exclusively owns GX; see [`finish_frame_and_wait`].
+pub unsafe fn finish_frame_and_wait_ticks(timeout_ticks: u64) -> bool {
+    guarded_draw_done(timeout_ticks, || {})
+}
+
+fn guarded_draw_done(timeout_ticks: u64, submit: impl FnOnce()) -> bool {
+    let irq_state = ogc_irq::irq_disable();
+    let started = ogc_lwp_sys::now_ticks();
+    if !GX_GP_FIFO_READY.load(Ordering::Acquire)
+        || GX_LEGACY_FINISHES.load(Ordering::Acquire) != 0
+        || pe_finish_pending()
+        || !GX_TIMED_FENCE.begin()
+    {
+        ogc_irq::irq_restore(irq_state);
+        return false;
+    }
+    // Interrupt delivery cannot interleave arming with FIFO submission; in
+    // particular, do not clear an independent token or pending finish here.
+    submit();
+    unsafe { emit_draw_done() };
+    ogc_irq::irq_restore(irq_state);
+
+    let limit = timeout_ticks.min(GX_DRAW_DONE_TIMEOUT_TICKS);
+    loop {
+        if GX_TIMED_FENCE.take_completion() {
             return true;
+        }
+        if draw_fence::deadline_expired(started, ogc_lwp_sys::now_ticks(), limit) {
+            return !GX_TIMED_FENCE.timeout() && GX_TIMED_FENCE.take_completion();
         }
         core::hint::spin_loop();
     }
-    false
+}
+
+/// Recover the timed fence only after its old hardware interrupt has been
+/// discarded and an explicit abort leaves the FIFO empty and PE cause clear.
+/// If the old event never arrived or was discarded by a previous reset,
+/// keep the fence poisoned for the life of the current GX session.
+///
+/// # Safety
+/// Exclusively own GX, keep all outstanding DMA memory live, and do not
+/// submit any other graphics work after a failed guarded wait.
+pub unsafe fn recover_draw_done_after_abort() -> bool {
+    if !GX_TIMED_FENCE.has_drained()
+        || !GX_GP_FIFO_READY.load(Ordering::Acquire)
+        || !abort_frame_with_status()
+    {
+        return false;
+    }
+    let started = ogc_lwp_sys::now_ticks();
+    loop {
+        let snapshot = pipeline_snapshot();
+        if snapshot.cp_status & 0x000c == 0x000c
+            && snapshot.fifo_distance == 0
+            && !pe_finish_pending()
+        {
+            return GX_TIMED_FENCE.recover(true);
+        }
+        if draw_fence::deadline_expired(
+            started,
+            ogc_lwp_sys::now_ticks(),
+            ogc_lwp_sys::TICKS_PER_SECOND / 10,
+        ) {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 /// Set up HBC-style 2D display-copy state and queue the two initial clearing copies used by HBC.
@@ -4165,8 +4275,10 @@ pub unsafe fn initialize_display_with_progress(
 /// The display must be configured with `initialize_display`, and GX and its GP FIFO must remain
 /// active. The caller must schedule the XFB for VI scanout after the copy completes.
 pub unsafe fn present_frame(config: FrameConfig) {
-    unsafe { copy_display(config, false) };
-    unsafe { finish_frame() };
+    if GX_TIMED_FENCE.can_queue_legacy() {
+        unsafe { copy_display(config, false) };
+        unsafe { finish_frame() };
+    }
 }
 
 /// Queue the configured EFB-to-XFB copy and wait until GX completes the copy.
@@ -4175,8 +4287,9 @@ pub unsafe fn present_frame(config: FrameConfig) {
 /// GX must be initialized, the display copy must be configured, and the XFB must remain valid,
 /// writable by GX, and 32-byte aligned.
 pub unsafe fn present_frame_and_wait(config: FrameConfig) -> bool {
-    unsafe { copy_display(config, false) };
-    unsafe { finish_frame_and_wait() }
+    guarded_draw_done(GX_DRAW_DONE_TIMEOUT_TICKS, || unsafe {
+        copy_display(config, false)
+    })
 }
 
 /// Flush pending GX commands through the write-gather FIFO.
