@@ -209,6 +209,10 @@ pub fn run(logger: &mut ProbeLogger) {
     let stopped = unsafe { shutdown() };
     // SAFETY: The shutdown callback has returned.
     let inserted_after_shutdown = unsafe { is_inserted() };
+    logger.record(
+        "Wii SD does not report stale capacity after shutdown",
+        ogc_wiisd::sector_count().is_none(),
+    );
     // SAFETY: The second shutdown checks that a closed interface rejects shutdown.
     let stopped_again = unsafe { shutdown() };
     logger.record(
@@ -248,6 +252,24 @@ fn probe_sd_block_device(logger: &mut ProbeLogger, started: bool) {
         logger.record("SD BlockDevice opens initialized card", false);
         return;
     }
+    // Some Dolphin builds provide no decodable CSD. Keep that case visible
+    // and use only the independently checked private image size for fallback.
+    // SAFETY: This probe owns the already initialized disposable SD interface.
+    let native = unsafe { SdBlockDevice::from_initialized() };
+    match ogc_wiisd::sector_count() {
+        Some(sectors) => logger.record(
+            "Wii SD native CSD matches fixture size",
+            sectors == expected && native.is_ok_and(|device| device.block_count() == expected),
+        ),
+        None => {
+            logger.record(
+                "Wii SD native constructor reports unavailable CSD",
+                matches!(native, Err(WiiError::UnsupportedByHardware)),
+            );
+            logger.note("Wii SD native CSD unavailable; testing explicit fixture capacity");
+        }
+    }
+
     let pattern = Sector(core::array::from_fn(|index| {
         (index as u8).wrapping_mul(19).wrapping_add(0x37)
     }));

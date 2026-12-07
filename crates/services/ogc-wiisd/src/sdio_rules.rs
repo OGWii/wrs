@@ -29,6 +29,37 @@ pub(crate) fn block_range(lba: u64, length: usize, capacity: u64) -> Option<(u32
     (end <= capacity && end <= u64::from(u32::MAX) + 1).then_some((start, count))
 }
 
+// CSD bytes are big-endian: register bit 127 is bit 7 of byte 0.
+fn csd_bits(csd: &[u8; 16], msb: u32, lsb: u32) -> Option<u32> {
+    if msb >= 128 || lsb > msb || msb - lsb >= 32 {
+        return None;
+    }
+    let mut value = 0;
+    for bit in (lsb..=msb).rev() {
+        let byte = csd[((127 - bit) / 8) as usize];
+        value = (value << 1) | u32::from((byte >> (bit % 8)) & 1);
+    }
+    Some(value)
+}
+
+pub(super) fn decode_sector_count(csd: &[u8; 16]) -> Option<u64> {
+    match csd_bits(csd, 127, 126)? {
+        0 => {
+            let c_size = u64::from(csd_bits(csd, 73, 62)?);
+            let c_size_mult = csd_bits(csd, 49, 47)?;
+            let read_bl_len = csd_bits(csd, 83, 80)?;
+            // Convert the CSD capacity in bytes to 512-byte sectors.
+            let shift = c_size_mult.checked_add(read_bl_len)?.checked_sub(7)?;
+            (c_size + 1).checked_shl(shift)
+        }
+        1 => {
+            let c_size = u64::from(csd_bits(csd, 69, 48)?);
+            (c_size + 1).checked_mul(1024)
+        }
+        _ => None,
+    }
+}
+
 /// Return whether one read transfer stays within a single 4 KiB page.
 ///
 /// Empty transfers have no DMA range. Other commands do not use this
@@ -61,6 +92,42 @@ mod tests {
     const READ: u32 = super::SDIOCMD_TYPE_READ;
     const WRITE: u32 = 2;
     const TRANSFER: u32 = super::SDIOCMD_TYPE_TRANSFER;
+
+    #[test]
+    fn decodes_csd_v1_capacity_from_cross_byte_fields() {
+        // READ_BL_LEN=9, C_SIZE=1023, C_SIZE_MULT=0: 2 MiB.
+        let csd = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x00, 0xff, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ];
+        assert_eq!(super::csd_bits(&csd, 83, 80), Some(9));
+        assert_eq!(super::csd_bits(&csd, 73, 62), Some(1023));
+        assert_eq!(super::decode_sector_count(&csd), Some(4096));
+    }
+
+    #[test]
+    fn decodes_csd_v2_capacity_up_to_the_last_addressable_sector() {
+        // CSD_STRUCTURE=1, C_SIZE=7: 4 MiB.
+        let mut csd = [
+            0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00,
+        ];
+        assert_eq!(super::decode_sector_count(&csd), Some(8192));
+        // Maximum 22-bit C_SIZE: exactly 2^32 sectors, not zero.
+        csd[7..10].copy_from_slice(&[0x3f, 0xff, 0xff]);
+        assert_eq!(super::decode_sector_count(&csd), Some(1_u64 << 32));
+    }
+
+    #[test]
+    fn rejects_absent_and_unsupported_csd_without_panicking() {
+        assert_eq!(super::decode_sector_count(&[0; 16]), None);
+        let mut csd = [0; 16];
+        csd[0] = 0x80; // CSD_STRUCTURE=2 is not supported by this driver.
+        assert_eq!(super::decode_sector_count(&csd), None);
+        assert_eq!(super::csd_bits(&csd, 128, 127), None);
+        assert_eq!(super::csd_bits(&csd, 0, 1), None);
+        assert_eq!(super::csd_bits(&csd, 127, 95), None);
+    }
 
     #[test]
     fn command_types_match_the_libogc_sdio_contract() {

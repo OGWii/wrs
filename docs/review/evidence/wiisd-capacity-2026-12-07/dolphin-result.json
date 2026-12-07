@@ -1,0 +1,15 @@
+{
+  "dolphin_version": "Dolphin 2609b",
+  "dol_sha256": "d605cae395c6d28e46fadb199f187dc659e26e45e62bd99c76c0901011ec95ac",
+  "fixture_bytes": 33554432,
+  "private_sd_sha256_before": "83ee47245398adee79bd9c0a8bc57b821e92aba10f5f9ade8a5d1fae4d8c4302",
+  "private_sd_sha256_after": "83ee47245398adee79bd9c0a8bc57b821e92aba10f5f9ade8a5d1fae4d8c4302",
+  "source_image_unchanged": true,
+  "passes": 28,
+  "fails": 0,
+  "check_results": [
+    "PASS Wii SD native constructor reports unavailable CSD",
+    "INFO Wii SD native CSD unavailable; testing explicit fixture capacity",
+    "PASS Wii SD does not report stale capacity after shutdown"
+  ]
+}

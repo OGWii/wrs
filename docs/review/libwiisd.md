@@ -94,3 +94,30 @@ command type constants to no-data, read, write, and transfer, with values 0, 1,
 remain read commands and keep the validated 64-byte buffer. Other command call
 sites use the matching no-data or transfer type. Source parity is updated;
 hardware validation remains open.
+
+## CSD capacity regression — 2026-12-07
+
+Compared SDK `25a2f7b9` with C libogc `635e9e02878dbdc11a5077089e973df33a93fea5`.
+C reads the same 16-byte CSD during SD startup, but its `DISC_INTERFACE`
+does not expose capacity. Rust uses its capacity API for block-device
+geometry, exFAT bounds, and the FAT mount's GPT fallback. The old decoder
+used `127 - bit` as a byte index, so both a valid SDHC CSD and an all-zero
+reply panicked in the extracted baseline helper (index 54 in a 16-byte
+register). The production parser now divides that bit offset by eight and
+retains the big-endian bit position and the existing unsupported-format
+return. No SDIO command sequence or C compatibility API changed.
+
+The existing `ogc-wiisd-host-tests` suite now uses literal register bytes rather
+than constructing fixtures with the parser's own indexing. It covers SDSC
+cross-byte fields, SDHC, the largest addressable SDHC geometry (2^32 sectors),
+and zero/unsupported replies. All 11 host checks passed. Independent source
+review and physical Wii capacity verification are still open.
+
+[Stock Dolphin 2609b](evidence/wiisd-capacity-2026-12-07/dolphin-result.json)
+passed 28 checks using a disposable 32 MiB SD image. It did not supply a
+usable native CSD. The native constructor returned `UnsupportedByHardware`
+without panicking; the explicit-capacity path then passed read, write, flush,
+reopen, and out-of-range checks. The private image's final hash matched its
+initial hash, and shutdown reported no stale capacity. This verifies the
+missing-reply path and the storage round trip in Dolphin, not the disk-size
+value returned by a physical Wii.
