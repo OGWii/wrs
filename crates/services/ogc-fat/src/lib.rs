@@ -7,12 +7,18 @@ compile_error!(
 
 extern crate alloc;
 
+mod entry_name;
 mod fat_error;
 mod file_transfer;
 mod gpt;
+mod read_cursor;
 mod rename_transaction;
 mod sector_cache;
 mod timestamps;
+use entry_name::{
+    LfnEntry, decode_entry_name, entry_name_matches, parse_lfn_entry, short_name_checksum,
+    short_name_parts,
+};
 pub use fat_error::{FatError, fat_errno};
 
 use alloc::boxed::Box;
@@ -259,6 +265,7 @@ struct FatMount {
     first_data_sector: u32,
     cluster_count: u32,
     fat_cache: RefCell<sector_cache::SectorCache>,
+    directory_cache: RefCell<sector_cache::SectorCache<128>>,
     next_free_hint: u32,
     last_alloc_cluster: u32,
     fs_info_sector: Option<u32>,
@@ -440,6 +447,17 @@ impl FatMount {
         }
     }
 
+    fn read_directory_sector(&self, lba: u32, buffer: &mut [u8]) -> Result<(), FatError> {
+        // Cached directory reads obey the same offline-mount guard as raw reads.
+        self.ensure_online()?;
+        let data = buffer
+            .get_mut(..usize::from(self.bytes_per_sector))
+            .ok_or(FatError::Io)?;
+        self.directory_cache
+            .borrow_mut()
+            .read(lba, data, |out| self.read_sector(lba, out))
+    }
+
     fn write_sector(&self, lba: u32, buffer: &[u8]) -> Result<(), FatError> {
         if buffer.len() < self.bytes_per_sector as usize {
             return Err(FatError::Io);
@@ -453,6 +471,7 @@ impl FatMount {
         };
         // A failed write can have changed media; never retain its old image.
         self.fat_cache.borrow_mut().invalidate(lba);
+        self.directory_cache.borrow_mut().invalidate(lba);
         let mut sector = AlignedSector([0; MAX_SECTOR_BYTES]);
         sector.0[..self.bytes_per_sector as usize]
             .copy_from_slice(&buffer[..self.bytes_per_sector as usize]);
@@ -861,6 +880,7 @@ struct FatFileState {
     size: u32,
     position: u32,
     dirty: u32,
+    read_cursor: read_cursor::ReadCursor,
 }
 
 #[derive(Clone)]
@@ -878,14 +898,6 @@ struct DirEntry {
 struct EntryPos {
     sector: u32,
     offset: u16,
-}
-
-#[derive(Copy, Clone)]
-struct LfnEntry {
-    ordinal: u8,
-    checksum: u8,
-    format_valid: bool,
-    chars: [u16; 13],
 }
 
 struct DirState {
@@ -954,6 +966,7 @@ impl FatFile {
             size: 0,
             position: 0,
             dirty: 0,
+            read_cursor: read_cursor::ReadCursor::default(),
         };
         open_file_from_path(path, flags, &mut state)?;
         Ok(Self { state })
@@ -2464,6 +2477,7 @@ fn mount_fat_bpb(
         first_data_sector,
         cluster_count,
         fat_cache: RefCell::new(sector_cache::SectorCache::default()),
+        directory_cache: RefCell::new(sector_cache::SectorCache::default()),
         next_free_hint: 2,
         last_alloc_cluster: 0,
         fs_info_sector,
@@ -2775,6 +2789,7 @@ fn open_file_from_path(
     file_state.dir_offset = entry.short_offset;
     file_state.flags = flags;
     file_state.start_cluster = entry.start_cluster;
+    file_state.read_cursor = read_cursor::ReadCursor::default();
     file_state.size = entry.size;
     file_state.position = if flags & sysbase::O_APPEND != 0 {
         entry.size
@@ -2923,6 +2938,8 @@ fn write_file_bytes(
     bytes: &[u8],
     partial_error: &mut Option<FatError>,
 ) -> Result<usize, FatError> {
+    // A writable handle may change its own cluster chain.
+    file_state.read_cursor = read_cursor::ReadCursor::default();
     if file_state.position > file_state.size {
         let mut remaining = file_state.position - file_state.size;
         file_state.position = file_state.size;
@@ -3044,8 +3061,14 @@ fn read_file_bytes(
         let offset = file_state.position;
         let cluster_index = offset / cluster_size;
         let within_cluster = offset % cluster_size;
-        let mut start_cluster = file_state.start_cluster;
-        let cluster = mount.nth_cluster(&mut start_cluster, cluster_index, false)?;
+        if cluster_index > mount.cluster_count {
+            return Err(FatError::Io);
+        }
+        let cluster = file_state.read_cursor.resolve(
+            file_state.start_cluster,
+            cluster_index,
+            |mut start, distance| mount.nth_cluster(&mut start, distance, false),
+        )?;
         let cluster_sector = mount.cluster_to_sector(cluster)?;
         let sector_delta = within_cluster / mount.bytes_per_sector as u32;
         let sector_offset = (within_cluster % mount.bytes_per_sector as u32) as usize;
@@ -3243,14 +3266,13 @@ fn find_entry_in_directory(
     start_cluster: u32,
     target_name: &[u8],
 ) -> Result<Option<DirEntry>, FatError> {
-    let target = ascii_fold(target_name);
     let mut lfn_stack: Vec<LfnEntry> = Vec::new();
     let mut lfn_positions: Vec<EntryPos> = Vec::new();
     let mut walk = DirectoryWalk::new(mount, start_cluster)?;
 
     while let Some(sector) = walk.next_sector(mount, false)? {
         let mut buffer = [0u8; MAX_SECTOR_BYTES];
-        mount.read_sector(sector, &mut buffer)?;
+        mount.read_directory_sector(sector, &mut buffer)?;
         for entry_idx in 0..(mount.bytes_per_sector as usize / 32) {
             let offset = entry_idx * 32;
             let entry = &buffer[offset..offset + 32];
@@ -3277,11 +3299,8 @@ fn find_entry_in_directory(
                 continue;
             }
 
-            let (name, valid_lfn) = decode_entry_name(entry, &lfn_stack);
-            if ascii_fold(&name) == target
-                || short_name_display(entry[..11].try_into().map_err(|_| FatError::Io)?)
-                    .is_some_and(|short| ascii_fold(short.as_bytes()) == target)
-            {
+            if entry_name_matches(entry, &lfn_stack, target_name) {
+                let (name, valid_lfn) = decode_entry_name(entry, &lfn_stack);
                 return Ok(Some(build_dir_entry(
                     mount.fat_type,
                     entry,
@@ -3420,63 +3439,6 @@ fn build_dir_entry(
         entry_span,
         short_sector: sector,
         short_offset: offset,
-    }
-}
-
-fn decode_entry_name(entry: &[u8], lfn_stack: &[LfnEntry]) -> (Vec<u8>, bool) {
-    if valid_lfn_stack(entry, lfn_stack) {
-        let mut out = Vec::new();
-        for part in lfn_stack.iter().rev() {
-            for &ch in &part.chars {
-                if ch == 0 || ch == 0xffff {
-                    return (out, true);
-                }
-                if ch > 0x7f {
-                    return (short_name_bytes(&entry[..11]), false);
-                }
-                out.push(ch as u8);
-            }
-        }
-        return (out, true);
-    }
-    (short_name_bytes(&entry[..11]), false)
-}
-
-fn valid_lfn_stack(short_entry: &[u8], lfn_stack: &[LfnEntry]) -> bool {
-    let Some(first) = lfn_stack.first() else {
-        return false;
-    };
-    let count = lfn_stack.len();
-    if count > 20 || first.ordinal & 0x40 == 0 || usize::from(first.ordinal & 0x1f) != count {
-        return false;
-    }
-    let checksum = short_name_checksum(short_entry[..11].try_into().unwrap());
-    lfn_stack.iter().enumerate().all(|(index, part)| {
-        let expected = (count - index) as u8;
-        part.ordinal & 0x1f == expected
-            && part.ordinal & 0x40 == if index == 0 { 0x40 } else { 0 }
-            && part.ordinal & 0xa0 == 0
-            && part.checksum == checksum
-            && part.format_valid
-    })
-}
-
-fn parse_lfn_entry(entry: &[u8]) -> LfnEntry {
-    let mut chars = [0u16; 13];
-    let positions = [(1, 5), (14, 6), (28, 2)];
-    let mut idx = 0;
-    for (start, count) in positions {
-        for n in 0..count {
-            let pos = start + n * 2;
-            chars[idx] = u16::from_le_bytes([entry[pos], entry[pos + 1]]);
-            idx += 1;
-        }
-    }
-    LfnEntry {
-        ordinal: entry[0],
-        checksum: entry[13],
-        format_valid: entry[12] == 0 && entry[26] == 0 && entry[27] == 0,
-        chars,
     }
 }
 
@@ -3678,61 +3640,16 @@ fn short_name_exists(
     Ok(false)
 }
 
-fn short_name_checksum(short_name: &[u8; 11]) -> u8 {
-    let mut sum = 0u8;
-    for &byte in short_name {
-        sum = ((sum & 1) << 7).wrapping_add(sum >> 1).wrapping_add(byte);
-    }
-    sum
-}
-
 fn short_name_display(short_name: &[u8; 11]) -> Option<alloc::string::String> {
-    let base_end = short_name[..8]
-        .iter()
-        .rposition(|&b| b != b' ')
-        .map(|idx| idx + 1)
-        .unwrap_or(0);
-    let ext_end = short_name[8..]
-        .iter()
-        .rposition(|&b| b != b' ')
-        .map(|idx| idx + 1)
-        .unwrap_or(0);
-    let base = core::str::from_utf8(&short_name[..base_end]).ok()?;
-    let ext = core::str::from_utf8(&short_name[8..8 + ext_end]).ok()?;
+    let (base, ext) = short_name_parts(short_name);
+    let base = core::str::from_utf8(base).ok()?;
+    let ext = core::str::from_utf8(ext).ok()?;
     let mut out = alloc::string::String::from(base);
     if !ext.is_empty() {
         out.push('.');
         out.push_str(ext);
     }
     Some(out)
-}
-
-fn short_name_bytes(short_name: &[u8]) -> Vec<u8> {
-    let base_end = short_name[..8]
-        .iter()
-        .rposition(|&b| b != b' ')
-        .map(|idx| idx + 1)
-        .unwrap_or(0);
-    let ext_end = short_name[8..11]
-        .iter()
-        .rposition(|&b| b != b' ')
-        .map(|idx| idx + 1)
-        .unwrap_or(0);
-    let mut out = Vec::new();
-    out.extend(
-        short_name[..base_end]
-            .iter()
-            .map(|b| b.to_ascii_lowercase()),
-    );
-    if ext_end > 0 {
-        out.push(b'.');
-        out.extend(
-            short_name[8..8 + ext_end]
-                .iter()
-                .map(|b| b.to_ascii_lowercase()),
-        );
-    }
-    out
 }
 
 fn ascii_fold(bytes: &[u8]) -> Vec<u8> {
@@ -4332,7 +4249,7 @@ fn dirnext_entry(
                     .ok_or(FatError::Io)?
             };
             let mut buffer = [0u8; MAX_SECTOR_BYTES];
-            mount.read_sector(sector, &mut buffer)?;
+            mount.read_directory_sector(sector, &mut buffer)?;
             while entry_index < (mount.bytes_per_sector as usize / 32) as u32 {
                 let offset = entry_index as usize * 32;
                 let entry = &buffer[offset..offset + 32];
@@ -4456,6 +4373,7 @@ fn truncate_file_inner(
     if new_len == file_state.size {
         return Ok(());
     }
+    file_state.read_cursor = read_cursor::ReadCursor::default();
     if new_len > file_state.size {
         let original_position = file_state.position;
         file_state.position = file_state.size;
