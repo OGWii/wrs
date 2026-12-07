@@ -2064,28 +2064,34 @@ fn wait_abort_ticks(delay: u64) {
 }
 
 #[cfg(not(gamecube))]
-fn read_abort_mem_counter() -> u32 {
+fn read_abort_mem_counter() -> Option<u32> {
     let counter = (0xcc00_4000usize + 39 * 2) as *const u16;
-    loop {
+    // The high half can change during a read. Do not let broken MMIO
+    // trap the abort before it can reset the command processor.
+    for _ in 0..4 {
         let high = unsafe { ptr::read_volatile(counter) };
         let low = unsafe { ptr::read_volatile(counter.add(1)) };
         if high == unsafe { ptr::read_volatile(counter) } {
-            return (u32::from(high) << 16) | u32::from(low);
+            return Some((u32::from(high) << 16) | u32::from(low));
         }
     }
+    None
 }
 
 #[cfg(not(gamecube))]
-fn wait_abort_pixel_engine() {
+fn wait_abort_pixel_engine() -> bool {
+    let start = ogc_lwp_sys::now_ticks();
     let mut count = read_abort_mem_counter();
-    loop {
+    let timeout = ogc_lwp_sys::TICKS_PER_SECOND / 10;
+    while ogc_lwp_sys::now_ticks().wrapping_sub(start) < timeout {
         wait_abort_ticks(8);
         let next = read_abort_mem_counter();
-        if next == count {
-            return;
+        if count.is_some() && next == count {
+            return true;
         }
         count = next;
     }
+    false
 }
 
 // GX_AbortFrame discards deferred state updates rather than replaying them
@@ -2107,10 +2113,18 @@ fn discard_pending_gx_state() {
 }
 
 pub fn abort_frame() {
+    let _ = abort_frame_with_status();
+}
+
+/// Abort the frame even if the pixel engine does not become idle. Return
+/// whether it went quiet before reset; callers may log a forced abort.
+pub fn abort_frame_with_status() -> bool {
     #[cfg(not(gamecube))]
-    if GX_FIFO_ACTIVE.load(Ordering::Acquire) && GX_GP_FIFO_READY.load(Ordering::Acquire) {
-        wait_abort_pixel_engine();
-    }
+    let pixel_engine_idle = !GX_FIFO_ACTIVE.load(Ordering::Acquire)
+        || !GX_GP_FIFO_READY.load(Ordering::Acquire)
+        || wait_abort_pixel_engine();
+    #[cfg(gamecube)]
+    let pixel_engine_idle = true;
     let pi = GX_PI_FIFO_BASE as *mut u32;
     unsafe {
         ptr::write_volatile(pi.add(6), 1);
@@ -2178,6 +2192,7 @@ pub fn abort_frame() {
             ogc_irq::irq_restore(irq_state);
         }
     }
+    pixel_engine_idle
 }
 
 /// Error returned when GX cannot reserve or initialize its MEM2 command FIFO.
@@ -7581,6 +7596,38 @@ fn perf1_bp_word(mode: u32) -> Option<u32> {
         GX_PERF1_TEXELS..=GX_PERF1_TC_MISS => Some(WORDS[mode as usize]),
         GX_PERF1_CLOCKS => Some(0x67000042),
         _ => None,
+    }
+}
+
+/// Read-only command-processor and pixel-engine state for failure reports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PipelineSnapshot {
+    pub cp_status: u16,
+    pub cp_control: u16,
+    pub fifo_base: u32,
+    pub fifo_end: u32,
+    pub high_watermark: u32,
+    pub low_watermark: u32,
+    pub fifo_distance: u32,
+    pub fifo_read: u32,
+    pub fifo_write: u32,
+    pub cpu_fifo_write: u32,
+    pub pe_finish_status: u16,
+}
+
+pub fn pipeline_snapshot() -> PipelineSnapshot {
+    PipelineSnapshot {
+        cp_status: read_cp_u16(0),
+        cp_control: read_cp_u16(1),
+        fifo_base: read_cp_pair(16),
+        fifo_end: read_cp_pair(18),
+        high_watermark: read_cp_pair(20),
+        low_watermark: read_cp_pair(22),
+        fifo_distance: read_cp_pair(24),
+        fifo_read: read_cp_pair(28),
+        fifo_write: read_cp_pair(26),
+        cpu_fifo_write: unsafe { ptr::read_volatile((GX_PI_FIFO_BASE as *const u32).add(5)) },
+        pe_finish_status: unsafe { ptr::read_volatile(GX_PE_FINISH_STATUS) },
     }
 }
 

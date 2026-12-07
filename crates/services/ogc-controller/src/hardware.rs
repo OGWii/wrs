@@ -242,6 +242,9 @@ impl UsbControllerDevice {
 struct UsbControllerBus {
     enabled: bool,
     initialized: bool,
+    external_discovery: bool,
+    discovery_entries: [usb::UsbDeviceEntry; 8],
+    discovery_count: Option<usize>,
     boot_keyboards_enabled: bool,
     closing: bool,
     startup_hook: Option<fn(&'static str)>,
@@ -272,6 +275,14 @@ impl UsbControllerBus {
         Self {
             enabled: false,
             initialized: false,
+            external_discovery: false,
+            discovery_entries: [usb::UsbDeviceEntry {
+                device_id: 0,
+                vid: 0,
+                pid: 0,
+                token: 0,
+            }; 8],
+            discovery_count: None,
             boot_keyboards_enabled: false,
             closing: false,
             startup_hook: None,
@@ -315,6 +326,13 @@ impl UsbControllerBus {
             return;
         }
 
+        if self.external_discovery {
+            if let Some(count) = self.discovery_count.take() {
+                let entries = self.discovery_entries;
+                self.reconcile(&entries[..count]);
+            }
+            return;
+        }
         self.init();
         if !self.initialized {
             return;
@@ -355,9 +373,13 @@ impl UsbControllerBus {
             "USB DEVICE LIST OK"
         });
 
+        self.reconcile(&entries[..count]);
+    }
+
+    fn reconcile(&mut self, entries: &[usb::UsbDeviceEntry]) {
         for (slot, device) in self.devices.iter_mut().enumerate() {
             if device.connected
-                && !entries[..count].iter().any(|entry| {
+                && !entries.iter().any(|entry| {
                     entry.device_id == device.device_id
                         && entry.vid == device.vid
                         && entry.pid == device.pid
@@ -367,7 +389,7 @@ impl UsbControllerBus {
                 self.reset_reasons[slot] = Some(ResetReason::Disconnected);
             }
         }
-        for entry in entries.iter().take(count) {
+        for entry in entries {
             if self
                 .devices
                 .iter()
@@ -1275,6 +1297,26 @@ impl ControllerManager {
                 ));
             }
         }
+    }
+
+    /// Let an application worker initialize and enumerate USB HID. When
+    /// enabled, the scan never falls back to synchronous device enumeration.
+    pub fn use_external_usb_discovery(&mut self) {
+        self.usb.external_discovery = true;
+    }
+
+    /// Publish one successful device-list sample. A missing sample is not an
+    /// empty list; do not call this method for a busy or failed enumeration.
+    pub fn publish_usb_discovery(&mut self, entries: &[usb::UsbDeviceEntry]) {
+        if self.usb.external_discovery && entries.len() <= self.usb.discovery_entries.len() {
+            self.usb.discovery_entries[..entries.len()].copy_from_slice(entries);
+            self.usb.discovery_count = Some(entries.len());
+        }
+    }
+
+    /// Discard a staged list when a handoff pauses the producer.
+    pub fn clear_usb_discovery(&mut self) {
+        self.usb.discovery_count = None;
     }
 
     /// Opt in to boot-protocol USB keyboards in the HID bus owner. Devices

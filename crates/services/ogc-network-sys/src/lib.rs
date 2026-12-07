@@ -380,7 +380,9 @@ mod wii_backend {
     static NET_ASYNC_THREAD: AtomicU32 = AtomicU32::new(u32::MAX);
     static NET_ASYNC_REAP_PENDING: AtomicU32 = AtomicU32::new(u32::MAX);
     const NET_ASYNC_STACK_SIZE: u32 = 8 * 1024;
-    const NET_ASYNC_PRIORITY: u8 = 105;
+    // Never preempt the default main thread (64) while a synchronous IOS
+    // request inside the async initializer waits for a reply.
+    const NET_ASYNC_PRIORITY: u8 = 62;
     const MANAGE_PATH: &[u8] = b"/dev/net/ncd/manage\0";
     const IP_TOP_PATH: &[u8] = b"/dev/net/ip/top\0";
     const WC24_REQUEST_PATH: &[u8] = b"/dev/net/kd/request\0";

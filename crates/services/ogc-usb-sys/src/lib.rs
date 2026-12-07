@@ -4448,6 +4448,17 @@ pub fn cached_v5_device_list(output: &mut [UsbDeviceEntry], hid_only: bool) -> R
     if sampled { Ok(count) } else { Err(IPC_ENOENT) }
 }
 
+/// Read the IOS v5 HID list if that host was detected, independently of the
+/// v5 vendor host. A detected but temporarily unavailable HID list returns an
+/// error rather than falling back to legacy USB and publishing a false empty list.
+#[cfg(target_arch = "powerpc")]
+pub fn cached_v5_hid_list_if_detected(output: &mut [UsbDeviceEntry]) -> Option<Result<usize, i32>> {
+    HostKind::Hid
+        .detected()
+        .load(Ordering::Acquire)
+        .then(|| cached_v5_device_list(output, true))
+}
+
 /// # Safety
 ///
 /// `descr_buffer` and `cnt_descr` must be valid writable pointers when non-null.
