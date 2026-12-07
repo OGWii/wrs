@@ -4556,21 +4556,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn captured_joy_con_ssp_replay_waits_for_encryption_before_hid() {
-        let mut host = outbound_awaiting_authentication();
+    fn replay_ssp_prompts(host: &mut HidHost) {
         host.diagnostic.simple_pairing = true;
-        // Sanitized events from the known-good Joy-Con L capture: no real
-        // address, numeric value, link key, or PIN is retained.
+        // Common prompts in the Joy-Con L and Xbox One S Classic captures.
+        // Addresses, confirmation values and any key material are synthetic.
         for (event, opcode) in [
             (&[0x17, 6, 6, 5, 4, 3, 2, 1][..], HciOpcode::LINK_KEY_REQUEST_NEG_REPLY),
             (&[0x31, 6, 6, 5, 4, 3, 2, 1][..], HciOpcode::new(1, 0x2b)),
             (&[0x33, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0][..], HciOpcode::new(1, 0x2c)),
         ] {
             host.receive_event(event, 0);
-            assert_eq!(next_hci(&mut host).0, opcode);
-            complete(&mut host, opcode, &[6, 5, 4, 3, 2, 1]);
+            assert_eq!(next_hci(host).0, opcode);
+            complete(host, opcode, &[6, 5, 4, 3, 2, 1]);
         }
+    }
+
+    #[test]
+    fn captured_joy_con_ssp_replay_waits_for_encryption_before_hid() {
+        let mut host = outbound_awaiting_authentication();
+        replay_ssp_prompts(&mut host);
         begin_ssp_encryption(&mut host);
         // Ignore notifications before acceptance, from another handle, or
         // with missing bytes. A command acknowledgement alone cannot open HID.
@@ -4598,6 +4602,79 @@ mod tests {
         );
         host.receive_event(&[0x08, 4, 0, 1, 0, 1], 0);
         assert!(host.next_outgoing(0).is_none());
+    }
+
+    fn xbox_awaiting_authentication() -> HidHost {
+        let mut host = outbound_awaiting_authentication();
+        let name = b"Xbox Wireless Controller";
+        let mut event = alloc::vec![0x07, (7 + name.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
+        event.extend_from_slice(name);
+        host.receive_event(&event, 0);
+        assert_eq!(host.links[0].as_ref().unwrap().family, ControllerFamily::Xbox);
+        host
+    }
+
+    #[test]
+    fn captured_xbox_one_s_classic_pairing_reaches_hid_after_encryption() {
+        let mut host = xbox_awaiting_authentication();
+        replay_ssp_prompts(&mut host);
+        // blueretro_xb1_s_inquiry frames 138–146. Use a synthetic key.
+        host.receive_event(&[0x36, 7, 0, 6, 5, 4, 3, 2, 1], 0);
+        let mut key = alloc::vec![0x18, 23, 6, 5, 4, 3, 2, 1];
+        key.extend_from_slice(&[0x55; 16]);
+        key.push(4);
+        host.receive_event(&key, 0);
+        let (opcode, _) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::new(3, 0x11)); // Write Stored Link Key.
+        complete(&mut host, opcode, &[1, 0]);
+        host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+        assert_eq!(
+            next_hci(&mut host),
+            (HciOpcode::SET_CONNECTION_ENCRYPTION, alloc::vec![1, 0, 1])
+        );
+        command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x08, 4, 0, 1, 0, 1], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::WRITE_LINK_POLICY);
+        let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
+            panic!("Xbox HID did not start");
+        };
+        let acl = parse_acl_packet(&packet).unwrap();
+        let l2cap = parse_l2cap_packet(acl.payload).unwrap();
+        let signal = parse_l2cap_signal(l2cap.payload).unwrap();
+        assert!(matches!(parse_l2cap_signal_payload(signal).unwrap(),
+            L2capSignalPayload::ConnectionRequest { psm: L2CAP_PSM_HID_CTRL, .. }));
+    }
+
+    #[test]
+    fn xbox_legacy_pin_failure_stays_before_encryption_and_hid() {
+        for acknowledged in [false, true] {
+            let mut host = xbox_awaiting_authentication();
+            host.diagnostic.simple_pairing_supported = Some(false);
+            host.local_address = BluetoothAddress::new([9, 8, 7, 6, 5, 4]);
+            host.receive_event(&[0x16, 6, 6, 5, 4, 3, 2, 1], 0);
+            let (opcode, params) = next_hci(&mut host);
+            assert_eq!(opcode, HciOpcode::PIN_CODE_REQUEST_REPLY);
+            assert_eq!(&params[6..13], &[6, 9, 8, 7, 6, 5, 4]);
+            if acknowledged {
+                complete(&mut host, opcode, &[6, 5, 4, 3, 2, 1]);
+            }
+            host.receive_event(&[0x06, 3, 0x06, 1, 0], 0);
+            // The old photo did not record the PIN acknowledgement. Either
+            // way, it is Auth Complete, not the adapter's PIN reply, that fails.
+            assert!(host.acl.is_empty());
+            assert!(matches!(host.hci.front(),
+                Some(Outgoing::Hci { opcode: HciOpcode::DISCONNECT, .. })));
+            assert_eq!(host.hci.len(), 1);
+            let failure = host.diagnostics().last_connection_failure.unwrap();
+            assert_eq!(failure.stage, ConnectionStage::Authentication);
+            assert_eq!(failure.detail, ConnectionFailureDetail::Hci(0x06));
+            let trace = failure.authentication.unwrap();
+            assert_eq!(trace.source, AuthenticationFailureSource::AuthenticationComplete);
+            assert_eq!(trace.step, PairingStep::LegacyPin);
+            assert_eq!(trace.pin_reply_acknowledged, acknowledged);
+            assert_eq!(host.diagnostics().ready_connections, 0);
+        }
     }
 
     #[test]
