@@ -18,9 +18,18 @@ pub enum RosterAction {
 #[derive(Default)]
 pub struct ControllerRoster {
     slots: [Option<RosterPlayer>; 4],
+    automatic_wii_remotes: bool,
 }
 
 impl ControllerRoster {
+    /// Auto-assign connected native Wii Remotes after reserving GameCube ports.
+    pub const fn with_automatic_wii_remotes() -> Self {
+        Self {
+            slots: [None; 4],
+            automatic_wii_remotes: true,
+        }
+    }
+
     pub const fn slots(&self) -> &[Option<RosterPlayer>; 4] {
         &self.slots
     }
@@ -39,7 +48,7 @@ impl ControllerRoster {
                 *slot = None;
             }
         }
-        for (id, state) in controllers {
+        for (id, state) in controllers.clone() {
             if let ControllerSource::GameCube(port) = id.source
                 && state.connected
                 && let Some(slot) = self.slots.get_mut(usize::from(port))
@@ -49,6 +58,21 @@ impl ControllerRoster {
                     kind: state.kind,
                 });
             }
+        }
+        if self.automatic_wii_remotes {
+            for (id, state) in controllers {
+                if state.connected && is_native_remote(id, state) {
+                    self.admit(id, state.kind);
+                }
+            }
+        }
+    }
+
+    fn admit(&mut self, id: ControllerId, kind: ControllerKind) {
+        if !self.slots.iter().flatten().any(|player| player.id == id)
+            && let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none())
+        {
+            *slot = Some(RosterPlayer { id, kind });
         }
     }
 
@@ -75,7 +99,9 @@ impl ControllerRoster {
                     _ => (Buttons::START, Buttons::B),
                 };
                 if state.buttons_down.contains(leave) && !joins(state) {
-                    if matches!(id.source, ControllerSource::GameCube(_)) {
+                    if matches!(id.source, ControllerSource::GameCube(_))
+                        || (self.automatic_wii_remotes && is_native_remote(id, state))
+                    {
                         return RosterAction::Back;
                     }
                     *slot = None;
@@ -83,12 +109,7 @@ impl ControllerRoster {
                     action = RosterAction::Ready;
                 }
             } else if !matches!(id.source, ControllerSource::GameCube(_)) && joins(state) {
-                if let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(RosterPlayer {
-                        id,
-                        kind: state.kind,
-                    });
-                }
+                self.admit(id, state.kind);
             } else if state.buttons_down.contains(Buttons::B)
                 && self.slots.iter().all(Option::is_none)
             {
@@ -109,6 +130,14 @@ impl ControllerRoster {
             action
         }
     }
+}
+
+fn is_native_remote(id: ControllerId, state: ControllerState) -> bool {
+    matches!(id.source, ControllerSource::WiiBluetooth(0..=3))
+        && matches!(
+            state.kind,
+            ControllerKind::WiiRemote | ControllerKind::WiiClassic
+        )
 }
 
 fn joins(state: ControllerState) -> bool {
@@ -211,6 +240,27 @@ mod tests {
         let newly_pressed = input(ControllerSource::WiiBluetooth(1), 2, chord, Buttons::X);
         roster.update([wired, newly_pressed].into_iter());
         assert_eq!(roster.slots()[1].unwrap().id, newly_pressed.0);
+    }
+
+    #[test]
+    fn automatic_remote_joins_without_a_chord_and_moves_for_hotplug() {
+        let mut roster = ControllerRoster::with_automatic_wii_remotes();
+        let no = Buttons::empty();
+        let remote = input(ControllerSource::WiiBluetooth(0), 1, no, no);
+        let wired = input(ControllerSource::GameCube(0), 1, no, no);
+        roster.sync_presence([remote].into_iter());
+        assert_eq!(roster.slots()[0].unwrap().id, remote.0);
+        roster.sync_presence([remote, wired].into_iter());
+        assert_eq!(roster.slots()[0].unwrap().id, wired.0);
+        assert_eq!(roster.slots()[1].unwrap().id, remote.0);
+        let back = input(ControllerSource::WiiBluetooth(0), 1, Buttons::B, Buttons::B);
+        assert_eq!(roster.update([wired, back].into_iter()), RosterAction::Back);
+        assert_eq!(roster.slots()[1].unwrap().id, remote.0);
+        roster.sync_presence([wired].into_iter());
+        assert!(roster.slots()[1].is_none());
+        let replacement = input(ControllerSource::WiiBluetooth(0), 2, no, no);
+        roster.sync_presence([wired, replacement].into_iter());
+        assert_eq!(roster.slots()[1].unwrap().id, replacement.0);
     }
 
     #[test]

@@ -42,7 +42,7 @@ pub const SOCKET_ERROR: i32 = -1;
 mod startup_ip;
 #[cfg(test)]
 use startup_ip::retry_network_ip;
-use startup_ip::startup_network_ip;
+use startup_ip::{startup_network_ip, startup_socket_result};
 
 pub const SOCK_STREAM: u32 = 1;
 pub const SOCK_DGRAM: u32 = 2;
@@ -709,7 +709,7 @@ mod wii_backend {
                 super::trace_net_init_stage(15);
                 run_cancellable_init_step(
                     || NET_INIT_ABORT.load(Ordering::Acquire),
-                    || Ok(ip_top.ioctl(IOCTL_SO_STARTUP, IoctlBuffers::empty())),
+                    || startup_socket_result(ip_top.ioctl_result(IOCTL_SO_STARTUP, IoctlBuffers::empty())),
                     |_| {},
                 )
             },
@@ -717,7 +717,7 @@ mod wii_backend {
                 super::trace_net_init_stage(16);
                 run_cancellable_init_step(
                     || NET_INIT_ABORT.load(Ordering::Acquire),
-                    || Ok(ip_top.ioctl(IOCTL_SO_GETHOSTID, IoctlBuffers::empty())),
+                    || startup_socket_result(ip_top.ioctl_result(IOCTL_SO_GETHOSTID, IoctlBuffers::empty())),
                     |_| {},
                 )
             },

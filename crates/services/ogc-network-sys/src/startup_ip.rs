@@ -4,6 +4,17 @@
 //! set. Do not interpret those addresses as errors. Negative error codes and
 //! reserved multicast/class-E values remain errors; zero means DHCP is pending.
 
+/// Translate only the two socket-service statuses that callers retry.
+/// Transport submission errors stay in their own domain; for example IPC
+/// -6 is ENOENT, not the socket service's EAGAIN. Do not transform IP bits.
+pub(super) fn startup_socket_result(reply: Result<i32, i32>) -> Result<i32, i32> {
+    match reply {
+        Ok(-6) => Ok(-11),   // IOS EAGAIN -> newlib EAGAIN
+        Ok(-76) => Ok(-110), // IOS ETIMEDOUT -> newlib ETIMEDOUT
+        other => other,
+    }
+}
+
 fn checked_host_id(value: i32) -> Result<i32, i32> {
     if value < 0 && (value as u32 >> 24) >= 224 {
         Err(value)
@@ -47,6 +58,16 @@ pub(super) fn startup_network_ip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_only_retryable_socket_replies_not_transport_errors_or_addresses() {
+        assert_eq!(startup_socket_result(Ok(-6)), Ok(-11));
+        assert_eq!(startup_socket_result(Ok(-76)), Ok(-110));
+        assert_eq!(startup_socket_result(Err(-6)), Err(-6));
+        assert_eq!(startup_socket_result(Ok(-12)), Ok(-12));
+        let address = 0xc0a8_0203u32 as i32;
+        assert_eq!(startup_socket_result(Ok(address)), Ok(address));
+    }
 
     #[test]
     fn startup_checks_signed_unicast_addresses_after_startup() {

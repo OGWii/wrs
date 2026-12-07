@@ -10,6 +10,7 @@ const REGISTERED_LINK_KEY_LIMIT: usize = 10;
 const GUEST_LINK_KEY_LIMIT: usize = 4;
 const LINK_KEY_CAPACITY: usize = REGISTERED_LINK_KEY_LIMIT + GUEST_LINK_KEY_LIMIT;
 const QUEUE_LIMIT: usize = 64;
+const HCI_CONNECTION_ALREADY_EXISTS: u8 = 0x0b;
 const COMMAND_TIMEOUT_MS: u64 = 5_000;
 const CONNECT_TIMEOUT_MS: u64 = 20_000;
 
@@ -105,6 +106,124 @@ pub enum Failure {
     Channel,
     Unsupported,
 }
+/// Bounded, display-safe text from a Bluetooth Remote Name response.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct BluetoothControllerName {
+    bytes: [u8; 28],
+    len: u8,
+}
+
+impl BluetoothControllerName {
+    pub fn from_reported_name(name: &[u8]) -> Option<Self> {
+        let mut bytes = [0; 28];
+        let mut len = 0;
+        let mut space = false;
+        for &byte in name.iter().take_while(|&&byte| byte != 0) {
+            if !byte.is_ascii_graphic() {
+                space = len > 0;
+                continue;
+            }
+            if space {
+                if len + 1 >= bytes.len() {
+                    break;
+                }
+                bytes[len] = b' ';
+                len += 1;
+                space = false;
+            }
+            if len == bytes.len() {
+                break;
+            }
+            bytes[len] = byte;
+            len += 1;
+        }
+        (len != 0).then_some(Self {
+            bytes,
+            len: len as u8,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl core::fmt::Debug for BluetoothControllerName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("<controller name>")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectionStage {
+    BluetoothLink,
+    NameLookup,
+    Authentication,
+    InputChannels,
+    ControllerSetup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DuplicateLinkSource {
+    Create,
+    Accept,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectionFailureDetail {
+    Hci(u8),
+    DuplicateLink(DuplicateLinkSource),
+    L2capOpen(u16),
+    L2capConfig(u16),
+    Timeout,
+    InvalidReply,
+    Setup(switch::SwitchSetupError),
+    EndedWithoutStatus,
+    NotWiiRemote,
+}
+
+/// Sources of pairing failures are not interchangeable, even for one HCI code.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthenticationFailureSource {
+    Request,
+    Reply,
+    AuthenticationComplete,
+    SimplePairingComplete,
+    Disconnect,
+    Timeout,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PairingStep {
+    #[default]
+    None,
+    KeyFound,
+    KeyMissing,
+    LegacyPin,
+    IoCapabilities,
+    Confirmation,
+    KeyReceived,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuthenticationTrace {
+    pub source: AuthenticationFailureSource,
+    pub step: PairingStep,
+    pub simple_pairing: bool,
+}
+
+/// One bounded diagnostic for an unsuccessful connection attempt. No
+/// addresses, PINs, or link keys are part of this snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConnectionFailure {
+    pub sequence: u32,
+    pub name: Option<BluetoothControllerName>,
+    pub stage: ConnectionStage,
+    pub detail: ConnectionFailureDetail,
+    pub authentication: Option<AuthenticationTrace>,
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct HostDiagnostics {
     pub stage: HostStage,
@@ -127,6 +246,16 @@ pub struct HostDiagnostics {
     pub link_key_misses: u32,
     pub pin_code_requests: u32,
     pub searching: bool,
+    /// A general Bluetooth discovery pass is currently running.
+    pub general_scan_active: bool,
+    /// Number of links still negotiating a connection or input setup.
+    pub connecting_links: usize,
+    /// An identified controller still connecting; absent when only unnamed links remain.
+    pub connecting_name: Option<BluetoothControllerName>,
+    pub connecting_stage: Option<ConnectionStage>,
+    pub last_connection_failure: Option<ConnectionFailure>,
+    /// Count only links whose input setup has finished, not raw ACL connections.
+    pub ready_connections: u32,
     pub failed_opcode: Option<HciOpcode>,
     pub hci_status: Option<u8>,
     pub simple_pairing: bool,
@@ -184,6 +313,11 @@ struct Link {
     address: BluetoothAddress,
     handle: Option<u16>,
     family: ControllerFamily,
+    display_name: Option<BluetoothControllerName>,
+    failure_recorded: bool,
+    duplicate_connection: Option<DuplicateLinkSource>,
+    pairing_step: PairingStep,
+    name_after_acl: Option<(u8, u16)>,
     channels: HidL2capState,
     deadline: u64,
     ready: bool,
@@ -207,6 +341,11 @@ impl Link {
             address,
             handle: None,
             family: ControllerFamily::Generic,
+            display_name: None,
+            failure_recorded: false,
+            duplicate_connection: None,
+            pairing_step: PairingStep::None,
+            name_after_acl: None,
             channels: HidL2capState::new(),
             deadline: now + CONNECT_TIMEOUT_MS,
             ready: false,
@@ -223,6 +362,20 @@ impl Link {
             outstanding_acl: 0,
             control_config: PendingConfig::default(),
             interrupt_config: PendingConfig::default(),
+        }
+    }
+
+    fn waiting_for(&self) -> ConnectionStage {
+        if self.handle.is_none() {
+            ConnectionStage::BluetoothLink
+        } else if !self.authenticated {
+            ConnectionStage::Authentication
+        } else if !self.channels.ready() {
+            ConnectionStage::InputChannels
+        } else if self.naming {
+            ConnectionStage::NameLookup
+        } else {
+            ConnectionStage::ControllerSetup
         }
     }
 
@@ -259,11 +412,13 @@ impl Link {
         })
     }
 }
+#[derive(Clone, Copy)]
 struct PendingCommand {
     opcode: HciOpcode,
     deadline: u64,
     authentication_handle: Option<u16>,
     stored_key_address: Option<BluetoothAddress>,
+    peer_address: Option<BluetoothAddress>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,7 +453,6 @@ pub struct HidHost {
     signal_id: u8,
     search_deadline: Option<u64>,
     permanent_candidate: Option<(BluetoothAddress, u8, u16)>,
-    permanent_requested: bool,
     search_mode: SearchMode,
     setup_step: u8,
     stored_keys_expected: Option<u16>,
@@ -337,6 +491,12 @@ impl HidHost {
                 link_key_misses: 0,
                 pin_code_requests: 0,
                 searching: false,
+                general_scan_active: false,
+                connecting_links: 0,
+                connecting_name: None,
+                connecting_stage: None,
+                last_connection_failure: None,
+                ready_connections: 0,
                 failed_opcode: None,
                 hci_status: None,
                 simple_pairing: false,
@@ -357,7 +517,6 @@ impl HidHost {
             signal_id: 0,
             search_deadline: None,
             permanent_candidate: None,
-            permanent_requested: false,
             search_mode: SearchMode::General,
             setup_step: 0,
             stored_keys_expected: None,
@@ -369,7 +528,20 @@ impl HidHost {
         }
     }
     pub fn diagnostics(&self) -> HostDiagnostics {
-        self.diagnostic
+        let mut result = HostDiagnostics {
+            general_scan_active: self.general_scan_active(),
+            ..self.diagnostic
+        };
+        for link in self.links.iter().flatten().filter(|link| !link.ready) {
+            result.connecting_links += 1;
+            if result.connecting_name.is_none()
+                && (result.connecting_stage.is_none() || link.display_name.is_some())
+            {
+                result.connecting_name = link.display_name;
+                result.connecting_stage = Some(link.waiting_for());
+            }
+        }
+        result
     }
     /// Return the validated stick calibration for a ready Switch-family link.
     pub fn switch_calibration(&self, slot: usize) -> Option<switch::SwitchCalibration> {
@@ -469,7 +641,6 @@ impl HidHost {
         self.diagnostic.searching = false;
         self.search_deadline = None;
         self.permanent_candidate = None;
-        self.permanent_requested = false;
         self.hci.clear();
         self.acl.clear();
         self.command = None;
@@ -621,8 +792,9 @@ impl HidHost {
     /// Services timeouts only. Pending IOS read buffers belong to the transport.
     pub fn tick(&mut self, now: u64) {
         self.now_ms = now;
-        if let Some(command) = self.command.as_ref().filter(|c| now >= c.deadline) {
+        if let Some(command) = self.command.filter(|c| now >= c.deadline) {
             self.diagnostic.failed_opcode = Some(command.opcode);
+            self.remember_command_failure(&command, ConnectionFailureDetail::Timeout);
             self.fail(Failure::Timeout);
         }
         if self.stored_keys_expected.is_some() && now >= self.stored_keys_deadline {
@@ -630,17 +802,7 @@ impl HidHost {
         }
         if self.diagnostic.searching && self.search_deadline.is_some_and(|deadline| now >= deadline)
         {
-            let permanent_requested = self.permanent_requested;
             self.stop_search();
-            self.permanent_requested = permanent_requested;
-        }
-        if self.permanent_requested
-            && !self.diagnostic.searching
-            && self.hci.is_empty()
-            && self.command.is_none()
-        {
-            self.permanent_requested = false;
-            self.begin_search(now, SearchMode::WiiPermanent);
         }
         for slot in 0..HID_SLOTS {
             let switch_step_timed_out = self.links[slot].as_ref().is_some_and(|link| {
@@ -664,6 +826,13 @@ impl HidHost {
                 .as_ref()
                 .is_some_and(|l| !l.ready && now >= l.deadline)
             {
+                let link = self.links[slot].as_ref().unwrap();
+                let stage = link.waiting_for();
+                let detail = match (link.handle, link.duplicate_connection) {
+                    (None, Some(source)) => ConnectionFailureDetail::DuplicateLink(source),
+                    _ => ConnectionFailureDetail::Timeout,
+                };
+                self.remember_connection_failure(slot, stage, detail);
                 self.disconnect(slot);
                 self.emit(HidEvent::Failed {
                     slot: Some(slot),
@@ -689,6 +858,8 @@ impl HidHost {
                     deadline: now + COMMAND_TIMEOUT_MS,
                     stored_key_address: (opcode == HciOpcode::new(3, 0x11) && params.len() == 23)
                         .then(|| BluetoothAddress::new(params[1..7].try_into().unwrap())),
+                    peer_address: (Self::peer_command_stage(opcode).is_some() && params.len() >= 6)
+                        .then(|| BluetoothAddress::new(params[..6].try_into().unwrap())),
                     authentication_handle: if opcode == HciOpcode::AUTH_REQUESTED
                         && params.len() == 2
                     {
@@ -715,19 +886,14 @@ impl HidHost {
     pub fn search(&mut self, now: u64) -> bool {
         self.begin_search(now, SearchMode::General)
     }
+    fn general_scan_active(&self) -> bool {
+        self.diagnostic.searching && self.search_mode == SearchMode::General
+    }
+
     pub fn pair_wii_remote(&mut self, now: u64) -> bool {
         if self.diagnostic.stage == HostStage::Ready && self.diagnostic.searching {
-            // HBC starts generic HID discovery automatically. Queue an explicit
-            // SYNC tap behind it rather than dropping the tap or restarting the
-            // adapter. Never switch an active guest session to permanent.
-            return match self.search_mode {
-                SearchMode::General => {
-                    self.permanent_requested = true;
-                    true
-                }
-                SearchMode::WiiPermanent => true,
-                SearchMode::WiiGuest => false,
-            };
+            // Do not queue or replace an in-flight inquiry.
+            return self.search_mode == SearchMode::WiiPermanent;
         }
         self.begin_search(now, SearchMode::WiiPermanent)
     }
@@ -750,7 +916,6 @@ impl HidHost {
         if self.diagnostic.stage != HostStage::Ready
             || self.diagnostic.searching
             || self.hci.len() == QUEUE_LIMIT
-            || (mode != SearchMode::WiiPermanent && self.permanent_requested)
             || (mode == SearchMode::WiiPermanent && self.links.iter().all(Option::is_some))
         {
             return false;
@@ -790,7 +955,6 @@ impl HidHost {
         self.diagnostic.stage != HostStage::Failed
     }
     pub fn stop_search(&mut self) {
-        self.permanent_requested = false;
         if self.diagnostic.searching {
             let opcode = match self.search_mode {
                 SearchMode::General | SearchMode::WiiPermanent => HciOpcode::new(1, 2),
@@ -844,6 +1008,19 @@ impl HidHost {
         self.remove(slot, 0x16);
     }
     fn remove(&mut self, slot: usize, reason: u8) {
+        // A local removal does not imply a radio-reported HCI reason. Keep a
+        // fallback only if no more specific diagnostic was already recorded.
+        if let Some(stage) = self.links[slot]
+            .as_ref()
+            .filter(|link| !link.ready)
+            .map(Link::waiting_for)
+        {
+            self.remember_connection_failure(
+                slot,
+                stage,
+                ConnectionFailureDetail::EndedWithoutStatus,
+            );
+        }
         if let Some(link) = self.links[slot].take() {
             self.acl_credits = self
                 .acl_credits
@@ -912,6 +1089,12 @@ impl HidHost {
         self.queue_hci(HciOpcode::REMOTE_NAME_REQUEST, &params);
     }
     fn connect_discovered(&mut self, address: BluetoothAddress, repetition: u8, clock: u16) {
+        if self.slot_address(address).is_some_and(|slot| {
+            let link = self.links[slot].as_ref().unwrap();
+            link.handle.is_some() || link.incoming
+        }) {
+            return;
+        }
         let mut params = address.bytes.to_vec();
         params.extend_from_slice(&0xcc18u16.to_le_bytes());
         params.extend_from_slice(&[repetition, 0]);
@@ -920,10 +1103,193 @@ impl HidHost {
         self.queue_hci(HciOpcode::CREATE_CONNECTION, &params);
         self.diagnostic.connection_attempts += 1;
     }
-    fn authentication_failed(&mut self, handle: u16, status: u8) {
+    fn remember_connection_failure(
+        &mut self,
+        slot: usize,
+        stage: ConnectionStage,
+        detail: ConnectionFailureDetail,
+    ) {
+        let authentication = (stage == ConnectionStage::Authentication).then(|| {
+            let source = if detail == ConnectionFailureDetail::Timeout {
+                AuthenticationFailureSource::Timeout
+            } else {
+                AuthenticationFailureSource::Disconnect
+            };
+            self.authentication_trace(slot, source, None)
+        });
+        self.record_connection_failure(slot, stage, detail, authentication);
+    }
+
+    fn authentication_trace(
+        &self,
+        slot: usize,
+        source: AuthenticationFailureSource,
+        step: Option<PairingStep>,
+    ) -> AuthenticationTrace {
+        AuthenticationTrace {
+            source,
+            step: step.unwrap_or_else(|| {
+                self.links[slot]
+                    .as_ref()
+                    .map_or(PairingStep::None, |link| link.pairing_step)
+            }),
+            simple_pairing: self.diagnostic.simple_pairing,
+        }
+    }
+
+    fn record_authentication_failure(
+        &mut self,
+        slot: usize,
+        detail: ConnectionFailureDetail,
+        source: AuthenticationFailureSource,
+        step: Option<PairingStep>,
+    ) {
+        let trace = self.authentication_trace(slot, source, step);
+        self.record_connection_failure(slot, ConnectionStage::Authentication, detail, Some(trace));
+    }
+
+    fn record_connection_failure(
+        &mut self,
+        slot: usize,
+        stage: ConnectionStage,
+        detail: ConnectionFailureDetail,
+        authentication: Option<AuthenticationTrace>,
+    ) {
+        let Some(link) = self.links.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        if link.ready || link.failure_recorded {
+            return;
+        }
+        link.failure_recorded = true;
+        let sequence = self
+            .diagnostic
+            .last_connection_failure
+            .map_or(1, |last| last.sequence.wrapping_add(1));
+        self.diagnostic.last_connection_failure = Some(ConnectionFailure {
+            sequence,
+            name: link.display_name,
+            stage,
+            detail,
+            authentication,
+        });
+    }
+
+    fn note_pairing(&mut self, address: BluetoothAddress, step: PairingStep) {
+        if let Some(slot) = self.slot_address(address) {
+            self.links[slot].as_mut().unwrap().pairing_step = step;
+        }
+    }
+
+    fn reply_step(opcode: HciOpcode) -> Option<PairingStep> {
+        match opcode {
+            HciOpcode::PIN_CODE_REQUEST_REPLY => Some(PairingStep::LegacyPin),
+            HciOpcode::LINK_KEY_REQUEST_REPLY => Some(PairingStep::KeyFound),
+            HciOpcode::LINK_KEY_REQUEST_NEG_REPLY => Some(PairingStep::KeyMissing),
+            op if op == HciOpcode::new(1, 0x2b) || op == HciOpcode::new(1, 0x34) => {
+                Some(PairingStep::IoCapabilities)
+            }
+            op if op == HciOpcode::new(1, 0x2c) || op == HciOpcode::new(1, 0x2d) => {
+                Some(PairingStep::Confirmation)
+            }
+            _ => None,
+        }
+    }
+
+    fn peer_command_stage(opcode: HciOpcode) -> Option<ConnectionStage> {
+        match opcode {
+            HciOpcode::REMOTE_NAME_REQUEST => Some(ConnectionStage::NameLookup),
+            HciOpcode::CREATE_CONNECTION | HciOpcode::ACCEPT_CONNECTION_REQUEST => {
+                Some(ConnectionStage::BluetoothLink)
+            }
+            op if Self::reply_step(op).is_some() => Some(ConnectionStage::Authentication),
+            _ => None,
+        }
+    }
+
+    // The controller can reject a second Create/Accept while the first ACL
+    // is completing. Keep the original attempt and its deadline; only a
+    // successful Connection Complete can supply a usable handle.
+    fn keep_duplicate_connection(
+        &mut self,
+        address: BluetoothAddress,
+        source: DuplicateLinkSource,
+    ) -> bool {
+        let Some(slot) = self.slot_address(address) else {
+            return false;
+        };
+        self.links[slot]
+            .as_mut()
+            .unwrap()
+            .duplicate_connection
+            .get_or_insert(source);
+        true
+    }
+
+    fn duplicate_connection_command(&mut self, command: &PendingCommand, status: u8) -> bool {
+        if status != HCI_CONNECTION_ALREADY_EXISTS {
+            return false;
+        }
+        let source = match command.opcode {
+            HciOpcode::CREATE_CONNECTION => DuplicateLinkSource::Create,
+            HciOpcode::ACCEPT_CONNECTION_REQUEST => DuplicateLinkSource::Accept,
+            _ => return false,
+        };
+        command
+            .peer_address
+            .is_some_and(|address| self.keep_duplicate_connection(address, source))
+    }
+
+    fn remember_command_failure(
+        &mut self,
+        command: &PendingCommand,
+        detail: ConnectionFailureDetail,
+    ) {
+        if let Some(slot) = command
+            .authentication_handle
+            .and_then(|handle| self.slot_handle(handle))
+        {
+            self.record_authentication_failure(
+                slot,
+                detail,
+                AuthenticationFailureSource::Request,
+                None,
+            );
+        } else if let Some(slot) = command
+            .peer_address
+            .and_then(|address| self.slot_address(address))
+            && let Some(stage) = Self::peer_command_stage(command.opcode)
+        {
+            // A general inquiry can still succeed with a generic device when
+            // its optional name lookup fails. Wait for the actual outcome.
+            if stage == ConnectionStage::Authentication {
+                self.record_authentication_failure(
+                    slot,
+                    detail,
+                    AuthenticationFailureSource::Reply,
+                    Self::reply_step(command.opcode),
+                );
+            } else if stage != ConnectionStage::NameLookup {
+                self.remember_connection_failure(slot, stage, detail);
+            }
+        }
+    }
+
+    fn authentication_failed(
+        &mut self,
+        handle: u16,
+        status: u8,
+        source: AuthenticationFailureSource,
+    ) {
         self.diagnostic.authentication_failures += 1;
         self.diagnostic.last_authentication_status = Some(status);
         if let Some(slot) = self.slot_handle(handle) {
+            self.record_authentication_failure(
+                slot,
+                ConnectionFailureDetail::Hci(status),
+                source,
+                None,
+            );
             self.disconnect(slot);
             self.emit(HidEvent::Failed {
                 slot: Some(slot),
@@ -943,7 +1309,7 @@ impl HidHost {
         if self.diagnostic.stage != HostStage::Ready {
             self.fail(Failure::Protocol);
         } else if let Some(handle) = authentication_handle {
-            self.authentication_failed(handle, status);
+            self.authentication_failed(handle, status, AuthenticationFailureSource::Request);
         } else {
             if self.search_mode == SearchMode::WiiPermanent && opcode == HciOpcode::INQUIRY {
                 self.diagnostic.searching = false;
@@ -1010,6 +1376,12 @@ impl HidHost {
                     return;
                 }
                 let command = self.command.take().unwrap();
+                if self.duplicate_connection_command(&command, status) {
+                    return;
+                }
+                if status != 0 {
+                    self.remember_command_failure(&command, ConnectionFailureDetail::Hci(status));
+                }
                 if status != 0 {
                     self.command_failed(opcode, status, command.authentication_handle);
                     return;
@@ -1081,15 +1453,26 @@ impl HidHost {
                             self.fail(Failure::Protocol);
                             return;
                         }
-                        self.diagnostic.simple_pairing = params[6] & 0x08 != 0;
-                        if self.diagnostic.simple_pairing {
+                        if params[6] & 0x08 != 0 {
+                            // Core 5.4 §7.3.1: reset enables bits 0–44 only.
+                            // Preserve those and enable our three SSP events:
+                            // IO Capability Request, User Confirmation Request,
+                            // and Simple Pairing Complete.
+                            const SSP_EVENTS: u64 =
+                                0x0000_1fff_ffff_ffff | (1 << 48) | (1 << 50) | (1 << 53);
                             self.diagnostic.stage = HostStage::Pairing;
-                            self.queue_hci(HciOpcode::new(3, 0x56), &[1]);
+                            self.queue_hci(HciOpcode::new(3, 1), &SSP_EVENTS.to_le_bytes());
                         } else {
                             self.continue_after_pairing();
                         }
                     }
-                    (HostStage::Pairing, _) => self.continue_after_pairing(),
+                    (HostStage::Pairing, op) if op == HciOpcode::new(3, 1) => {
+                        self.queue_hci(HciOpcode::new(3, 0x56), &[1]);
+                    }
+                    (HostStage::Pairing, op) if op == HciOpcode::new(3, 0x56) => {
+                        self.diagnostic.simple_pairing = true;
+                        self.continue_after_pairing();
+                    }
                     (HostStage::StoredKeys, _) => {
                         // Command Complete omits Status from `params`; the
                         // remaining return values are two little-endian u16s.
@@ -1137,10 +1520,13 @@ impl HidHost {
                     self.fail(Failure::Protocol);
                     return;
                 }
-                let authentication_handle =
-                    self.command.take().and_then(|c| c.authentication_handle);
+                let command = self.command.take().unwrap();
+                if self.duplicate_connection_command(&command, status) {
+                    return;
+                }
                 if status != 0 {
-                    self.command_failed(opcode, status, authentication_handle);
+                    self.remember_command_failure(&command, ConnectionFailureDetail::Hci(status));
+                    self.command_failed(opcode, status, command.authentication_handle);
                 }
             }
             HciEvent::InquiryComplete { status } => {
@@ -1164,18 +1550,15 @@ impl HidHost {
                 }
                 if status != 0 {
                     self.stop_search();
-                    self.emit(HidEvent::Failed {
-                        slot: None,
-                        failure: Failure::Protocol,
-                    });
+                    let opcode = if self.search_mode == SearchMode::WiiGuest {
+                        HciOpcode::PERIODIC_INQUIRY
+                    } else {
+                        HciOpcode::INQUIRY
+                    };
+                    self.command_failed(opcode, status, None);
                 }
             }
             HciEvent::InquiryResults { count, results } => {
-                if self.search_mode == SearchMode::General && self.permanent_requested {
-                    // Do not let a finishing automatic scan take the Remote that
-                    // the user is actively trying to register with console SYNC.
-                    return;
-                }
                 let permanent = self.search_mode == SearchMode::WiiPermanent;
                 if permanent {
                     if self.diagnostic.searching && self.permanent_candidate.is_none() {
@@ -1210,7 +1593,13 @@ impl HidHost {
                     link.guest_pairing = self.search_mode == SearchMode::WiiGuest;
                     let repetition = result.page_scan_rep_mode;
                     let clock = result.clock_offset;
-                    self.request_name(result.address, repetition, clock);
+                    if self.search_mode == SearchMode::General {
+                        // A pre-ACL name request can page the device on its
+                        // own. Use the verified ACL for the optional lookup.
+                        link.name_after_acl = Some((repetition, clock));
+                    } else {
+                        self.request_name(result.address, repetition, clock);
+                    }
                     self.connect_discovered(result.address, repetition, clock);
                 }
             }
@@ -1263,6 +1652,22 @@ impl HidHost {
                     .flatten();
                 if let Some(slot) = accepted_slot {
                     let link = self.links[slot].as_mut().unwrap();
+                    if link.handle.is_some() {
+                        // No second ACL procedure for a peer we already track.
+                        return;
+                    }
+                    let defer_name = !saved_wii_remote
+                        && !guest_pairing
+                        && self.search_mode == SearchMode::General;
+                    if defer_name {
+                        link.name_after_acl.get_or_insert((1, 0));
+                        // If our Create has not reached the adapter yet, the
+                        // inbound Accept now owns this peer's connection.
+                        self.hci.retain(|entry| {
+                            !matches!(entry, Outgoing::Hci { opcode: HciOpcode::CREATE_CONNECTION, params }
+                                if params.starts_with(&address.bytes))
+                        });
+                    }
                     link.incoming = true;
                     link.guest_pairing = guest_pairing;
                     if saved_wii_remote {
@@ -1278,7 +1683,7 @@ impl HidHost {
                     params.push(0);
                     self.queue_hci(HciOpcode::ACCEPT_CONNECTION_REQUEST, &params);
                     self.diagnostic.connection_attempts += 1;
-                    if !saved_wii_remote {
+                    if !saved_wii_remote && !defer_name {
                         self.request_name(address, 1, 0);
                     }
                 } else {
@@ -1301,10 +1706,21 @@ impl HidHost {
                     }
                     if status == 0 {
                         link.family = ControllerFamily::from_name(name);
+                        link.display_name = BluetoothControllerName::from_reported_name(name);
                     }
                     link.naming = false;
                     if let Some((repetition, clock)) = link.pairing_candidate.take() {
                         if status != 0 || link.family != ControllerFamily::WiiRemote {
+                            let detail = if status != 0 {
+                                ConnectionFailureDetail::Hci(status)
+                            } else {
+                                ConnectionFailureDetail::NotWiiRemote
+                            };
+                            self.remember_connection_failure(
+                                slot,
+                                ConnectionStage::NameLookup,
+                                detail,
+                            );
                             self.links[slot] = None;
                             return;
                         }
@@ -1327,17 +1743,45 @@ impl HidHost {
                 let Some(slot) = self.slot_address(address) else {
                     return;
                 };
+                if status == HCI_CONNECTION_ALREADY_EXISTS
+                    && self.keep_duplicate_connection(address, DuplicateLinkSource::Complete)
+                {
+                    return;
+                }
+                // Duplicate completions must not re-authenticate or overwrite
+                // an already established same-peer link.
+                if self.links[slot]
+                    .as_ref()
+                    .is_some_and(|link| link.handle.is_some())
+                {
+                    return;
+                }
                 if status != 0 {
                     self.diagnostic.connection_failures += 1;
                     self.diagnostic.last_connection_status = Some(status);
+                    self.remember_connection_failure(
+                        slot,
+                        ConnectionStage::BluetoothLink,
+                        ConnectionFailureDetail::Hci(status),
+                    );
                     self.remove(slot, status);
                     return;
                 }
                 self.diagnostic.last_connection_status = Some(0);
-                self.links[slot].as_mut().unwrap().handle = Some(handle & 0xfff);
+                let link = self.links[slot].as_mut().unwrap();
+                link.handle = Some(handle & 0xfff);
+                if let Some((repetition, clock)) = link.name_after_acl.take()
+                    && link.naming
+                {
+                    self.request_name(address, repetition, clock);
+                }
                 self.diagnostic.connections += 1;
                 self.queue_hci(HciOpcode::AUTH_REQUESTED, &(handle & 0xfff).to_le_bytes());
-                if self.links[slot].as_ref().is_some_and(|link| !link.incoming) {
+                // Preserve native Wii Remote pairing timing. General
+                // outbound links must not open HID until authentication ends.
+                if self.links[slot].as_ref().is_some_and(|link| {
+                    !link.incoming && (link.guest_pairing || link.registered_name.is_some())
+                }) {
                     self.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
                 }
             }
@@ -1347,6 +1791,12 @@ impl HidHost {
                 reason,
             } => {
                 if let Some(slot) = self.slot_handle(handle) {
+                    let stage = self.links[slot].as_ref().unwrap().waiting_for();
+                    self.remember_connection_failure(
+                        slot,
+                        stage,
+                        ConnectionFailureDetail::Hci(reason),
+                    );
                     self.remove(slot, reason);
                 }
             }
@@ -1356,6 +1806,7 @@ impl HidHost {
                     self.queue_hci(HciOpcode::PIN_CODE_REQUEST_NEG_REPLY, &address.bytes);
                     return;
                 };
+                self.note_pairing(address, PairingStep::LegacyPin);
                 // BTE pin_req selects the peer address for guest (1+2) pairing
                 // and the adapter address for normal pairing. Keep the mode
                 // on the link so ending inquiry does not change an active PIN.
@@ -1384,13 +1835,16 @@ impl HidHost {
                     self.diagnostic.link_key_matches += 1;
                     let mut params = address.bytes.to_vec();
                     params.extend_from_slice(&key.key);
+                    self.note_pairing(address, PairingStep::KeyFound);
                     self.queue_hci(HciOpcode::LINK_KEY_REQUEST_REPLY, &params);
                 } else {
                     self.diagnostic.link_key_misses += 1;
+                    self.note_pairing(address, PairingStep::KeyMissing);
                     self.queue_hci(HciOpcode::LINK_KEY_REQUEST_NEG_REPLY, &address.bytes);
                 }
             }
             HciEvent::LinkKeyNotification { address, key, .. } => {
+                self.note_pairing(address, PairingStep::KeyReceived);
                 if let Some(slot) = self.slot_address(address) {
                     let guest_pairing = self.links[slot]
                         .as_ref()
@@ -1418,7 +1872,11 @@ impl HidHost {
                     Some(0x09) => true,
                     _ => return,
                 };
-                self.emit(HidEvent::HostSyncButton { held });
+                // Act on the radio state when SYNC arrived, not after a
+                // later Inquiry Complete in the same event batch.
+                if !self.general_scan_active() {
+                    self.emit(HidEvent::HostSyncButton { held });
+                }
             }
             HciEvent::Unknown {
                 event_code: 0x31,
@@ -1431,10 +1889,13 @@ impl HidHost {
                 let mut bytes = [0; 6];
                 bytes.copy_from_slice(payload);
                 let address = BluetoothAddress::new(bytes);
+                self.note_pairing(address, PairingStep::IoCapabilities);
                 let mut params = payload.to_vec();
                 if self.diagnostic.simple_pairing && self.slot_address(address).is_some() {
-                    // No display or keyboard: dedicated bonding without MITM.
-                    params.extend_from_slice(&[3, 0, 1]);
+                    // Core 5.4, Vol 4, Part E §7.1.29: NoInputNoOutput,
+                    // no OOB data, dedicated bonding without local MITM requirement.
+                    const HEADLESS_DEDICATED_BONDING: [u8; 3] = [0x03, 0x00, 0x02];
+                    params.extend_from_slice(&HEADLESS_DEDICATED_BONDING);
                     self.queue_hci(HciOpcode::new(1, 0x2b), &params);
                 } else {
                     params.push(0x18);
@@ -1451,8 +1912,10 @@ impl HidHost {
                 }
                 let mut bytes = [0; 6];
                 bytes.copy_from_slice(&payload[..6]);
-                let accepted = self.diagnostic.simple_pairing
-                    && self.slot_address(BluetoothAddress::new(bytes)).is_some();
+                let address = BluetoothAddress::new(bytes);
+                self.note_pairing(address, PairingStep::Confirmation);
+                let accepted =
+                    self.diagnostic.simple_pairing && self.slot_address(address).is_some();
                 self.queue_hci(
                     HciOpcode::new(1, if accepted { 0x2c } else { 0x2d }),
                     &bytes,
@@ -1472,6 +1935,12 @@ impl HidHost {
                     let mut bytes = [0; 6];
                     bytes.copy_from_slice(&payload[1..]);
                     if let Some(slot) = self.slot_address(BluetoothAddress::new(bytes)) {
+                        self.record_authentication_failure(
+                            slot,
+                            ConnectionFailureDetail::Hci(payload[0]),
+                            AuthenticationFailureSource::SimplePairingComplete,
+                            None,
+                        );
                         self.disconnect(slot);
                         self.emit(HidEvent::Failed {
                             slot: Some(slot),
@@ -1557,12 +2026,24 @@ impl HidHost {
                 }
                 let handle = u16::from_le_bytes([payload[1], payload[2]]) & 0xfff;
                 if payload[0] != 0 {
-                    self.authentication_failed(handle, payload[0]);
+                    self.authentication_failed(
+                        handle,
+                        payload[0],
+                        AuthenticationFailureSource::AuthenticationComplete,
+                    );
                 } else if let Some(slot) = self.slot_handle(handle) {
-                    self.links[slot].as_mut().unwrap().authenticated = true;
+                    let link = self.links[slot].as_mut().unwrap();
+                    if link.authenticated {
+                        return;
+                    }
+                    link.authenticated = true;
+                    let open_hid = !link.incoming && !link.channels.control.active;
                     let mut params = handle.to_le_bytes().to_vec();
                     params.extend_from_slice(&[5, 0]);
                     self.queue_hci(HciOpcode::WRITE_LINK_POLICY, &params);
+                    if open_hid {
+                        self.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+                    }
                     self.check_ready(slot);
                 }
             }
@@ -1766,6 +2247,12 @@ impl HidHost {
     }
 
     fn fail_switch_setup(&mut self, slot: usize, failure: Failure) {
+        let detail = if failure == Failure::Timeout {
+            ConnectionFailureDetail::Timeout
+        } else {
+            ConnectionFailureDetail::InvalidReply
+        };
+        self.remember_connection_failure(slot, ConnectionStage::ControllerSetup, detail);
         self.disconnect(slot);
         self.emit(HidEvent::Failed {
             slot: Some(slot),
@@ -1775,6 +2262,9 @@ impl HidHost {
 
     fn mark_ready(&mut self, slot: usize) {
         let link = self.links[slot].as_mut().unwrap();
+        if !link.ready {
+            self.diagnostic.ready_connections = self.diagnostic.ready_connections.wrapping_add(1);
+        }
         link.ready = true;
         let address = link.address;
         let handle = link.handle.unwrap();
@@ -1913,7 +2403,15 @@ impl HidHost {
                     }
                     Some(Ok(switch::SwitchSetupProgress::Ready(_))) => self.mark_ready(slot),
                     Some(Ok(switch::SwitchSetupProgress::Ignored)) => {}
-                    Some(Err(_)) | None => self.fail_switch_setup(slot, Failure::Protocol),
+                    Some(Err(error)) => {
+                        self.remember_connection_failure(
+                            slot,
+                            ConnectionStage::ControllerSetup,
+                            ConnectionFailureDetail::Setup(error),
+                        );
+                        self.fail_switch_setup(slot, Failure::Protocol);
+                    }
+                    None => self.fail_switch_setup(slot, Failure::Protocol),
                 }
                 return;
             }
@@ -1993,6 +2491,11 @@ impl HidHost {
                 }
                 pending.connection_request = None;
                 if result != L2CAP_CONN_SUCCESS {
+                    self.remember_connection_failure(
+                        slot,
+                        ConnectionStage::InputChannels,
+                        ConnectionFailureDetail::L2capOpen(result),
+                    );
                     self.disconnect(slot);
                     self.emit(HidEvent::Failed {
                         slot: Some(slot),
@@ -2028,6 +2531,11 @@ impl HidHost {
                     return;
                 }
                 if flags & !1 != 0 {
+                    self.remember_connection_failure(
+                        slot,
+                        ConnectionStage::InputChannels,
+                        ConnectionFailureDetail::InvalidReply,
+                    );
                     self.disconnect(slot);
                     self.emit(HidEvent::Failed {
                         slot: Some(slot),
@@ -2040,6 +2548,11 @@ impl HidHost {
                     match collect_config_response_options(options, &mut segment_options) {
                         Ok(result) => result,
                         Err(_) => {
+                            self.remember_connection_failure(
+                                slot,
+                                ConnectionStage::InputChannels,
+                                ConnectionFailureDetail::InvalidReply,
+                            );
                             self.disconnect(slot);
                             self.emit(HidEvent::Failed {
                                 slot: Some(slot),
@@ -2116,6 +2629,11 @@ impl HidHost {
                     .unwrap();
                 pending.configuration_request = None;
                 if flags & !1 != 0 {
+                    self.remember_connection_failure(
+                        slot,
+                        ConnectionStage::InputChannels,
+                        ConnectionFailureDetail::InvalidReply,
+                    );
                     self.disconnect(slot);
                     self.emit(HidEvent::Failed {
                         slot: Some(slot),
@@ -2127,6 +2645,11 @@ impl HidHost {
                 if result == L2CAP_CFG_SUCCESS {
                     channel.local_configured = true;
                 } else if flags & 1 == 0 && result != L2CAP_CFG_UNACCEPT {
+                    self.remember_connection_failure(
+                        slot,
+                        ConnectionStage::InputChannels,
+                        ConnectionFailureDetail::L2capConfig(result),
+                    );
                     self.disconnect(slot);
                     self.emit(HidEvent::Failed {
                         slot: Some(slot),
@@ -2371,6 +2894,7 @@ mod tests {
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
             stored_key_address: None,
+            peer_address: None,
         });
 
         // Status is decoded separately. These four bytes are Max_Num_Keys=8
@@ -2400,6 +2924,7 @@ mod tests {
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
             stored_key_address: None,
+            peer_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[8, 0, 1, 0]);
         let address = [6, 5, 4, 3, 2, 1];
@@ -2432,6 +2957,7 @@ mod tests {
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
             stored_key_address: None,
+            peer_address: None,
         });
         complete(
             &mut host,
@@ -2490,6 +3016,7 @@ mod tests {
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
             stored_key_address: None,
+            peer_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[1, 0, 2, 0]);
         assert_eq!(host.diagnostics().stage, HostStage::Failed);
@@ -2506,6 +3033,7 @@ mod tests {
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
             stored_key_address: None,
+            peer_address: None,
         });
         let mut event = alloc::vec![0x15, 23, 1];
         event.extend_from_slice(&[6, 5, 4, 3, 2, 1]);
@@ -2535,6 +3063,7 @@ mod tests {
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
             stored_key_address: None,
+            peer_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[8, 0, 1, 0]);
         host.tick(COMMAND_TIMEOUT_MS);
@@ -2674,6 +3203,8 @@ mod tests {
         assert_eq!(host.diagnostics().connection_attempts, 1);
         assert_eq!(host.diagnostics().connections, 0);
         command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
     }
 
@@ -2704,7 +3235,11 @@ mod tests {
             configure_peer_channel(&mut host, 0x11, 0x40, 0x50);
             configure_peer_channel(&mut host, 0x13, 0x41, 0x51);
             assert!(host.next_event().is_none());
+            assert_eq!(host.diagnostics().connecting_links, 1);
+            assert_eq!(host.diagnostics().ready_connections, cycle - 1);
             host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+            assert_eq!(host.diagnostics().connecting_links, 0);
+            assert_eq!(host.diagnostics().ready_connections, cycle);
             assert!(matches!(
                 host.next_event(),
                 Some(HidEvent::Connected {
@@ -2819,13 +3354,14 @@ mod tests {
             )
         );
         command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
         command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
         let name = b"Nintendo RVL-CNT-01";
         let mut named = alloc::vec![0x07, (7 + name.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
         named.extend_from_slice(name);
         host.receive_event(&named, 0);
-        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
         assert_eq!(
             next_hci(&mut host),
             (HciOpcode::AUTH_REQUESTED, alloc::vec![1, 0])
@@ -2907,9 +3443,93 @@ mod tests {
     }
 
     #[test]
+    fn auth_trace_distinguishes_missing_key_from_a_later_legacy_pin() {
+        for with_legacy_pin in [false, true] {
+            let mut host = inbound_remote_awaiting_authentication();
+            command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+            host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_NEG_REPLY);
+            complete(
+                &mut host,
+                HciOpcode::LINK_KEY_REQUEST_NEG_REPLY,
+                &[6, 5, 4, 3, 2, 1],
+            );
+            let (code, step) = if with_legacy_pin {
+                host.receive_event(&[0x16, 6, 6, 5, 4, 3, 2, 1], 0);
+                assert_eq!(next_hci(&mut host).0, HciOpcode::PIN_CODE_REQUEST_REPLY);
+                complete(
+                    &mut host,
+                    HciOpcode::PIN_CODE_REQUEST_REPLY,
+                    &[6, 5, 4, 3, 2, 1],
+                );
+                (5, PairingStep::LegacyPin)
+            } else {
+                (6, PairingStep::KeyMissing)
+            };
+            host.receive_event(&[0x06, 3, code, 1, 0], 0);
+            let failure = host.diagnostics().last_connection_failure.unwrap();
+            assert_eq!(failure.detail, ConnectionFailureDetail::Hci(code));
+            assert_eq!(
+                failure.authentication,
+                Some(AuthenticationTrace {
+                    source: AuthenticationFailureSource::AuthenticationComplete,
+                    step,
+                    simple_pairing: false,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn auth_trace_distinguishes_rejected_reply_from_failed_ssp_completion() {
+        for reply_rejected in [true, false] {
+            let mut host = inbound_remote_awaiting_authentication();
+            host.diagnostic.simple_pairing = true;
+            command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+            host.receive_event(&[0x31, 6, 6, 5, 4, 3, 2, 1], 0);
+            let reply = HciOpcode::new(1, 0x2b);
+            assert_eq!(next_hci(&mut host).0, reply);
+            let (code, source, step) = if reply_rejected {
+                // A request from a different peer must not alter this link.
+                host.receive_event(&[0x17, 6, 9, 9, 9, 9, 9, 9], 0);
+                complete_with_status(&mut host, reply, 0x12);
+                (
+                    0x12,
+                    AuthenticationFailureSource::Reply,
+                    PairingStep::IoCapabilities,
+                )
+            } else {
+                complete(&mut host, reply, &[6, 5, 4, 3, 2, 1]);
+                host.receive_event(&[0x33, 10, 6, 5, 4, 3, 2, 1, 4, 3, 2, 0], 0);
+                let confirm = HciOpcode::new(1, 0x2c);
+                assert_eq!(next_hci(&mut host).0, confirm);
+                complete(&mut host, confirm, &[6, 5, 4, 3, 2, 1]);
+                host.receive_event(&[0x36, 7, 5, 6, 5, 4, 3, 2, 1], 0);
+                (
+                    5,
+                    AuthenticationFailureSource::SimplePairingComplete,
+                    PairingStep::Confirmation,
+                )
+            };
+            let failure = host.diagnostics().last_connection_failure.unwrap();
+            assert_eq!(failure.detail, ConnectionFailureDetail::Hci(code));
+            assert_eq!(
+                failure.authentication,
+                Some(AuthenticationTrace {
+                    source,
+                    step,
+                    simple_pairing: true
+                })
+            );
+        }
+    }
+
+    #[test]
     fn authentication_request_failure_and_completion_failure_remove_only_that_link() {
         for rejection_at_submission in [true, false] {
             let mut host = inbound_remote_awaiting_authentication();
+            host.links[0].as_mut().unwrap().display_name =
+                BluetoothControllerName::from_reported_name(b"Joy-Con (L)");
             if rejection_at_submission {
                 command_status(&mut host, HciOpcode::AUTH_REQUESTED, 5);
             } else {
@@ -2920,6 +3540,24 @@ mod tests {
             assert_eq!(host.diagnostics().authentication_failures, 1);
             assert_eq!(host.diagnostics().last_authentication_status, Some(5));
             assert!(host.links[0].is_none());
+            let trace = host.diagnostics().last_connection_failure.unwrap();
+            assert_eq!(trace.sequence, 1);
+            assert_eq!(trace.name.unwrap().as_str(), "Joy-Con (L)");
+            assert_eq!(trace.stage, ConnectionStage::Authentication);
+            assert_eq!(trace.detail, ConnectionFailureDetail::Hci(5));
+            let source = if rejection_at_submission {
+                AuthenticationFailureSource::Request
+            } else {
+                AuthenticationFailureSource::AuthenticationComplete
+            };
+            assert_eq!(
+                trace.authentication,
+                Some(AuthenticationTrace {
+                    source,
+                    step: PairingStep::None,
+                    simple_pairing: false
+                })
+            );
             assert_eq!(
                 next_hci(&mut host),
                 (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x16])
@@ -3078,8 +3716,6 @@ mod tests {
             &[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 0x25, 0, 0, 0],
             0,
         );
-        assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
-        command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
         command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
         host.receive_event(&[0x01, 1, 0], 0);
@@ -3169,20 +3805,172 @@ mod tests {
     }
 
     #[test]
-    fn sync_tap_during_general_search_runs_permanent_inquiry_next() {
+    fn duplicate_br_edr_command_waits_for_real_handle_and_does_not_authenticate_twice() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.connect_discovered(address, 1, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        command_status(
+            &mut host,
+            HciOpcode::CREATE_CONNECTION,
+            HCI_CONNECTION_ALREADY_EXISTS,
+        );
+        assert!(host.links[slot].as_ref().unwrap().handle.is_none());
+        assert!(host.next_outgoing(0).is_none());
+        assert_eq!(host.diagnostics().last_connection_failure, None);
+
+        let complete = [0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0];
+        host.receive_event(&complete, 1);
+        assert_eq!(host.links[slot].as_ref().unwrap().handle, Some(1));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+        command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+        host.receive_event(&complete, 2);
+        host.receive_event(
+            &[
+                0x03,
+                11,
+                HCI_CONNECTION_ALREADY_EXISTS,
+                0,
+                0,
+                6,
+                5,
+                4,
+                3,
+                2,
+                1,
+                1,
+                0,
+            ],
+            3,
+        );
+        assert_eq!(host.diagnostics().connections, 1);
+        assert!(host.hci.is_empty());
+        assert_eq!(host.diagnostics().last_connection_failure, None);
+    }
+
+    #[test]
+    fn duplicate_br_edr_completion_without_a_real_handle_still_expires() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.receive_event(
+            &[
+                0x03,
+                11,
+                HCI_CONNECTION_ALREADY_EXISTS,
+                0,
+                0,
+                6,
+                5,
+                4,
+                3,
+                2,
+                1,
+                1,
+                0,
+            ],
+            3,
+        );
+        host.tick(CONNECT_TIMEOUT_MS);
+        assert!(host.links[slot].is_none());
+        let failure = host.diagnostics().last_connection_failure.unwrap();
+        assert_eq!(failure.stage, ConnectionStage::BluetoothLink);
+        assert_eq!(
+            failure.detail,
+            ConnectionFailureDetail::DuplicateLink(DuplicateLinkSource::Complete)
+        );
+        assert_eq!(host.diagnostics().ready_connections, 0);
+    }
+
+    #[test]
+    fn local_removal_keeps_last_named_stage_without_inventing_a_radio_code() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.links[slot].as_mut().unwrap().display_name =
+            BluetoothControllerName::from_reported_name(b"Joy-Con (R)");
+        host.links[slot].as_mut().unwrap().handle = Some(1);
+        assert_eq!(
+            host.diagnostics().connecting_stage,
+            Some(ConnectionStage::Authentication)
+        );
+        host.disconnect(slot);
+        let trace = host.diagnostics().last_connection_failure.unwrap();
+        assert_eq!(trace.name.unwrap().as_str(), "Joy-Con (R)");
+        assert_eq!(trace.stage, ConnectionStage::Authentication);
+        assert_eq!(trace.detail, ConnectionFailureDetail::EndedWithoutStatus);
+    }
+
+    #[test]
+    fn connection_name_is_not_shown_until_resolved_and_clears_after_setup() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        assert_eq!(host.diagnostics().connecting_name, None);
+        let name = b"  Joy-Con (L)\r\n\0unused";
+        let mut event = alloc::vec![0x07, (7 + name.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
+        event.extend_from_slice(name);
+        host.receive_event(&event, 1);
+        assert_eq!(
+            host.diagnostics().connecting_name.unwrap().as_str(),
+            "Joy-Con (L)"
+        );
+        // Mark a fully initialized link ready; ready links must not label a later attempt.
+        host.links[slot].as_mut().unwrap().ready = true;
+        assert_eq!(host.diagnostics().connecting_name, None);
+        assert_eq!(host.diagnostics().connecting_links, 0);
+    }
+
+    #[test]
+    fn display_names_ignore_controls_and_unused_bytes_and_fit_the_ui() {
+        assert_eq!(
+            BluetoothControllerName::from_reported_name(b"\n\0Fake"),
+            None
+        );
+        let safe = BluetoothControllerName::from_reported_name(b"Pad\x1b\n26").unwrap();
+        assert_eq!(safe.as_str(), "Pad 26");
+        let long = BluetoothControllerName::from_reported_name(&[b'A'; 120]).unwrap();
+        assert_eq!(long.as_str().len(), 28);
+    }
+
+    #[test]
+    fn inquiry_completion_failure_reaches_diagnostics() {
+        let mut host = ready();
+        assert!(host.search(0));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        host.receive_event(&[0x01, 1, 0x0c], 1);
+        let status = host.diagnostics();
+        assert!(!status.searching);
+        assert_eq!(status.failed_opcode, Some(HciOpcode::INQUIRY));
+        assert_eq!(status.hci_status, Some(0x0c));
+        assert_eq!(status.hci_command_failures, 1);
+        assert!(matches!(host.next_event(), Some(HidEvent::Failed { .. })));
+    }
+
+    #[test]
+    fn sync_during_general_scan_is_ignored_even_when_completion_is_in_the_same_batch() {
         let mut host = ready();
         assert!(host.search(0));
         assert_eq!(next_hci(&mut host).1, alloc::vec![0x33, 0x8b, 0x9e, 8, 8]);
         command_status(&mut host, HciOpcode::INQUIRY, 0);
-        assert!(host.pair_wii_remote(1));
-        host.receive_event(
-            &[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 0x25, 0, 0, 0],
-            1,
-        );
-        assert!(host.links.iter().all(Option::is_none));
-        assert!(host.next_outgoing(1).is_none());
+        assert!(host.diagnostics().general_scan_active);
+        assert!(!host.pair_wii_remote(1));
+        host.receive_event(&[0xff, 1, 0x08], 1);
+        host.receive_event(&[0xff, 1, 0x09], 1);
         host.receive_event(&[0x01, 1, 0], 2);
         host.tick(2);
+        assert!(!host.diagnostics().general_scan_active);
+        assert!(host.next_event().is_none());
+        assert!(host.next_outgoing(2).is_none());
+
+        host.receive_event(&[0xff, 1, 0x08], 3);
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::HostSyncButton { held: false })
+        ));
+        assert!(host.pair_wii_remote(3));
         assert_eq!(next_hci(&mut host).1, alloc::vec![0, 0x8b, 0x9e, 3, 8]);
     }
 
@@ -3289,17 +4077,117 @@ mod tests {
     }
 
     #[test]
-    fn outbound_interrupt_waits_for_complete_control_configuration() {
+    fn captures_hci_create_failure_before_the_later_deadline() {
         let mut host = ready();
-        host.receive_event(&[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 5, 0, 0, 0], 0);
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.links[slot].as_mut().unwrap().display_name =
+            BluetoothControllerName::from_reported_name(b"Xbox Wireless Controller");
+        host.connect_discovered(address, 1, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        command_status(&mut host, HciOpcode::CREATE_CONNECTION, 4);
+        let failure = host.diagnostics().last_connection_failure.unwrap();
+        assert_eq!(failure.stage, ConnectionStage::BluetoothLink);
+        assert_eq!(failure.detail, ConnectionFailureDetail::Hci(4));
+        host.tick(CONNECT_TIMEOUT_MS);
+        assert_eq!(host.diagnostics().last_connection_failure, Some(failure));
+    }
+
+    #[test]
+    fn input_channel_rejection_keeps_its_l2cap_code() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.links[slot].as_mut().unwrap().handle = Some(1);
+        host.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+        let mut packet = [0; 128];
+        let used =
+            build_l2cap_connection_response(&mut packet, 1, 1, 0, L2CAP_HID_CTRL_LOCAL_CID, 3)
+                .unwrap();
+        host.receive_acl(&packet[..used]);
+        let failure = host.diagnostics().last_connection_failure.unwrap();
+        assert_eq!(failure.stage, ConnectionStage::InputChannels);
+        assert_eq!(failure.detail, ConnectionFailureDetail::L2capOpen(3));
+    }
+
+    #[test]
+    fn inbound_request_replaces_unsent_create_without_an_extra_name_page() {
+        let mut host = ready();
+        host.receive_event(
+            &[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 8, 0x25, 0, 0, 0],
+            0,
+        );
+        assert!(matches!(
+            host.hci.front(),
+            Some(Outgoing::Hci {
+                opcode: HciOpcode::CREATE_CONNECTION,
+                ..
+            })
+        ));
+        host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 8, 0x25, 0, 1], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+        command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 1);
         assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
         command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+    }
+
+    #[test]
+    fn timeout_reports_which_duplicate_link_command_answered() {
+        let mut host = ready();
+        host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 8, 0x25, 0, 1], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+        command_status(
+            &mut host,
+            HciOpcode::ACCEPT_CONNECTION_REQUEST,
+            HCI_CONNECTION_ALREADY_EXISTS,
+        );
+        host.tick(CONNECT_TIMEOUT_MS);
+        assert_eq!(
+            host.diagnostics().last_connection_failure.unwrap().detail,
+            ConnectionFailureDetail::DuplicateLink(DuplicateLinkSource::Accept),
+        );
+        assert_eq!(host.diagnostics().ready_connections, 0);
+    }
+
+    fn outbound_awaiting_authentication() -> HidHost {
+        let mut host = ready();
+        host.receive_event(&[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 5, 0, 0, 0], 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
         command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
+        assert!(host.next_outgoing(0).is_none());
         host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+        command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
         command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+        host
+    }
+
+    #[test]
+    fn outbound_authentication_failure_never_opens_hid() {
+        for status in [5, 6] {
+            let mut host = outbound_awaiting_authentication();
+            host.receive_event(&[0x06, 3, status, 1, 0], 0);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+            assert!(host.next_outgoing(0).is_none());
+            assert_eq!(host.diagnostics().ready_connections, 0);
+        }
+    }
+
+    #[test]
+    fn outbound_hid_waits_for_authentication_and_interrupt_waits_for_control_configuration() {
+        let mut host = outbound_awaiting_authentication();
+        // Command acceptance is not Authentication Complete.
+        assert!(host.next_outgoing(0).is_none());
+        host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::WRITE_LINK_POLICY);
+        complete(&mut host, HciOpcode::WRITE_LINK_POLICY, &[]);
         assert!(matches!(host.next_outgoing(0), Some(Outgoing::Acl(_))));
+        host.receive_event(&[0x06, 3, 0, 1, 0], 0);
+        assert!(host.next_outgoing(0).is_none());
         let mut packet = [0; 128];
         let used = build_l2cap_connection_response(&mut packet, 1, 1, 0x50, 0x40, 0).unwrap();
         host.receive_acl(&packet[..used]);
@@ -3941,7 +4829,16 @@ mod tests {
         host.queue_hci(HciOpcode::new(4, 3), &[]);
         host.next_outgoing(0);
         complete(&mut host, HciOpcode::new(4, 3), &[0, 0, 0, 0, 0, 0, 8, 0]);
-        assert!(host.diagnostics().simple_pairing);
+        assert!(!host.diagnostics().simple_pairing);
+        assert_eq!(
+            next_hci(&mut host),
+            (
+                HciOpcode::new(3, 1),
+                alloc::vec![0xff, 0xff, 0xff, 0xff, 0xff, 0x1f, 0x25, 0]
+            )
+        );
+        complete(&mut host, HciOpcode::new(3, 1), &[]);
+        assert!(!host.diagnostics().simple_pairing);
         assert_eq!(
             host.next_outgoing(0),
             Some(Outgoing::Hci {
@@ -3950,6 +4847,7 @@ mod tests {
             })
         );
         complete(&mut host, HciOpcode::new(3, 0x56), &[]);
+        assert!(host.diagnostics().simple_pairing);
         for (opcode, params) in [
             (HciOpcode::new(3, 0x45), &[1][..]),
             (HciOpcode::new(3, 0x47), &[1][..]),
@@ -3987,6 +4885,7 @@ mod tests {
             deadline: COMMAND_TIMEOUT_MS,
             authentication_handle: None,
             stored_key_address: None,
+            peer_address: None,
         });
         complete(&mut host, HciOpcode::new(3, 0x0d), &[]);
         assert_eq!(host.diagnostics().stage, HostStage::Failed);
@@ -4010,7 +4909,7 @@ mod tests {
     }
 
     #[test]
-    fn ssp_confirmation_rejects_unknown_addresses() {
+    fn ssp_rejects_unknown_confirmation_and_advertises_headless_dedicated_bonding() {
         let mut host = ready();
         host.diagnostic.simple_pairing = true;
         host.receive_event(&[0x33, 10, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0], 0);
@@ -4028,7 +4927,7 @@ mod tests {
             host.next_outgoing(0),
             Some(Outgoing::Hci {
                 opcode: HciOpcode::new(1, 0x2b),
-                params: alloc::vec![1, 2, 3, 4, 5, 6, 3, 0, 1]
+                params: alloc::vec![1, 2, 3, 4, 5, 6, 3, 0, 2]
             })
         );
     }
@@ -4544,6 +5443,13 @@ mod tests {
             })
         ));
 
+        let failure = host.diagnostics().last_connection_failure.unwrap();
+        assert_eq!(failure.stage, ConnectionStage::ControllerSetup);
+        assert_eq!(
+            failure.detail,
+            ConnectionFailureDetail::Setup(switch::SwitchSetupError::NegativeAck)
+        );
+
         let mut host = configured(ControllerFamily::SwitchPro);
         let Some(Outgoing::Acl(first)) = host.next_outgoing(0) else {
             panic!("missing first setup packet");
@@ -4568,6 +5474,9 @@ mod tests {
             })
         ));
         assert_eq!(host.switch_calibration(0), None);
+        let failure = host.diagnostics().last_connection_failure.unwrap();
+        assert_eq!(failure.stage, ConnectionStage::ControllerSetup);
+        assert_eq!(failure.detail, ConnectionFailureDetail::Timeout);
     }
 
     #[test]

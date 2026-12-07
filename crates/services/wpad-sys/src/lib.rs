@@ -1616,6 +1616,19 @@ pub fn scan_pads() -> i32 {
     }
     read_pending(WPAD_CHAN_ALL, None)
 }
+/// Set the player light on a native Wii Remote, without changing its channel.
+/// Player numbers are zero-based; None turns all four player lights off.
+#[cfg(target_arch = "powerpc")]
+pub fn set_remote_player_led(chan: i32, player: Option<u8>) -> i32 {
+    let Some(channel @ 0..=3) = valid_chan(chan) else {
+        return WPAD_ERR_BAD_CHANNEL as i32;
+    };
+    if player.is_some_and(|index| index >= 4) {
+        return WPAD_ERR_BAD_CHANNEL as i32;
+    }
+    powerpc_backend::set_remote_player_led(channel, player)
+}
+
 /// Clear pending input and reassert rumble-off, player LED, and the active
 /// reporting/IR setup. Busy, disconnected, or unsupported controllers are
 /// left alone; this never disconnects or edits pairing keys.

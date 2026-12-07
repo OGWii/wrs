@@ -358,6 +358,7 @@ struct ControllerSlot {
     command_queue: WiiCommandQueue,
     expansion_setup: ExpansionSetup,
     wii_initialized: bool,
+    player_led_mask: Option<u8>,
     initial_handshake: InitialHandshake,
     wii_u_pro: bool,
     expansion_handshake_active: bool,
@@ -420,6 +421,7 @@ impl ControllerSlot {
             command_queue: WiiCommandQueue::new(),
             expansion_setup: ExpansionSetup::new(),
             wii_initialized: false,
+            player_led_mask: None,
             initial_handshake: InitialHandshake::new(),
             wii_u_pro: false,
             expansion_handshake_active: false,
@@ -1141,7 +1143,12 @@ pub(super) fn restore_remote_output(slot_idx: usize) -> i32 {
     if super::flush(slot_idx as i32) < 0 || rumble(slot_idx, false) != WPAD_ERR_NONE as i32 {
         return WPAD_ERR_TRANSFER as i32;
     }
-    let mut led = wii_remote_led_command(slot_idx);
+    let mut led = with_slot(slot_idx, |slot| slot.player_led_mask)
+        .flatten()
+        .map_or_else(
+            || wii_remote_led_command(slot_idx),
+            wii_remote_led_mask_command,
+        );
     if !send_wii_raw_command(slot_idx, &mut led) || !refresh_wii_remote_reporting(slot_idx) {
         return WPAD_ERR_TRANSFER as i32;
     }
@@ -1667,7 +1674,35 @@ fn initialize_wii_remote(slot_idx: usize) -> bool {
 }
 
 const fn wii_remote_led_command(channel: usize) -> [u8; 2] {
-    [WM_CMD_LED, (0x10 << (channel % 4)) | 0x02]
+    wii_remote_led_mask_command(1 << (channel % 4))
+}
+
+const fn wii_remote_led_mask_command(mask: u8) -> [u8; 2] {
+    [WM_CMD_LED, (mask << 4) | 0x02]
+}
+
+/// Set a player indicator without changing the WPAD channel or pairing.
+pub(super) fn set_remote_player_led(slot_idx: usize, player: Option<u8>) -> i32 {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    let mask = player.map_or(0, |player| 1 << player);
+    let Some((ready, previous)) = with_slot(slot_idx, |slot| {
+        (
+            slot.is_wii_remote() && !slot.wii_u_pro && slot.initial_handshake.is_complete(),
+            slot.player_led_mask,
+        )
+    }) else {
+        return WPAD_ERR_NO_CONTROLLER as i32;
+    };
+    if !ready {
+        return WPAD_ERR_NOT_READY as i32;
+    }
+    if previous.unwrap_or(1 << (slot_idx % 4)) != mask
+        && !send_wii_raw_command(slot_idx, &mut wii_remote_led_mask_command(mask))
+    {
+        return WPAD_ERR_TRANSFER as i32;
+    }
+    let _ = with_slot_mut(slot_idx, |slot| slot.player_led_mask = Some(mask));
+    WPAD_ERR_NONE as i32
 }
 
 fn handle_wii_status_report(slot_idx: usize, report: &[u8]) -> bool {
