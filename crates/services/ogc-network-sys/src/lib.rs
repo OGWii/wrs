@@ -363,7 +363,6 @@ mod wii_backend {
     use super::*;
     use alloc::boxed::Box;
     use alloc::vec::Vec;
-    use core::arch::asm;
     use core::mem::size_of;
     use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
     use lwip_sys as lwip;
@@ -402,6 +401,7 @@ mod wii_backend {
     const MAX_TRACKED_SOCKETS: usize = 128;
     const MAX_INIT_RETRIES: usize = 32;
     const NET_INIT_RETRY_DELAY_MS: u64 = 50;
+    const NET_DEINIT_RETRY_DELAY_US: u64 = 50;
     const NET_STARTUP_RETRY_DELAY_MS: u64 = 100;
     const MAX_NWC24_STARTUP_RETRIES: usize = 32;
     const TB_TICKS_PER_MILLISECOND: u64 = 60_750;
@@ -525,7 +525,7 @@ mod wii_backend {
                     return Self;
                 }
                 drop(entry_guard);
-                core::hint::spin_loop();
+                wait_for_deinit_progress();
             }
         }
     }
@@ -616,35 +616,14 @@ mod wii_backend {
         unsafe { core::slice::from_raw_parts_mut((value as *mut T).cast::<u8>(), size_of::<T>()) }
     }
 
-    #[inline]
-    fn read_timebase() -> u64 {
-        loop {
-            let upper1: u32;
-            let lower: u32;
-            let upper2: u32;
-            unsafe {
-                asm!(
-                    "mftbu {upper1}",
-                    "mftb {lower}",
-                    "mftbu {upper2}",
-                    upper1 = out(reg) upper1,
-                    lower = out(reg) lower,
-                    upper2 = out(reg) upper2,
-                    options(nostack, preserves_flags)
-                );
-            }
-            if upper1 == upper2 {
-                return ((upper1 as u64) << 32) | lower as u64;
-            }
-        }
+    fn wait_before_retry() {
+        lwp::sleep_ticks(NET_INIT_RETRY_DELAY_MS * TB_TICKS_PER_MILLISECOND);
     }
 
-    fn wait_before_retry() {
-        let start = read_timebase();
-        let delay = NET_INIT_RETRY_DELAY_MS * TB_TICKS_PER_MILLISECOND;
-        while read_timebase().wrapping_sub(start) < delay {
-            core::hint::spin_loop();
-        }
+    fn wait_for_deinit_progress() {
+        // Yielding leaves this caller runnable; it can starve the init worker
+        // (priority 62) when the caller is main (priority 64).
+        lwp::sleep_ticks((NET_DEINIT_RETRY_DELAY_US * TB_TICKS_PER_MILLISECOND).div_ceil(1000));
     }
 
     fn retry_net_init(
@@ -748,7 +727,8 @@ mod wii_backend {
     }
 
     fn startup_interface_ip(ip_top: &FileDescriptor) -> Result<i32, i32> {
-        // C repeats SO_STARTUP before every host-ID query while DHCP is pending.
+        // Like C, start the socket service once. The DHCP retry only polls
+        // for the host ID, without restarting the socket service.
         startup_network_ip(
             -ETIMEDOUT,
             || {
@@ -1169,6 +1149,16 @@ mod wii_backend {
     }
 
     pub fn net_deinit() -> i32 {
+        let Ok(caller) = lwp::current_thread_checked() else {
+            return -EBUSY;
+        };
+        // An init callback runs on this worker while it still owns the init
+        // state. It cannot wait for itself to finish.
+        if NET_INIT_LOCK.load(Ordering::Acquire)
+            && caller == NET_ASYNC_THREAD.load(Ordering::Acquire)
+        {
+            return -EBUSY;
+        }
         let _deinit_guard = NetDeinitGuard::lock();
         if NETWORK_LEASES.load(Ordering::Acquire) != 0 {
             return -EBUSY;
@@ -1176,7 +1166,7 @@ mod wii_backend {
         wait_for_init_completion(
             || NET_INIT_LOCK.load(Ordering::Acquire),
             || NET_INIT_ABORT.store(true, Ordering::Release),
-            lwp::yield_thread,
+            wait_for_deinit_progress,
         );
         reap_pending_async_init_thread();
 
@@ -1759,6 +1749,9 @@ mod wii_backend {
     ) -> i32 {
         if !use_dhcp {
             return -22;
+        }
+        if lwp::current_thread_checked().is_err() {
+            return -EBUSY;
         }
         let init = retry_net_init(max_retries, net_init, wait_before_retry);
         if init < 0 {

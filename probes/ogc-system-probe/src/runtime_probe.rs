@@ -6876,7 +6876,7 @@ fn probe_si_sampling_rates(logger: &mut ProbeLogger) {
         0xcd00_6400usize
     };
     let poll = (base + 12 * 4) as *const u32;
-    let video_control = (base + 54 * 4) as *const u32;
+    let video_control = (0xcc00_2000usize + 54 * 2) as *const u16;
     let pal = ogc_video::get_current_tv_mode() == 1;
     let saved_irq = ogc_irq::irq_disable();
     // SAFETY: The initialized SI registers are read while interrupts are masked.
@@ -6925,6 +6925,32 @@ fn probe_si_sampling_rates(logger: &mut ProbeLogger) {
         raw_refreshed == raw_set,
     );
     logger.record("SI sampling rate fixture restored", restored == original);
+    let mut original_mode = ogc_video::sys::TV_NTSC_480_INT_DF;
+    unsafe { ogc_video::get_preferred_mode(&mut original_mode) };
+    let mut progressive_mode = ogc_video::sys::TV_NTSC_480_PROG;
+    // Prove configure is staged and SI refreshes only after mode commit.
+    si::set_xy(7, 7);
+    unsafe { ogc_video::configure(&mut progressive_mode) };
+    let staged = unsafe { core::ptr::read_volatile(poll) };
+    ogc_video::flush();
+    let wait_for_mode = || {
+        ogc_video::wait_vsync_timeout_us(200_000) && ogc_video::wait_vsync_timeout_us(200_000)
+    };
+    let committed = wait_for_mode();
+    let actual = unsafe { core::ptr::read_volatile(poll) };
+    let progressive = unsafe { core::ptr::read_volatile(video_control) } & 1 != 0;
+    unsafe { ogc_video::configure(&mut original_mode) };
+    ogc_video::flush();
+    let restored = wait_for_mode();
+    let expected = ((0xf6 * 2) << 16) | (2 << 8);
+    logger.record(
+        "SI sampling refreshes only after the VI mode commit",
+        staged & 0x03ff_ff00 == (7 << 16) | (7 << 8)
+            && committed
+            && progressive
+            && actual & 0x03ff_ff00 == expected
+            && restored,
+    );
 }
 
 #[cfg(feature = "dolphin-automation")]

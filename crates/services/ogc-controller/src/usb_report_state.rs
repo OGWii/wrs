@@ -297,3 +297,91 @@ mod tests {
         assert!(!usb_device_id_is_owned(4, 77, 78));
     }
 }
+
+/// Sample identity used to reject stale open completions.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct UsbHotplugIdentity {
+    pub device_id: i32,
+    pub vid: u16,
+    pub pid: u16,
+    pub token: u32,
+}
+
+/// Main-thread gate for one worker operation. Pausing blocks new opens and
+/// adoption of completed probes, never the retirement of a real handle.
+pub(crate) struct UsbHotplugGate {
+    pending: bool,
+    paused: bool,
+}
+
+impl UsbHotplugGate {
+    pub(crate) const fn new() -> Self {
+        Self {
+            pending: false,
+            paused: false,
+        }
+    }
+    pub(crate) fn is_idle(&self) -> bool {
+        !self.pending
+    }
+    pub(crate) fn allows_open(&self) -> bool {
+        !self.paused
+    }
+    pub(crate) fn reserve(&mut self) {
+        debug_assert!(!self.pending);
+        self.pending = true;
+    }
+    pub(crate) fn complete(&mut self) {
+        self.pending = false;
+    }
+    pub(crate) fn pause(&mut self, pause: bool) {
+        self.paused = pause;
+    }
+    pub(crate) fn adopt_open(
+        &self,
+        enabled: bool,
+        opened: UsbHotplugIdentity,
+        mut latest: impl Iterator<Item = UsbHotplugIdentity>,
+    ) -> bool {
+        enabled && self.allows_open() && latest.any(|entry| entry == opened)
+    }
+}
+
+#[cfg(test)]
+mod hotplug_tests {
+    use super::*;
+
+    const DEVICE: UsbHotplugIdentity = UsbHotplugIdentity {
+        device_id: 42,
+        vid: 1,
+        pid: 2,
+        token: 3,
+    };
+
+    #[test]
+    fn stale_probe_is_not_adopted_after_unplug_or_reuse() {
+        let gate = UsbHotplugGate::new();
+        assert!(gate.adopt_open(true, DEVICE, [DEVICE].into_iter()));
+        assert!(!gate.adopt_open(true, DEVICE, [].into_iter()));
+        let replacement = UsbHotplugIdentity { token: 4, ..DEVICE };
+        assert!(!gate.adopt_open(true, DEVICE, [replacement].into_iter()));
+        assert!(!gate.adopt_open(false, DEVICE, [DEVICE].into_iter()));
+    }
+
+    #[test]
+    fn handoff_waits_for_the_worker_and_rejects_late_open() {
+        let mut gate = UsbHotplugGate::new();
+        gate.reserve();
+        gate.pause(true);
+        assert!(!gate.is_idle());
+        assert!(!gate.allows_open());
+        gate.complete();
+        assert!(gate.is_idle());
+        assert!(!gate.adopt_open(true, DEVICE, [DEVICE].into_iter()));
+        gate.reserve(); // A pending close still keeps handoff busy.
+        assert!(!gate.is_idle());
+        gate.complete();
+        gate.pause(false);
+        assert!(gate.is_idle() && gate.allows_open());
+    }
+}

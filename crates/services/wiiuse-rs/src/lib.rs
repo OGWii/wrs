@@ -42,3 +42,5 @@ pub use initial_handshake::{
     HandshakeAction, InitialHandshake, InitialHandshakeError, StatusReporting,
     WII_U_PRO_EXPANSION_ID,
 };
+
+pub mod idle_activity;

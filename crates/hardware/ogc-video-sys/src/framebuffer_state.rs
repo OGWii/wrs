@@ -58,3 +58,76 @@ pub(super) fn right_framebuffer_to_latch(
 ) -> Option<usize> {
     (flushed && scan_mode == 3 && next != current).then_some(next)
 }
+
+pub(super) fn ordered_fields<T>(odd_origin: bool, top: T, bottom: T) -> [T; 2] {
+    if odd_origin {
+        [bottom, top]
+    } else {
+        [top, bottom]
+    }
+}
+
+pub(super) fn encode_field_registers(
+    left: u32,
+    right: u32,
+    width: u16,
+    mode: u32,
+    y_origin: u16,
+    double_field: bool,
+) -> [(u16, u16); 4] {
+    let stride = u32::from(width).div_ceil(16) << 5;
+    let odd = adjusted_display_y_origin(mode, y_origin) & 1 != 0;
+    let fields = |top: u32| {
+        ordered_fields(
+            odd,
+            top,
+            if double_field {
+                top.wrapping_add(stride)
+            } else {
+                top
+            },
+        )
+    };
+    let [top, bottom] = fields(left);
+    let [right_top, right_bottom] = if mode & 3 == 3 { fields(right) } else { [0; 2] };
+    let addresses = [top, bottom, right_top, right_bottom];
+    let shifted = addresses.iter().any(|address| *address >= 0x0100_0000);
+    let mut words = addresses.map(|address| {
+        let address = if shifted { address >> 5 } else { address };
+        (((address >> 16) & 0xff) as u16, address as u16)
+    });
+    // Only the left-top register selects address units, for both eyes/fields.
+    words[0].0 |= u16::from(shifted) << 12;
+    words
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::{encode_field_registers, ordered_fields};
+    #[test]
+    fn mono_threshold_crossing_and_mixed_bank_stereo_share_one_flag() {
+        assert_eq!(
+            encode_field_registers(0x00ff_ffe0, 0, 640, 0, 0, true),
+            [(0x1007, 0xffff), (8, 0x27), (0, 0), (0, 0)]
+        );
+        assert_eq!(
+            encode_field_registers(0x2000, 0x1000_0000, 640, 3, 0, true),
+            [(0x1000, 0x100), (0, 0x128), (0x80, 0), (0x80, 0x28)]
+        );
+    }
+    #[test]
+    fn odd_display_origin_swaps_address_and_unequal_porch_pairs() {
+        assert_eq!(
+            encode_field_registers(0x2000, 0, 640, 0, 1, true)[..2],
+            [(0, 0x2500), (0, 0x2000)]
+        );
+        assert_eq!(
+            encode_field_registers(0x2000, 0, 640, 1, 1, true)[..2],
+            [(0, 0x2000), (0, 0x2500)]
+        );
+        assert_eq!(
+            ordered_fields(true, (22, 12), (24, 10)),
+            [(24, 10), (22, 12)]
+        );
+    }
+}

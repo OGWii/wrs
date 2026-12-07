@@ -76,3 +76,7 @@ mod tests {
         assert_eq!(television_standard(24), 1);
     }
 }
+
+#[cfg(test)]
+#[path = "../../../crates/hardware/ogc-video-sys/src/encoder_plan.rs"]
+mod encoder_plan;

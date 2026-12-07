@@ -12,6 +12,8 @@ pub use ogc_sys::{Bool, F32};
 mod wii_remote;
 
 #[cfg(target_arch = "powerpc")]
+mod event_drain;
+#[cfg(target_arch = "powerpc")]
 mod powerpc_backend;
 
 #[cfg(target_arch = "powerpc")]
@@ -491,7 +493,7 @@ static WPAD_IDLE_MP: [AtomicI32; WPAD_MAX_DEVICES] =
     [const { AtomicI32::new(WPAD_THRESH_DEFAULT_MOTION_PLUS) }; WPAD_MAX_DEVICES];
 static WPAD_STREAM_LEN: [AtomicU32; WPAD_MAX_DEVICES] =
     [const { AtomicU32::new(0) }; WPAD_MAX_DEVICES];
-const WPAD_REPORT_RING_LEN: usize = 8;
+const WPAD_REPORT_RING_LEN: usize = 16;
 
 static mut WPAD_DATA_STATE: [WpadData; WPAD_MAX_DEVICES] = [WpadData {
     err: WPAD_ERR_NO_CONTROLLER,
@@ -953,6 +955,9 @@ pub unsafe fn read_event(chan: i32, data: *mut WpadData) -> i32 {
         }
         if !WPAD_CONNECTED[chan].load(Ordering::Acquire) {
             return WPAD_ERR_NO_CONTROLLER as i32;
+        }
+        if powerpc_backend::native_handshake_pending(chan) {
+            return WPAD_ERR_NOT_READY as i32;
         }
         unsafe {
             let Some(entry) = pop_event(chan) else {

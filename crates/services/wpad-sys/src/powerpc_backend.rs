@@ -4,7 +4,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 use ogc_bt_sync::{self as bt};
 use ogc_conf as conf;
@@ -23,8 +23,8 @@ use crate::{
     WPAD_ERR_NONE, WPAD_ERR_NOT_READY, WPAD_ERR_TRANSFER, WPAD_EXP_NONE, WPAD_EXP_UNKNOWN,
     WPAD_FMT_BTNS_ACC_IR, WPAD_FORMAT, WPAD_GLOBAL_STATUS, WPAD_IDLE_ACCEL, WPAD_IDLE_BTNS,
     WPAD_IDLE_IR, WPAD_IDLE_JS, WPAD_IDLE_MP, WPAD_IDLE_WB, WPAD_MAX_DEVICES, WPAD_RUMBLE,
-    WPAD_SPEAKER, WPAD_STATE_DISABLED, WPAD_STATE_ENABLED, WPAD_STREAM_LEN, WPAD_THRESH_ANY,
-    WPAD_THRESH_IGNORE, WpadData, push_event, reset_data, set_connected, valid_chan,
+    WPAD_SPEAKER, WPAD_STATE_DISABLED, WPAD_STATE_ENABLED, WPAD_STREAM_LEN, WpadData, push_event,
+    reset_data, set_connected, valid_chan,
     wii_remote::{
         ReadAssembly, ReadFragmentResult, apply_read_report_buttons, decode_ack_report,
         decode_expansion_calibration, ir_aspect_vres, ir_mode_for_expansion, ir_position_offset,
@@ -229,12 +229,10 @@ static mut SLOTS: [ControllerSlot; MAX_POWERPC_SLOTS] =
 #[derive(Copy, Clone)]
 struct ActivitySnapshot {
     buttons: u32,
-    ir_x: f32,
-    ir_y: f32,
+    ir: [crate::IrDot; 4],
     accel: Vec3w,
-    expansion: i32,
     joystick: [u8; 4],
-    board: [f32; 2],
+    board: [i16; 4],
     motion_plus: [i16; 3],
 }
 
@@ -242,12 +240,15 @@ impl ActivitySnapshot {
     const fn new() -> Self {
         Self {
             buttons: 0,
-            ir_x: 0.0,
-            ir_y: 0.0,
+            ir: [crate::IrDot {
+                visible: 0,
+                rx: 0,
+                ry: 0,
+                size: 0,
+            }; 4],
             accel: Vec3w { x: 0, y: 0, z: 0 },
-            expansion: WPAD_EXP_NONE as i32,
             joystick: [0; 4],
-            board: [0.0; 2],
+            board: [0; 4],
             motion_plus: [0; 3],
         }
     }
@@ -790,19 +791,9 @@ pub(crate) fn mark_activity(slot_idx: usize) {
     restart_idle_timer(slot_idx);
 }
 
-fn threshold_hit(delta: u32, threshold: i32) -> bool {
-    threshold != WPAD_THRESH_IGNORE
-        && (threshold == WPAD_THRESH_ANY || delta >= threshold.max(0) as u32)
-}
-
-fn threshold_hit_f32(delta: f32, threshold: i32) -> bool {
-    threshold != WPAD_THRESH_IGNORE
-        && (threshold == WPAD_THRESH_ANY || delta >= threshold.max(0) as f32)
-}
-
-fn expansion_activity(data: &WpadData) -> ([u8; 4], [f32; 2], [i16; 3]) {
+fn expansion_activity(data: &WpadData) -> ([u8; 4], [i16; 4], [i16; 3]) {
     let mut joystick = [0; 4];
-    let mut board = [0.0; 2];
+    let mut board = [0; 4];
     let mut motion_plus = [0; 3];
     unsafe {
         match data.exp.type_ {
@@ -825,7 +816,7 @@ fn expansion_activity(data: &WpadData) -> ([u8; 4], [f32; 2], [i16; 3]) {
             }
             x if x == crate::WPAD_EXP_WIIBOARD as i32 => {
                 let wb = data.exp.u.wb;
-                board = [wb.x, wb.y];
+                board = [wb.rtl, wb.rtr, wb.rbl, wb.rbr];
             }
             x if x == crate::WPAD_EXP_UNKNOWN as i32 => {
                 let mp = data.exp.u.mp;
@@ -842,72 +833,74 @@ pub(crate) fn mark_activity_for_data(slot_idx: usize, data: &WpadData) {
         return;
     }
 
+    use wiiuse_rs::idle_activity::{exceeds_threshold, observed_change, refresh_baseline};
     let previous = unsafe { LAST_ACTIVITY[slot_idx] };
-    let button_delta = (data.btns_h ^ previous.buttons).count_ones();
-    let accel_delta = data
-        .accel
-        .x
-        .abs_diff(previous.accel.x)
-        .max(data.accel.y.abs_diff(previous.accel.y))
-        .max(data.accel.z.abs_diff(previous.accel.z));
+    let present = |mask| data.data_present & mask != 0;
+    let threshold = |value: &AtomicI32| value.load(Ordering::Acquire);
     let (joystick, board, motion_plus) = expansion_activity(data);
-    let joystick_delta = joystick
-        .iter()
-        .zip(previous.joystick.iter())
-        .map(|(current, old)| u32::from(current.abs_diff(*old)))
-        .max()
-        .unwrap_or(0);
-    let board_delta = board
-        .iter()
-        .zip(previous.board.iter())
-        .map(|(current, old)| (*current - *old).abs())
-        .fold(0.0, f32::max);
-    let motion_plus_delta = motion_plus
-        .iter()
-        .zip(previous.motion_plus.iter())
-        .map(|(current, old)| u32::from(current.abs_diff(*old)))
-        .max()
-        .unwrap_or(0);
-    let ir_delta = (data.ir.x - previous.ir_x)
-        .abs()
-        .max((data.ir.y - previous.ir_y).abs());
-    let changed = threshold_hit(
-        button_delta,
-        WPAD_IDLE_BTNS[slot_idx].load(Ordering::Acquire),
-    ) || threshold_hit_f32(ir_delta, WPAD_IDLE_IR[slot_idx].load(Ordering::Acquire))
-        || threshold_hit(
-            u32::from(accel_delta),
-            WPAD_IDLE_ACCEL[slot_idx].load(Ordering::Acquire),
+    let ir_threshold = threshold(&WPAD_IDLE_IR[slot_idx]);
+    let max_delta = |values: &[i16], old: &[i16]| {
+        values
+            .iter()
+            .zip(old)
+            .map(|(a, b)| u32::from(a.abs_diff(*b)))
+            .max()
+            .unwrap_or(0)
+    };
+    let ir_activity = present(crate::WPAD_DATA_IR)
+        && data.ir.dot.iter().zip(previous.ir).any(|(dot, old)| {
+            observed_change(dot.visible != old.visible, ir_threshold)
+                || exceeds_threshold(
+                    u32::from(dot.rx.abs_diff(old.rx).max(dot.ry.abs_diff(old.ry))),
+                    ir_threshold,
+                )
+        });
+    let active = present(crate::WPAD_DATA_BUTTONS)
+        && observed_change(
+            data.btns_h != previous.buttons,
+            threshold(&WPAD_IDLE_BTNS[slot_idx]),
         )
-        || threshold_hit(
-            u32::from(data.exp.type_ != previous.expansion),
-            WPAD_IDLE_MP[slot_idx].load(Ordering::Acquire),
-        )
-        || threshold_hit(
-            joystick_delta,
-            WPAD_IDLE_JS[slot_idx].load(Ordering::Acquire),
-        )
-        || threshold_hit_f32(board_delta, WPAD_IDLE_WB[slot_idx].load(Ordering::Acquire))
-        || threshold_hit(
-            motion_plus_delta,
-            WPAD_IDLE_MP[slot_idx].load(Ordering::Acquire),
-        )
-        || data.data_present != 0 && previous.expansion == WPAD_EXP_NONE as i32;
-
-    unsafe {
-        LAST_ACTIVITY[slot_idx] = ActivitySnapshot {
+        || ir_activity
+        || present(crate::WPAD_DATA_ACCEL)
+            && exceeds_threshold(
+                u32::from(
+                    data.accel
+                        .x
+                        .abs_diff(previous.accel.x)
+                        .max(data.accel.y.abs_diff(previous.accel.y))
+                        .max(data.accel.z.abs_diff(previous.accel.z)),
+                ),
+                threshold(&WPAD_IDLE_ACCEL[slot_idx]),
+            )
+        || present(crate::WPAD_DATA_EXPANSION)
+            && (exceeds_threshold(
+                joystick
+                    .iter()
+                    .zip(previous.joystick)
+                    .map(|(a, b)| u32::from(a.abs_diff(b)))
+                    .max()
+                    .unwrap_or(0),
+                threshold(&WPAD_IDLE_JS[slot_idx]),
+            ) || exceeds_threshold(
+                max_delta(&board, &previous.board),
+                threshold(&WPAD_IDLE_WB[slot_idx]),
+            ) || exceeds_threshold(
+                max_delta(&motion_plus, &previous.motion_plus),
+                threshold(&WPAD_IDLE_MP[slot_idx]),
+            ));
+    if refresh_baseline(
+        // SAFETY: only the WPAD report consumer updates this slot's baseline.
+        unsafe { &mut *core::ptr::addr_of_mut!(LAST_ACTIVITY[slot_idx]) },
+        ActivitySnapshot {
             buttons: data.btns_h,
-            ir_x: data.ir.x,
-            ir_y: data.ir.y,
+            ir: data.ir.dot,
             accel: data.accel,
-            expansion: data.exp.type_,
             joystick,
             board,
             motion_plus,
-        };
-    }
-
-    if changed {
+        },
+        active,
+    ) {
         mark_activity(slot_idx);
     }
 }
@@ -1660,6 +1653,8 @@ fn initialize_wii_remote(slot_idx: usize) -> bool {
     }
 
     sync_ir_config(slot_idx);
+    // Start the inactivity clock once per connection, not for every packet.
+    restart_idle_timer(slot_idx);
 
     let mut led_command = wii_remote_led_command(slot_idx);
     if !send_wii_raw_command(slot_idx, &mut led_command) {
@@ -1939,7 +1934,6 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
             if !apply_read_report_buttons(unsafe { &mut WPAD_DATA_STATE[chan] }, report) {
                 return false;
             }
-            push_event(chan);
             complete_wii_ack(slot_idx, ack)
         }
         0x30..=0x37 => {
@@ -1955,7 +1949,9 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
                 unsafe {
                     WPAD_DATA_STATE[chan] = current;
                 }
-                push_event(chan);
+                if wii_handshake_complete(chan) {
+                    push_event(chan);
+                }
             }
             true
         }
@@ -1965,6 +1961,7 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
 
 fn clear_slot(slot_idx: usize) {
     cancel_idle_timer(slot_idx);
+    DISCONNECT_REQUESTS.fetch_and(!(1 << slot_idx), Ordering::AcqRel);
     clear_stream(slot_idx);
     reset_activity(slot_idx);
     let _ = with_slot_mut(slot_idx, |slot| *slot = ControllerSlot::new());
@@ -2189,6 +2186,10 @@ fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -
                         clear_hid_snapshot(slot);
                         return Ok(());
                     }
+                    // The event won't be replayed; don't leave a ghost slot.
+                    let _ = with_host(|host| host.disconnect(slot));
+                    clear_slot(slot);
+                    clear_hid_snapshot(slot);
                     return Err(WPAD_ERR_TRANSFER as i32);
                 }
             }
@@ -2222,7 +2223,6 @@ fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -
                     Ok::<(), i32>(())
                 })?;
             }
-            mark_activity(slot);
         }
         bt::HidEvent::Disconnected { slot, reason } => {
             if slot >= bt::HID_SLOTS {
@@ -2301,6 +2301,17 @@ pub(crate) fn set_data_format(chan: i32, fmt: i32) -> i32 {
     WPAD_ERR_NONE as i32
 }
 
+fn wii_handshake_complete(chan: usize) -> bool {
+    with_slot(chan, |slot| slot.initial_handshake.is_complete()).unwrap_or(false)
+}
+
+pub(super) fn native_handshake_pending(chan: usize) -> bool {
+    with_slot(chan, |slot| {
+        slot.is_wii_remote() && !slot.initial_handshake.is_complete()
+    })
+    .unwrap_or(false)
+}
+
 pub(crate) fn probe(chan: i32, type_: *mut u32) -> i32 {
     let Some(chan) = valid_chan(chan) else {
         return WPAD_ERR_BAD_CHANNEL as i32;
@@ -2343,14 +2354,15 @@ pub(crate) fn init() -> i32 {
     let mut pads = conf::ConfPads::default();
     // A missing or unsupported BT.DINF must not take down generic Bluetooth
     // or emulated controllers. An empty table keeps the original inquiry path.
-    let saved_remotes = if conf::get_pad_devices(&mut pads) >= 0 {
-        crate::registered_remote::saved_wii_remotes(&pads)
-    } else {
-        crate::registered_remote::saved_wii_remotes(&conf::ConfPads::default())
-    };
+    if conf::get_pad_devices(&mut pads) < 0 {
+        pads = conf::ConfPads::default();
+    }
+    let saved_remotes = crate::registered_remote::saved_wii_remotes(&pads);
+    let (active_remotes, balance_board) = crate::registered_remote::saved_wii_slots(&pads);
     match with_host(|host| {
         host.start(now_ms())?;
         host.set_saved_wii_remotes(&saved_remotes);
+        host.set_saved_wii_slots(active_remotes, balance_board);
         let paired_keys = paired_keys.unwrap_or_default();
         for index in 0..usize::from(paired_keys.num_guests.min(BT_GUEST_SLOTS as u8)) {
             let guest = guest_at(&paired_keys, index);
@@ -2529,30 +2541,30 @@ pub(crate) fn scan_pads() -> i32 {
     ipc_poll();
     bluetooth_poll_mark("WPAD IPC completion poll completed");
     let requested = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel);
-    let mut pending_disconnects = requested;
     for slot in 0..MAX_POWERPC_SLOTS {
-        if requested & (1 << slot) != 0 {
-            let result = disconnect_slot(slot);
-            if result < WPAD_ERR_NONE as i32 {
-                DISCONNECT_REQUESTS.fetch_or(pending_disconnects, Ordering::AcqRel);
-                return result;
-            }
-            pending_disconnects &= !(1 << slot);
+        if requested & (1 << slot) == 0 || !slot_is_wii_remote(slot) {
+            continue;
+        }
+        // An idle timeout must not make a missed HCI reply block rendering.
+        if with_host(|host| host.request_disconnect(slot)) == Some(Err(bt::Failure::QueueFull)) {
+            DISCONNECT_REQUESTS.fetch_or(1 << slot, Ordering::Release);
         }
     }
     let mut registration_save_failed = false;
-    while let Some(event) = with_host(|host| host.peek_event()).flatten() {
-        if let Err(error) = process_hid_event(event, &mut registration_save_failed) {
-            if error == WPAD_ERR_BADCONF as i32 {
-                WPAD_GLOBAL_STATUS.store(WPAD_STATE_DISABLED, Ordering::Release);
-            }
-            return error;
-        }
-        if with_host(|host| host.next_event()).flatten().is_none() {
+    use crate::event_drain::{DrainStop, drain_events};
+    let event_error = match drain_events(
+        || with_host(|host| host.peek_event()).flatten(),
+        |event| process_hid_event(event, &mut registration_save_failed),
+        || with_host(|host| host.next_event()).flatten().is_some(),
+        crate::WPAD_ERR_HID_QUEUE_FULL,
+    ) {
+        Ok(error) => error,
+        Err(DrainStop::Retry) => return crate::WPAD_ERR_HID_QUEUE_FULL,
+        Err(DrainStop::LostHead) => {
             WPAD_GLOBAL_STATUS.store(WPAD_STATE_DISABLED, Ordering::Release);
             return WPAD_ERR_NOT_READY as i32;
         }
-    }
+    };
     let status = bluetooth_diagnostics();
     if status.stage == bt::HostStage::Ready {
         WPAD_GLOBAL_STATUS.store(WPAD_STATE_ENABLED, Ordering::Release);
@@ -2567,7 +2579,7 @@ pub(crate) fn scan_pads() -> i32 {
     if registration_save_failed {
         WPAD_ERR_BADCONF as i32
     } else {
-        result
+        event_error.unwrap_or(result)
     }
 }
 

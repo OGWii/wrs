@@ -563,6 +563,10 @@ pub fn run(logger: &mut ProbeLogger) {
     }
     probe_blockfs_fat_route(logger);
     probe_partial_io(logger);
+    let (passed, failed) = logger.check_counts();
+    ogc_system::report(format_args!(
+        "FAT_SD_PROBE complete passed={passed} failed={failed}\n"
+    ));
 }
 
 const FAULT_MOUNT: &core::ffi::CStr = c"fatfault";
@@ -571,6 +575,7 @@ const FAULT_PATTERN: [u8; SECTOR_BYTES] = [0x79; SECTOR_BYTES];
 const REJECTED_WRITE: [u8; SECTOR_BYTES] = [0xb3; SECTOR_BYTES];
 static FAIL_READ: AtomicBool = AtomicBool::new(false);
 static FAIL_WRITE: AtomicBool = AtomicBool::new(false);
+static BATCH_FAULT_SEEN: AtomicBool = AtomicBool::new(false);
 
 // Use the full payload to select the second data sector. FAT and directory
 // sector traffic must continue during the injected failure.
@@ -582,10 +587,22 @@ unsafe extern "C" fn fault_read(lba: u32, count: u32, out: *mut c_void) -> bool 
     if !unsafe { read(lba, count, out) } {
         return false;
     }
-    !(count == 1 && FAIL_READ.load(Ordering::Relaxed)
-        // SAFETY: The driver initialized one 512-byte SD sector.
-        && unsafe { out.cast::<[u8; SECTOR_BYTES]>().read() } == FAULT_PATTERN
-        && FAIL_READ.swap(false, Ordering::Relaxed))
+    if !FAIL_READ.load(Ordering::Relaxed) || count == 0 {
+        return true;
+    }
+    // SAFETY: The synchronous driver initialized the requested sectors.
+    let sectors =
+        unsafe { core::slice::from_raw_parts(out.cast::<[u8; SECTOR_BYTES]>(), count as usize) };
+    if !sectors.contains(&FAULT_PATTERN) {
+        return true;
+    }
+    if count == 1 {
+        FAIL_READ.store(false, Ordering::Relaxed);
+    } else {
+        // Preserve the fault for the exact-sector retry after a failed batch.
+        BATCH_FAULT_SEEN.store(true, Ordering::Relaxed);
+    }
+    false
 }
 
 unsafe extern "C" fn fault_write(lba: u32, count: u32, data: *const c_void) -> bool {
@@ -644,6 +661,10 @@ fn probe_partial_io_on_sd(logger: &mut ProbeLogger) {
     seed[SECTOR_BYTES..].copy_from_slice(&FAULT_PATTERN);
     let file = fat::FatFile::create_new(FAULT_FILE);
     let owned = file.is_ok();
+    logger.record(
+        "FAT shutdown_all refuses an open file without unregistering it",
+        owned && fat::shutdown_all() == Err(fat::FatError::Busy) && fat::is_mounted(FAULT_MOUNT),
+    );
     let seeded = file.is_ok_and(|mut file| {
         let write = file.write(&seed);
         let close = file.close();
@@ -675,7 +696,21 @@ fn probe_partial_io_on_sd(logger: &mut ProbeLogger) {
         persisted,
     );
     let removed = owned && (remounted || !unmounted) && fat::remove_file(FAULT_FILE).is_ok();
-    let clean = fat::is_mounted(FAULT_MOUNT) && fat::unmount(FAULT_MOUNT).is_ok();
+    let clean = fat::is_mounted(FAULT_MOUNT) && fat::shutdown_all().is_ok();
+    let borrowed_preserved = clean
+        && !fat::is_mounted(FAULT_MOUNT)
+        && FAULT_SD.is_inserted.is_some_and(|inserted| {
+            // SAFETY: The outer probe owns and stops the borrowed SD transport.
+            unsafe { inserted() }
+        });
+    logger.record(
+        "FAT shutdown_all does not stop a borrowed transport",
+        borrowed_preserved,
+    );
+    let batch_fault_seen = BATCH_FAULT_SEEN.load(Ordering::Relaxed);
+    ogc_system::report(format_args!(
+        "FAT_SD_PROBE batched_fault={batch_fault_seen} borrowed_preserved={borrowed_preserved}\n"
+    ));
     logger.record(
         "FAT fault fixture is removed and the mount is closed",
         removed && clean,

@@ -1676,9 +1676,11 @@ pub fn mount_card_b() -> Result<(), FatError> {
 /// check. A failed startup reports no available device. A successful startup
 /// is shut down when the check reports no media.
 mod media_presence;
-use media_presence::check_device_presence;
+use media_presence::{MediaGate, check_device_presence};
+static MEDIA_GATE: MediaGate = MediaGate::new();
 
 pub fn device_is_inserted(source: MountSource) -> Result<bool, FatError> {
+    let _transition = MEDIA_GATE.try_enter().ok_or(FatError::Busy)?;
     let disc = mount_interface(source);
     let Some(startup) = disc.startup else {
         return Err(FatError::DeviceUnavailable);
@@ -1716,6 +1718,7 @@ fn mount_disc(
     cache_pages: u32,
     sectors_per_page: u32,
 ) -> Result<(), FatError> {
+    let _transition = MEDIA_GATE.try_enter().ok_or(FatError::Busy)?;
     let dev_name = normalize_mount_name(mount_name).ok_or(FatError::PathError)?;
     let dev_name_for_cstr = dev_name.clone();
     let dev_name_cstr =
@@ -1726,7 +1729,7 @@ fn mount_disc(
         let mut mounts = MOUNTS.lock();
         let remove_stale = if let Some(existing) = mounts.get_mut(&key) {
             let mount = existing.mount.lock();
-            if mount.is_online() {
+            if existing.registered && mount.is_online() {
                 // libfat fatMount() is idempotent: if the device name is
                 // already registered, mounting succeeds without rebuilding it.
                 return Ok(());
@@ -1851,7 +1854,7 @@ fn mount_disc(
     mounts.insert(key.clone(), registered);
     drop(mounts);
     if !ensure_media_monitor() {
-        return match unmount(dev_name_cstr) {
+        return match unmount_inner(dev_name_cstr) {
             Ok(()) => Err(FatError::Io),
             Err(error) => Err(error),
         };
@@ -2081,6 +2084,11 @@ fn mount_name(source: MountSource) -> &'static CStr {
 }
 
 pub fn unmount(name: &CStr) -> Result<(), FatError> {
+    let _transition = MEDIA_GATE.try_enter().ok_or(FatError::Busy)?;
+    unmount_inner(name)
+}
+
+fn unmount_inner(name: &CStr) -> Result<(), FatError> {
     let key = normalize_lookup_name(name).ok_or(FatError::PathError)?;
     let name_with_nul = {
         let mut bytes = key.clone();
@@ -2121,6 +2129,9 @@ pub fn unmount(name: &CStr) -> Result<(), FatError> {
 /// Existing file/dir handles retain their allocation but all I/O returns
 /// [`FatError::MediaRemoved`] until they are closed and the volume is remounted.
 pub fn poll_media() -> usize {
+    let Some(_transition) = MEDIA_GATE.try_enter() else {
+        return 0;
+    };
     let mut removed = 0usize;
     let mut mounts = MOUNTS.lock();
     for registered in mounts.values_mut() {
@@ -2154,8 +2165,13 @@ pub fn poll_media() -> usize {
 /// Returns [`FatError::Busy`] without removing anything when a file or
 /// directory handle remains open.
 pub fn shutdown_all() -> Result<(), FatError> {
+    let _transition = MEDIA_GATE.try_enter().ok_or(FatError::Busy)?;
+    if !FAT_MUTEX_READY.load(Ordering::Acquire) {
+        return Ok(());
+    }
     {
-        let mut mounts = MOUNTS.lock();
+        // All mount locks share this recursive FAT mutex.
+        let mut mounts = MOUNTS.try_lock().ok_or(FatError::Busy)?;
         if mounts
             .values()
             .any(|registered| registered.mount.lock().has_open_handles())
@@ -2197,7 +2213,13 @@ pub fn shutdown_all() -> Result<(), FatError> {
         let result = mounts
             .get(&key)
             .ok_or(FatError::NotFound)
-            .and_then(|registered| shutdown_disc(registered.mount.lock().disc));
+            .and_then(|registered| {
+                if registered.manage_transport {
+                    shutdown_disc(registered.mount.lock().disc)
+                } else {
+                    Ok(())
+                }
+            });
         if result.is_ok() {
             mounts.remove(&key);
         } else if first_error.is_none() {
@@ -3087,6 +3109,7 @@ fn read_file_bytes(
 
     let cluster_size = mount.cluster_size();
     let total = min(out.len(), (file_state.size - file_state.position) as usize);
+    let mut batch = file_transfer::ReadBatch::new();
     file_transfer::transfer(total, FatError::Io, partial_error, |copied| {
         let offset = file_state.position;
         let cluster_index = offset / cluster_size;
@@ -3102,16 +3125,29 @@ fn read_file_bytes(
         let cluster_sector = mount.cluster_to_sector(cluster)?;
         let sector_delta = within_cluster / mount.bytes_per_sector as u32;
         let sector_offset = (within_cluster % mount.bytes_per_sector as u32) as usize;
-        let sector = cluster_sector + sector_delta;
-        let chunk = min(
-            total - copied,
-            mount.bytes_per_sector as usize - sector_offset,
-        );
-
-        let mut sector_buf = [0u8; MAX_SECTOR_BYTES];
-        mount.read_sector(sector, &mut sector_buf)?;
-        out[copied..copied + chunk]
-            .copy_from_slice(&sector_buf[sector_offset..sector_offset + chunk]);
+        let sector = cluster_sector
+            .checked_add(sector_delta)
+            .ok_or(FatError::Io)?;
+        let sectors_left = u32::from(mount.sectors_per_cluster) - sector_delta;
+        let chunk = batch.read(
+            &mut out[copied..total],
+            sector_offset,
+            usize::from(mount.bytes_per_sector),
+            sectors_left as usize,
+            |count, dma| {
+                mount.ensure_online()?;
+                let read = mount.disc.read_sectors.ok_or(FatError::Io)?;
+                // SAFETY: the owned DMA buffer is aligned and sized for the synchronous transfer.
+                if unsafe { read(sector, count as u32, dma.as_mut_ptr().cast()) } {
+                    Ok(())
+                } else if mount.check_media().is_err() {
+                    Err(FatError::MediaRemoved)
+                } else {
+                    Err(FatError::Io)
+                }
+            },
+            |error| *error == FatError::Io,
+        )?;
 
         file_state.position += chunk as u32;
         Ok(chunk)
@@ -3700,6 +3736,13 @@ fn split_mount_path(path: &CStr) -> Result<(Vec<u8>, &[u8]), FatError> {
 fn lock_mount_by_key(key: &[u8]) -> Result<SpinGuard<'static, FatMount>, FatError> {
     let mounts = MOUNTS.lock();
     let registered = mounts.get(key).ok_or(FatError::NotFound)?;
+    if !registered.registered {
+        return Err(if registered.mount.lock().is_online() {
+            FatError::NotFound
+        } else {
+            FatError::MediaRemoved
+        });
+    }
     let lock_ptr = &registered.mount as *const SpinLock<FatMount>;
     // MOUNTS remains locked until the per-mount lock is acquired. Unmount uses
     // the same order, so the boxed lock cannot be removed during acquisition.

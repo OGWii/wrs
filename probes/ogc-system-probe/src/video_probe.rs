@@ -1864,6 +1864,15 @@ fn probe_gx_canvas_dimensions(logger: &mut ProbeLogger, rmode: *mut video::GxrMo
             && system::get_arena2_lo() as usize == expected_base + size as usize,
     );
 
+    let pipeline = ogc_gx::pipeline_snapshot();
+    logger.record(
+        "GX MEM2 FIFO enables linked read and high-watermark backpressure",
+        pipeline.cp_control & 0x1d == 0x15
+            && pipeline.high_watermark == size - ogc_gx::GX_FIFO_HIWATERMARK
+            && pipeline.low_watermark == size / 2
+            && ogc_gx::get_current_gx_thread() != 0,
+    );
+
     let mut cpu_fifo = ogc_gx::GxFifoObj { pad: [0xa5; 128] };
     let mut gp_fifo = cpu_fifo;
     // SAFETY: Both output descriptors are writable and this probe owns GX.

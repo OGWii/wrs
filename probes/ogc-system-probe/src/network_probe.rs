@@ -289,11 +289,88 @@ fn probe_smb_search_flags(logger: &mut ProbeLogger) {
     smb::set_search_flags(smb::SMB_SRCH_DIRECTORY | smb::SMB_SRCH_READONLY);
 }
 
+#[path = "../../../crates/services/ogc-network-sys/src/startup_ip.rs"]
+mod startup_ip;
+
+fn probe_dhcp_retry(logger: &mut ProbeLogger) {
+    let mut starts = 0;
+    let mut queries = 0;
+    let mut waits = 0;
+    let address = 0xc0a8_0203u32 as i32;
+    let result = startup_ip::startup_network_ip(
+        -110,
+        || {
+            starts += 1;
+            Ok(0)
+        },
+        || {
+            queries += 1;
+            Ok(if queries < 3 { 0 } else { address })
+        },
+        || waits += 1,
+    );
+    logger.record(
+        "DHCP starts sockets once and polls for an address",
+        result == Ok(address) && (starts, queries, waits) == (1, 3, 2),
+    );
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_cancel_async_init(logger: &mut ProbeLogger) {
+    use core::sync::atomic::{AtomicI32, Ordering};
+    static RESULT: AtomicI32 = AtomicI32::new(i32::MAX);
+    static NESTED: AtomicI32 = AtomicI32::new(i32::MAX);
+
+    unsafe extern "C" fn callback(result: i32, _: *mut c_void) -> i32 {
+        NESTED.store(ogc_network_sys::net_deinit(), Ordering::Release);
+        RESULT.store(result, Ordering::Release);
+        0
+    }
+
+    // No reference to a stack-local buffer escapes to the initializer.
+    let start = unsafe { network::init_async(Some(callback), null_mut()) };
+    let pending = start == 0 && network::init_in_flight();
+    // Main (priority 64) immediately shuts down the pending worker (62).
+    // Run under the emulator harness wall-clock limit to catch starvation.
+    let stop = network::deinit();
+    let result = RESULT.load(Ordering::Acquire);
+    let nested = NESTED.load(Ordering::Acquire);
+    let passed =
+        pending && stop == 0 && result == -100 && nested == -16 && !network::init_in_flight();
+    logger.record_with_detail(
+        "Network shutdown lets the lower-priority initializer cancel",
+        passed,
+        &alloc::format!(
+            "start={start}, pending={pending}, stop={stop}, callback={result}, nested={nested}"
+        ),
+    );
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_if_config_retry(logger: &mut ProbeLogger) {
+    // On the first attempt the initializer still owns the startup call. The
+    // caller has higher priority; a busy spin between attempts starves it.
+    let start = unsafe { network::init_async(None, null_mut()) };
+    let pending = start == 0 && network::init_in_flight();
+    let result = unsafe { network::if_config(null_mut(), null_mut(), null_mut(), true, 1) };
+    logger.record_with_detail(
+        "DHCP retry sleeps so the pending initializer can finish",
+        pending && result == 0 && !network::init_in_flight() && network::get_host_ip() != 0,
+        &alloc::format!("start={start}, pending={pending}, if_config={result}"),
+    );
+}
+
 pub fn run(logger: &mut ProbeLogger) {
     logger.section("NETWORK PROBE");
 
     probe_smb_invalid_arguments(logger);
     probe_cleanup_before_init(logger);
+    probe_dhcp_retry(logger);
+    #[cfg(feature = "dolphin-automation")]
+    {
+        probe_cancel_async_init(logger);
+        probe_if_config_retry(logger);
+    }
 
     let init_rc = network::init();
     logger.record("network init", init_rc >= 0);
@@ -482,6 +559,46 @@ fn udp_readable(socket: i32) -> bool {
     network::poll_slice(&mut descriptor, 3000) == 1 && descriptor[0].revents & network::POLLIN != 0
 }
 
+fn probe_udp_select_sets(logger: &mut ProbeLogger, receiver: i32) {
+    let mut read = network::FdSet::default();
+    let mut write = network::FdSet::default();
+    let fd = receiver as usize;
+    network::fd_set(&mut read, fd);
+    network::fd_set(&mut write, fd);
+    let mut timeout = network::Timeval::default();
+    // The queued datagram is still unread and the UDP socket is writable.
+    let selected = unsafe {
+        network::select(
+            receiver + 1,
+            &mut read,
+            &mut write,
+            null_mut(),
+            &mut timeout,
+        )
+    };
+    logger.record_with_detail(
+        "Select counts one readable and writable socket twice",
+        selected == 2 && network::fd_is_set(&read, fd) && network::fd_is_set(&write, fd),
+        &alloc::format!("select={selected}"),
+    );
+
+    // A non-null but empty write set must not get new members.
+    network::fd_zero(&mut write);
+    let read_only = unsafe {
+        network::select(
+            receiver + 1,
+            &mut read,
+            &mut write,
+            null_mut(),
+            &mut timeout,
+        )
+    };
+    logger.record(
+        "Select reports only the requested sets",
+        read_only == 1 && network::fd_is_set(&read, fd) && !network::fd_is_set(&write, fd),
+    );
+}
+
 fn exercise_udp_pair(logger: &mut ProbeLogger, sender: i32, receiver: i32) {
     let bind = network::SockaddrIn {
         sin_len: size_of::<network::SockaddrIn>() as u8,
@@ -540,6 +657,9 @@ fn exercise_udp_pair(logger: &mut ProbeLogger, sender: i32, receiver: i32) {
         );
         if !ready {
             return;
+        }
+        if index == 0 {
+            probe_udp_select_sets(logger, receiver);
         }
         let mut bytes = [0xa5; 64];
         let mut peer = network::SockaddrIn::default();

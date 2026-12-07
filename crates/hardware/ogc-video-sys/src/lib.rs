@@ -7,7 +7,7 @@ mod retrace_wait;
 
 use framebuffer_state::{
     adjusted_display_y_origin, can_apply_flushed_mode_change, framebuffer_to_latch,
-    framebuffer_to_publish, line_from_half_line, next_field_after_current,
+    framebuffer_to_publish, line_from_half_line, next_field_after_current, ordered_fields,
     right_framebuffer_to_latch, television_standard,
 };
 
@@ -420,6 +420,16 @@ unsafe extern "C" fn video_retrace_irq(_id: u32, _user: *mut c_void) {
     }
 }
 
+// SI depends on VI, so SI registers this internal hook after initializing.
+static SI_SAMPLING_REFRESH: AtomicUsize = AtomicUsize::new(0);
+
+/// Register the initialized SI driver's refresh hook. Unlike user callbacks,
+/// this hook survives VIDEO_Init.
+#[doc(hidden)]
+pub fn register_si_sampling_refresh(callback: extern "C" fn()) {
+    SI_SAMPLING_REFRESH.store(callback as usize, Ordering::Release);
+}
+
 fn video_retrace_tick() {
     let retrace_count = RETRACE_COUNT.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     if let Some(callback) = decode_callback(PRE_RETRACE_CALLBACK_PTR.load(Ordering::Acquire)) {
@@ -455,18 +465,23 @@ fn video_retrace_tick() {
     // A mode change can change the address encoding even with the same XFB.
     // Never read CONFIGURED_FRAMEBUFFER here: a setter since the last flush
     // belongs to the next transaction, not this one.
-    let left_update = if mode_pending {
-        Some(next)
-    } else {
-        framebuffer_to_latch(flushed, next, current)
-    };
-    if let Some(next) = left_update {
+    let next_right = FLUSHED_NEXT_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
+    let current_right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
+    let scan_mode = LAST_CURRENT_TV_MODE.load(Ordering::Acquire) & 3;
+    let left_changed = framebuffer_to_latch(flushed, next, current).is_some();
+    let right_changed =
+        right_framebuffer_to_latch(flushed, scan_mode, next_right, current_right).is_some();
+    if mode_pending || left_changed || right_changed {
         #[cfg(target_arch = "powerpc")]
         unsafe {
             let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
-            program_framebuffer_registers(next as *mut c_void, mode);
+            program_framebuffer_registers(next as *mut c_void, next_right as *mut c_void, mode);
         }
         LAST_FRAMEBUFFER.store(next, Ordering::Release);
+        LAST_RIGHT_FRAMEBUFFER.store(
+            if scan_mode == 3 { next_right } else { 0 },
+            Ordering::Release,
+        );
     }
     if let Some(black) = black_update {
         unsafe {
@@ -474,18 +489,13 @@ fn video_retrace_tick() {
             apply_vertical_regs(mode, black);
         }
     }
-    let next_right = FLUSHED_NEXT_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
-    let current_right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
-    let scan_mode = LAST_CURRENT_TV_MODE.load(Ordering::Acquire) & 3;
-    if let Some(next_right) =
-        right_framebuffer_to_latch(flushed, scan_mode, next_right, current_right)
-    {
-        #[cfg(target_arch = "powerpc")]
-        unsafe {
-            let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
-            program_right_framebuffer_registers(next_right as *mut c_void, mode);
+    if mode_pending {
+        let hook = SI_SAMPLING_REFRESH.load(Ordering::Acquire);
+        if hook != 0 {
+            // SAFETY: The only setter accepts a function with this ABI.
+            let refresh: extern "C" fn() = unsafe { core::mem::transmute(hook) };
+            refresh();
         }
-        LAST_RIGHT_FRAMEBUFFER.store(next_right, Ordering::Release);
     }
     #[cfg(target_arch = "powerpc")]
     unsafe {
@@ -618,10 +628,11 @@ unsafe fn apply_vertical_regs(rmode: &GxrModeObj, black: bool) {
                 .wrapping_sub(adjusted_disp_size_y)
                 .wrapping_sub(adjusted_disp_pos_y),
         );
-        let mut prb_odd = timing.prb_odd as u32 + prb;
-        let mut prb_even = timing.prb_even as u32 + prb;
-        let mut psb_odd = timing.psb_odd as u32 + psb;
-        let mut psb_even = timing.psb_even as u32 + psb;
+        let [(mut prb_odd, mut psb_odd), (mut prb_even, mut psb_even)] = ordered_fields(
+            adjusted_disp_pos_y & 1 != 0,
+            (timing.prb_odd as u32 + prb, timing.psb_odd as u32 + psb),
+            (timing.prb_even as u32 + prb, timing.psb_even as u32 + psb),
+        );
         let mut tmp = adjusted_disp_size_y / div1;
 
         if black {
@@ -641,57 +652,31 @@ unsafe fn apply_vertical_regs(rmode: &GxrModeObj, black: bool) {
 }
 
 #[cfg(target_arch = "powerpc")]
-unsafe fn program_framebuffer_registers(fb: *mut c_void, rmode: &GxrModeObj) {
+unsafe fn program_framebuffer_registers(left: *mut c_void, right: *mut c_void, mode: &GxrModeObj) {
     unsafe {
-        let (top_high, top_low, bottom_high, bottom_low) =
-            encode_framebuffer_regs(fb as usize, rmode);
-        vi_write_reg(14, top_high);
-        vi_write_reg(15, top_low);
-        vi_write_reg(18, bottom_high);
-        vi_write_reg(19, bottom_low);
+        let [top, bottom, right_top, right_bottom] =
+            encode_framebuffer_regs(left as usize, right as usize, mode);
+        vi_write_reg(14, top.0);
+        vi_write_reg(15, top.1);
+        vi_write_reg(18, bottom.0);
+        vi_write_reg(19, bottom.1);
+        if mode.vi_tv_mode & 3 == 3 {
+            vi_write_reg(16, right_top.0);
+            vi_write_reg(17, right_top.1);
+            vi_write_reg(20, right_bottom.0);
+            vi_write_reg(21, right_bottom.1);
+        }
     }
 }
 
-#[cfg(target_arch = "powerpc")]
-unsafe fn program_right_framebuffer_registers(fb: *mut c_void, rmode: &GxrModeObj) {
-    unsafe {
-        let (top_high, top_low, bottom_high, bottom_low) =
-            encode_framebuffer_regs(fb as usize, rmode);
-        vi_write_reg(16, top_high & 0x00ff);
-        vi_write_reg(17, top_low);
-        vi_write_reg(20, bottom_high & 0x00ff);
-        vi_write_reg(21, bottom_low);
-    }
-}
-
-fn encode_framebuffer_regs(fb: usize, rmode: &GxrModeObj) -> (u16, u16, u16, u16) {
-    let word_per_line = rmode.fb_width.wrapping_add(15) / 16;
-    let bytes_per_line = (word_per_line as u32) << 5;
-    let mut top = mem_virtual_to_physical(fb);
-    let mut bottom = top;
-
-    if rmode.xfb_mode == VI_XFBMODE_DF {
-        bottom = bottom.wrapping_add(bytes_per_line);
-    }
-
-    if (rmode.vi_y_origin & 1) != 0 {
-        core::mem::swap(&mut top, &mut bottom);
-    }
-
-    let mut flag = 1u32;
-    if top < 0x0100_0000 && bottom < 0x0100_0000 {
-        flag = 0;
-    }
-    if flag != 0 {
-        top >>= 5;
-        bottom >>= 5;
-    }
-
-    (
-        (((flag & 1) << 12) | ((top >> 16) & 0xff)) as u16,
-        (top & 0xffff) as u16,
-        (((flag & 1) << 12) | ((bottom >> 16) & 0xff)) as u16,
-        (bottom & 0xffff) as u16,
+fn encode_framebuffer_regs(left: usize, right: usize, mode: &GxrModeObj) -> [(u16, u16); 4] {
+    framebuffer_state::encode_field_registers(
+        mem_virtual_to_physical(left),
+        mem_virtual_to_physical(right),
+        mode.fb_width,
+        mode.vi_tv_mode,
+        mode.vi_y_origin,
+        mode.xfb_mode == VI_XFBMODE_DF,
     )
 }
 
@@ -746,12 +731,17 @@ pub fn read_register_snapshot() -> VideoRegisterSnapshot {
         #[cfg(not(target_arch = "powerpc"))]
         {
             let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
-            let (top_field_high, top_field_low, bottom_field_high, bottom_field_low) =
-                if next_framebuffer == 0 {
-                    (0, 0, 0, 0)
-                } else {
-                    encode_framebuffer_regs(next_framebuffer, mode)
-                };
+            let right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
+            let [
+                (top_field_high, top_field_low),
+                (bottom_field_high, bottom_field_low),
+                _,
+                _,
+            ] = if next_framebuffer == 0 {
+                [(0, 0); 4]
+            } else {
+                encode_framebuffer_regs(next_framebuffer, right, mode)
+            };
             VideoRegisterSnapshot {
                 control: expected_control_reg(mode),
                 vertical_timing: 0,
@@ -776,12 +766,13 @@ pub unsafe fn framebuffer_registers_match(fb: *mut c_void, rmode: *mut GxrModeOb
     if fb.is_null() || rmode.is_null() {
         return 0;
     }
-    let expected = unsafe { encode_framebuffer_regs(fb as usize, &*rmode) };
+    let right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
+    let [top, bottom, _, _] = unsafe { encode_framebuffer_regs(fb as usize, right, &*rmode) };
     let observed = read_register_snapshot();
-    if observed.top_field_high == expected.0
-        && observed.top_field_low == expected.1
-        && observed.bottom_field_high == expected.2
-        && observed.bottom_field_low == expected.3
+    if observed.top_field_high == top.0
+        && observed.top_field_low == top.1
+        && observed.bottom_field_high == bottom.0
+        && observed.bottom_field_low == bottom.1
     {
         1
     } else {
@@ -1071,7 +1062,8 @@ pub unsafe fn set_framebuffer(fb: *mut c_void) {
         #[cfg(target_arch = "powerpc")]
         {
             let current_mode = &*core::ptr::addr_of!(CONFIGURED_MODE);
-            program_framebuffer_registers(fb, current_mode);
+            let right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
+            program_framebuffer_registers(fb, right as *mut c_void, current_mode);
         }
     }
 }
@@ -1246,17 +1238,15 @@ mod tests {
     }
 
     #[test]
-    fn high_memory_framebuffer_sets_address_flag_on_both_fields() {
-        let regs = encode_framebuffer_regs(0xc100_0000, &TV_NTSC_480_INT_DF);
-
-        assert_eq!(regs, (0x1008, 0x0000, 0x1008, 0x0028));
-    }
-
-    #[test]
-    fn low_memory_framebuffer_does_not_set_address_flag() {
-        let regs = encode_framebuffer_regs(0xc000_2000, &TV_NTSC_480_INT_DF);
-
-        assert_eq!(regs, (0x0000, 0x2000, 0x0000, 0x2500));
+    fn framebuffer_flag_is_shared_and_only_encoded_in_left_top() {
+        assert_eq!(
+            encode_framebuffer_regs(0xc100_0000, 0, &TV_NTSC_480_INT_DF),
+            [(0x1008, 0), (0x0008, 0x0028), (0, 0), (0, 0)]
+        );
+        assert_eq!(
+            encode_framebuffer_regs(0xc000_2000, 0, &TV_NTSC_480_INT_DF),
+            [(0, 0x2000), (0, 0x2500), (0, 0), (0, 0)]
+        );
     }
 
     #[test]

@@ -31,6 +31,43 @@ pub(crate) fn saved_wii_remotes(pads: &ConfPads) -> SavedWiiRemotes {
     addresses
 }
 
+/// Preserve the Wii channel indices rather than compacting the active list.
+pub(crate) fn saved_wii_slots(
+    pads: &ConfPads,
+) -> (
+    [ogc_bt_sync::BluetoothAddress; 4],
+    ogc_bt_sync::BluetoothAddress,
+) {
+    use ogc_bt_sync::{BluetoothAddress, ControllerFamily};
+
+    fn address(entry: &ConfPadDevice) -> BluetoothAddress {
+        let mut bytes = entry.bdaddr;
+        bytes.reverse();
+        BluetoothAddress::new(bytes)
+    }
+    fn is_board(entry: &ConfPadDevice) -> bool {
+        entry.bdaddr != [0; 6]
+            && entry.name.split(|&byte| byte == 0).next() == Some(b"Nintendo RVL-WBC-01")
+    }
+
+    let empty = BluetoothAddress::new([0; 6]);
+    let Some(registered) = pads.registered.get(..usize::from(pads.num_registered)) else {
+        return ([empty; 4], empty);
+    };
+    let active = pads.active.map(|entry| {
+        if ControllerFamily::from_name(&entry.name) == ControllerFamily::WiiRemote {
+            address(&entry)
+        } else {
+            empty
+        }
+    });
+    let board = core::iter::once(&pads.balance_board)
+        .chain(registered)
+        .find(|entry| is_board(entry))
+        .map_or(empty, address);
+    (active, board)
+}
+
 /// Insert a newly registered remote without disturbing active slots or other settings.
 pub(crate) fn insert(pads: &mut ConfPads, bdaddr: [u8; 6], name: [u8; 64]) -> Result<bool, i32> {
     let count = usize::from(pads.num_registered);
@@ -91,9 +128,20 @@ pub fn dolphin_probe_registration_records() -> [bool; 3] {
     let hints = addresses[0].bytes == [6, 5, 4, 3, 2, 1]
         && addresses[1].bytes == [7, 6, 5, 4, 3, 2]
         && addresses[2..].iter().all(|address| address.bytes == [0; 6]);
+    saved_pairings.active[3] = saved_pairings.registered[1];
+    saved_pairings.balance_board.bdaddr = [9, 8, 7, 6, 5, 4];
+    saved_pairings.balance_board.name[..19].copy_from_slice(b"Nintendo RVL-WBC-01");
+    let (active, board) = saved_wii_slots(&saved_pairings);
+    let slot_hints = active.map(|address| address.bytes)
+        == [[6, 5, 4, 3, 2, 1], [0; 6], [0; 6], [7, 6, 5, 4, 3, 2]]
+        && board.bytes == [4, 5, 6, 7, 8, 9];
     saved_pairings.num_registered = u8::MAX;
     let bad_count_rejected = saved_wii_remotes(&saved_pairings)
         .iter()
         .all(|address| address.bytes == [0; 6]);
-    [bounded && hints, unchanged, rejected && bad_count_rejected]
+    [
+        bounded && hints && slot_hints,
+        unchanged,
+        rejected && bad_count_rejected,
+    ]
 }

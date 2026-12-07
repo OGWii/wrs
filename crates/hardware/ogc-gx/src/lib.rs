@@ -23,8 +23,6 @@ use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, compiler_fence};
 use ogc_cache::dc_flush_range;
-#[cfg(not(gamecube))]
-use ogc_cache::dc_flush_range_no_sync;
 pub use ogc_gu::{GuVector, Mtx, Mtx33, Mtx44};
 pub use ogc_gx_sys::GxrModeObj;
 use ogc_sysbase::DeviceFile;
@@ -2248,21 +2246,16 @@ impl GxFifo {
         {
             return Err(GxFifoError::PeFinishInterruptInUse);
         }
-        if GX_FIFO_ACTIVE
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        if GX_FIFO_ACTIVE.load(Ordering::Acquire) {
             return Err(GxFifoError::AlreadyActive);
         }
 
         let arena_lo = get_arena2_lo() as usize;
         let arena_hi = get_arena2_hi() as usize;
         let Some(base) = arena_lo.checked_add(31).map(|value| value & !31) else {
-            GX_FIFO_ACTIVE.store(false, Ordering::Release);
             return Err(GxFifoError::InsufficientMem2);
         };
         let Some(end) = base.checked_add(size as usize) else {
-            GX_FIFO_ACTIVE.store(false, Ordering::Release);
             return Err(GxFifoError::InsufficientMem2);
         };
         if base > arena_hi
@@ -2270,20 +2263,17 @@ impl GxFifo {
             || end > u32::MAX as usize
             || fifo_register_state(base, size).is_none()
         {
-            GX_FIFO_ACTIVE.store(false, Ordering::Release);
             return Err(GxFifoError::InsufficientMem2);
         }
 
         unsafe { set_arena2_lo(end as *mut c_void) };
         let base_ptr = base as *mut u8;
         unsafe { ptr::write_bytes(base_ptr, 0, size as usize) };
-        unsafe { dc_flush_range_no_sync(base_ptr.cast(), size) };
-        unsafe { initialize_fifo_registers(base_ptr, size) };
-        unsafe { enable_write_gather_pipe() };
-        unsafe { initialize_gx_registers() };
-        if ensure_draw_done_queue() == 0 || !register_gx_interrupts() {
+        // Share caller-owned init so both ports install the producer and IRQ
+        // watermarks before the command pipe can receive an ordinary burst.
+        unsafe { dc_flush_range(base_ptr.cast(), size) };
+        if unsafe { init(base_ptr.cast(), size) }.is_null() {
             unsafe { set_arena2_lo(arena_lo as *mut c_void) };
-            GX_FIFO_ACTIVE.store(false, Ordering::Release);
             return Err(GxFifoError::PeFinishInterruptInUse);
         }
 
@@ -2339,60 +2329,6 @@ fn fifo_register_state(base: usize, size: u32) -> Option<FifoRegisterState> {
         physical_write_pointer: physical_base,
         pi_write_pointer: (physical_base & 0x1fff_ffe0) & !0x0400_0000,
     })
-}
-
-#[cfg(not(gamecube))]
-unsafe fn initialize_fifo_registers(base: *mut u8, size: u32) {
-    let Some(regs) = fifo_register_state(base as usize, size) else {
-        return;
-    };
-
-    // PI's CPU FIFO registers: buffer start, inclusive end, and write pointer.
-    unsafe {
-        let pi = GX_PI_FIFO_BASE as *mut u32;
-        ptr::write_volatile(pi.add(3), regs.physical_base);
-        ptr::write_volatile(pi.add(4), regs.physical_end);
-        ptr::write_volatile(pi.add(5), regs.pi_write_pointer);
-    }
-
-    // CP's GP FIFO registers use low-half then high-half register pairs.
-    unsafe {
-        write_cp_u32(16, regs.physical_base);
-        write_cp_u32(18, regs.physical_end);
-        write_cp_u32(20, regs.high_watermark);
-        write_cp_u32(22, regs.low_watermark);
-        write_cp_u32(24, 0);
-        write_cp_u32(26, regs.physical_write_pointer);
-        write_cp_u32(28, regs.physical_read_pointer);
-        ptr::write_volatile((GX_CP_BASE as *mut u16).add(2), 0x0003);
-        ptr::write_volatile(
-            (GX_CP_BASE as *mut u16).add(1),
-            GX_CP_READ_ENABLE | GX_CP_FIFO_LINK,
-        );
-    }
-    let snapshot = FifoSnapshot {
-        buf_start: base as usize as u32,
-        buf_end: base as usize as u32 + size - 4,
-        size,
-        hi_mark: regs.high_watermark,
-        lo_mark: regs.low_watermark,
-        rd_ptr: base as usize as u32,
-        wt_ptr: base as usize as u32,
-        rdwt_dst: 0,
-        fifo_wrap: 0,
-        cpufifo_ready: 1,
-        gpfifo_ready: 1,
-    };
-    GX_CPU_FIFO_STATE.store(snapshot);
-    GX_GP_FIFO_STATE.store(snapshot);
-    GX_CPU_FIFO_READY.store(true, Ordering::Release);
-    GX_GP_FIFO_READY.store(true, Ordering::Release);
-    GX_CP_GP_LINKED.store(true, Ordering::Release);
-    GX_CP_CONTROL.store(
-        u32::from(GX_CP_READ_ENABLE | GX_CP_FIFO_LINK),
-        Ordering::Release,
-    );
-    compiler_fence(Ordering::SeqCst);
 }
 
 unsafe fn write_cp_u32(index: usize, value: u32) {

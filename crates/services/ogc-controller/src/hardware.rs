@@ -19,7 +19,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use crate::usb_report_state::{
-    UsbBusOwnership, UsbReportState, UsbRetirementWorker, usb_device_id_is_owned,
+    UsbBusOwnership, UsbHotplugGate, UsbHotplugIdentity, UsbReportState, UsbRetirementWorker,
+    usb_device_id_is_owned,
 };
 use crate::xbox_report;
 
@@ -128,6 +129,7 @@ pub struct UsbControllerDevice {
     pub vid: u16,
     pub pid: u16,
     fd: i32,
+    discovery_token: u32,
     pub configuration: u8,
     pub interface: u8,
     pub endpoint: u8,
@@ -201,6 +203,7 @@ impl UsbControllerDevice {
             vid: 0,
             pid: 0,
             fd: -1,
+            discovery_token: 0,
             configuration: 0,
             interface: 0,
             endpoint: 0,
@@ -239,12 +242,97 @@ impl UsbControllerDevice {
     }
 }
 
+/// One reserved hotplug operation for an external application worker.
+pub struct UsbHotplugJob(UsbHotplugOperation);
+enum UsbHotplugOperation {
+    Open {
+        slot: usize,
+        entry: usb::UsbDeviceEntry,
+        hook: Option<fn(&'static str)>,
+        bindings: usb_hid::HidButtonBindings,
+        keyboards: bool,
+    },
+    Close {
+        slot: usize,
+        fd: i32,
+    },
+}
+
+/// Return this to the issuing manager even if probing or closing failed.
+pub struct UsbHotplugCompletion(UsbHotplugResult);
+enum UsbHotplugResult {
+    Open {
+        slot: usize,
+        entry: usb::UsbDeviceEntry,
+        device: UsbControllerDevice,
+        error: Option<ControllerError>,
+    },
+    Close {
+        slot: usize,
+        code: i32,
+    },
+}
+impl UsbHotplugJob {
+    /// May block in IOS. Does not borrow the manager or use report DMA slots.
+    pub fn run(self) -> UsbHotplugCompletion {
+        UsbHotplugCompletion(match self.0 {
+            UsbHotplugOperation::Open {
+                slot,
+                entry,
+                hook,
+                bindings,
+                keyboards,
+            } => {
+                let mut device = UsbControllerDevice::empty(slot);
+                let error =
+                    open_usb_controller(&mut device, &entry, hook, bindings, keyboards).err();
+                UsbHotplugResult::Open {
+                    slot,
+                    entry,
+                    device,
+                    error,
+                }
+            }
+            UsbHotplugOperation::Close { slot, fd } => UsbHotplugResult::Close {
+                slot,
+                code: close_usb_controller(fd),
+            },
+        })
+    }
+}
+
+fn close_usb_controller(mut fd: i32) -> i32 {
+    // A V5 ID is not an IOS file descriptor. Release via the shared host even
+    // after unplug, when a live-device lookup can no longer identify it.
+    if usb::can_cancel_interrupt_in(fd) {
+        unsafe { usb::release_v5_device(fd) }
+    } else {
+        unsafe { usb::close_device(&mut fd) }
+    }
+}
+
+fn usb_entry_identity(entry: &usb::UsbDeviceEntry) -> UsbHotplugIdentity {
+    UsbHotplugIdentity {
+        device_id: entry.device_id,
+        vid: entry.vid,
+        pid: entry.pid,
+        token: entry.token,
+    }
+}
+
 struct UsbControllerBus {
     enabled: bool,
     initialized: bool,
     external_discovery: bool,
     discovery_entries: [usb::UsbDeviceEntry; 8],
     discovery_count: Option<usize>,
+    offload_hotplug: bool,
+    hotplug_gate: UsbHotplugGate,
+    hotplug_entries: [usb::UsbDeviceEntry; 8],
+    hotplug_cursor: usize,
+    hotplug_count: usize,
+    next_close_slot: usize,
+    close_failed: bool,
     boot_keyboards_enabled: bool,
     closing: bool,
     startup_hook: Option<fn(&'static str)>,
@@ -283,6 +371,18 @@ impl UsbControllerBus {
                 token: 0,
             }; 8],
             discovery_count: None,
+            offload_hotplug: false,
+            hotplug_gate: UsbHotplugGate::new(),
+            hotplug_entries: [usb::UsbDeviceEntry {
+                device_id: 0,
+                vid: 0,
+                pid: 0,
+                token: 0,
+            }; 8],
+            hotplug_cursor: 0,
+            hotplug_count: 0,
+            next_close_slot: 0,
+            close_failed: false,
             boot_keyboards_enabled: false,
             closing: false,
             startup_hook: None,
@@ -329,7 +429,14 @@ impl UsbControllerBus {
         if self.external_discovery {
             if let Some(count) = self.discovery_count.take() {
                 let entries = self.discovery_entries;
-                self.reconcile(&entries[..count]);
+                if self.offload_hotplug {
+                    self.hotplug_entries = entries;
+                    self.hotplug_count = count;
+                    self.hotplug_cursor = 0;
+                    self.retire_missing(&entries[..count]);
+                } else {
+                    self.reconcile(&entries[..count]);
+                }
             }
             return;
         }
@@ -376,59 +483,147 @@ impl UsbControllerBus {
         self.reconcile(&entries[..count]);
     }
 
-    fn reconcile(&mut self, entries: &[usb::UsbDeviceEntry]) {
+    fn retire_missing(&mut self, entries: &[usb::UsbDeviceEntry]) {
         for (slot, device) in self.devices.iter_mut().enumerate() {
             if device.connected
                 && !entries.iter().any(|entry| {
                     entry.device_id == device.device_id
                         && entry.vid == device.vid
                         && entry.pid == device.pid
+                        && entry.token == device.discovery_token
                 })
             {
                 device.retire();
                 self.reset_reasons[slot] = Some(ResetReason::Disconnected);
             }
         }
-        for entry in entries {
-            if self
-                .devices
-                .iter()
-                .any(|device| usb_device_id_is_owned(device.fd, device.device_id, entry.device_id))
-            {
-                continue;
+    }
+
+    fn open_job(&self, entry: usb::UsbDeviceEntry) -> Option<UsbHotplugJob> {
+        if self
+            .devices
+            .iter()
+            .any(|device| usb_device_id_is_owned(device.fd, device.device_id, entry.device_id))
+        {
+            return None;
+        }
+        let slot = self.devices.iter().enumerate().position(|(slot, device)| {
+            !device.connected && device.fd < 0 && usb_report_slots_idle(slot)
+        })?;
+        let bindings = self
+            .profiles
+            .iter()
+            .find(|profile| profile.vid == entry.vid && profile.pid == entry.pid)
+            .map(|profile| profile.bindings)
+            .unwrap_or_else(usb_hid::HidButtonBindings::empty);
+        Some(UsbHotplugJob(UsbHotplugOperation::Open {
+            slot,
+            entry,
+            // The legacy diagnostic hook may paint VI from the frame thread.
+            hook: if self.offload_hotplug {
+                None
+            } else {
+                self.startup_hook
+            },
+            bindings,
+            keyboards: self.boot_keyboards_enabled,
+        }))
+    }
+
+    fn reconcile(&mut self, entries: &[usb::UsbDeviceEntry]) {
+        self.retire_missing(entries);
+        for &entry in entries {
+            if let Some(job) = self.open_job(entry) {
+                self.finish_hotplug(job.run());
             }
+        }
+    }
 
-            let Some(slot) = self.devices.iter().enumerate().position(|(slot, device)| {
-                !device.connected
-                    && device.fd < 0
-                    && USB_READ_SLOTS[slot].completion.is_idle()
-                    && USB_WRITE_SLOTS[slot].completion.is_idle()
-            }) else {
-                break;
-            };
+    fn next_hotplug(&mut self) -> Option<UsbHotplugJob> {
+        if !self.offload_hotplug || !self.hotplug_gate.is_idle() || (!self.enabled && !self.closing)
+        {
+            return None;
+        }
+        // A failed close must not starve other devices.
+        let job = if self.close_failed {
+            self.next_open_job().or_else(|| self.next_close_job())
+        } else {
+            self.next_close_job().or_else(|| self.next_open_job())
+        }?;
+        self.hotplug_gate.reserve();
+        Some(job)
+    }
 
-            let mut device = UsbControllerDevice::empty(slot);
-            let bindings = self
-                .profiles
-                .iter()
-                .find(|profile| profile.vid == entry.vid && profile.pid == entry.pid)
-                .map(|profile| profile.bindings)
-                .unwrap_or_else(usb_hid::HidButtonBindings::empty);
-            match open_usb_controller(
-                &mut device,
+    fn next_open_job(&mut self) -> Option<UsbHotplugJob> {
+        if self.enabled && self.hotplug_gate.allows_open() {
+            while self.hotplug_cursor < self.hotplug_count {
+                let entry = self.hotplug_entries[self.hotplug_cursor];
+                self.hotplug_cursor += 1;
+                if let Some(job) = self.open_job(entry) {
+                    return Some(job);
+                }
+            }
+        }
+        None
+    }
+
+    fn next_close_job(&mut self) -> Option<UsbHotplugJob> {
+        // Main cannot resubmit to retired devices; wait for both late callbacks.
+        let slot = (0..MAX_USB_CONTROLLERS)
+            .map(|offset| (self.next_close_slot + offset) % MAX_USB_CONTROLLERS)
+            .find(|slot| {
+                let device = &self.devices[*slot];
+                !device.connected && device.fd >= 0 && usb_report_slots_idle(*slot)
+            })?;
+        self.next_close_slot = (slot + 1) % MAX_USB_CONTROLLERS;
+        Some(UsbHotplugJob(UsbHotplugOperation::Close {
+            slot,
+            fd: self.devices[slot].fd,
+        }))
+    }
+
+    fn finish_hotplug(&mut self, result: UsbHotplugCompletion) {
+        self.hotplug_gate.complete();
+        match result.0 {
+            UsbHotplugResult::Open {
+                slot,
                 entry,
-                self.startup_hook,
-                bindings,
-                self.boot_keyboards_enabled,
-            ) {
-                Ok(()) => {
-                    self.devices[slot] = device;
+                mut device,
+                error,
+            } => {
+                let latest = if let Some(count) = self.discovery_count {
+                    &self.discovery_entries[..count]
+                } else {
+                    &self.hotplug_entries[..self.hotplug_count]
+                };
+                if self.offload_hotplug
+                    && !self.hotplug_gate.adopt_open(
+                        self.enabled,
+                        usb_entry_identity(&entry),
+                        latest.iter().map(usb_entry_identity),
+                    )
+                {
+                    device.retire();
                 }
-                Err(error) => {
+                if let Some(error) = error {
                     self.errors[slot] = Some(error);
-                    // A failed open still owns its descriptor until close succeeds.
-                    self.devices[slot] = device;
                 }
+                if self.offload_hotplug
+                    && device.connected
+                    && let Some(decoder) = device.hid_decoder.as_mut()
+                    && let Some(profile) = self
+                        .profiles
+                        .iter()
+                        .find(|profile| profile.vid == entry.vid && profile.pid == entry.pid)
+                {
+                    decoder.replace_bindings(profile.bindings);
+                }
+                // Even a failed or stale probe may own a real handle.
+                self.devices[slot] = device;
+            }
+            UsbHotplugResult::Close { slot, code } => {
+                self.close_failed = code != usb::USB_OK;
+                record_usb_close(&mut self.devices[slot], &mut self.errors[slot], slot, code);
             }
         }
     }
@@ -754,27 +949,13 @@ impl UsbControllerBus {
             if !device.connected {
                 // Never reuse a retired descriptor or IOS-owned buffer. A late
                 // completion is drained above before close/reuse is permitted.
-                if device.fd >= 0 && read.completion.is_idle() && write.completion.is_idle() {
-                    let code = if device.boot_keyboard {
-                        unsafe { usb::release_v5_device(device.fd) }
-                    } else {
-                        unsafe { usb::close_device(&mut device.fd) }
-                    };
-                    if code != usb::USB_OK {
-                        if let Some(error) = self.errors[slot].as_mut() {
-                            error.cleanup_code = Some(code);
-                        } else {
-                            self.errors[slot] = Some(ControllerError {
-                                cleanup_code: Some(code),
-                                ..usb_error(slot, "USB close", InputFailure::Source(code))
-                            });
-                        }
-                    } else {
-                        if let Some(error) = self.errors[slot].as_mut() {
-                            error.cleanup_code = None;
-                        }
-                        *device = UsbControllerDevice::empty(slot);
-                    }
+                if !self.offload_hotplug
+                    && device.fd >= 0
+                    && read.completion.is_idle()
+                    && write.completion.is_idle()
+                {
+                    let code = close_usb_controller(device.fd);
+                    record_usb_close(device, &mut self.errors[slot], slot, code);
                 }
                 continue;
             }
@@ -808,6 +989,28 @@ impl UsbControllerBus {
                 device.retire();
             }
         }
+    }
+}
+
+fn usb_report_slots_idle(slot: usize) -> bool {
+    USB_READ_SLOTS[slot].completion.is_idle() && USB_WRITE_SLOTS[slot].completion.is_idle()
+}
+
+fn record_usb_close(
+    device: &mut UsbControllerDevice,
+    error: &mut Option<ControllerError>,
+    slot: usize,
+    code: i32,
+) {
+    if code == usb::USB_OK {
+        if let Some(error) = error {
+            error.cleanup_code = None;
+        }
+        *device = UsbControllerDevice::empty(slot);
+    } else {
+        let error =
+            error.get_or_insert_with(|| usb_error(slot, "USB close", InputFailure::Source(code)));
+        error.cleanup_code = Some(code);
     }
 }
 
@@ -1305,6 +1508,41 @@ impl ControllerManager {
         self.usb.external_discovery = true;
     }
 
+    /// Offload probe/close and retain frame-thread report ownership.
+    ///
+    /// # Safety
+    /// Run every job exactly once on one worker and return the result before
+    /// destroying the manager or replacing the executing code. Keep the worker
+    /// alive during shutdown until all outstanding jobs have been collected.
+    pub unsafe fn use_external_usb_hotplug_worker(&mut self) {
+        self.use_external_usb_discovery();
+        self.usb.offload_hotplug = true;
+    }
+
+    pub fn take_usb_hotplug_job(&mut self) -> Option<UsbHotplugJob> {
+        self.usb.next_hotplug()
+    }
+
+    /// # Safety
+    /// Only pass the result of the operation issued by this manager.
+    pub unsafe fn finish_usb_hotplug_job(&mut self, result: UsbHotplugCompletion) {
+        self.usb.finish_hotplug(result);
+    }
+
+    /// Stop opening devices while continuing to drain retired handles.
+    pub fn pause_usb_hotplug(&mut self, pause: bool) {
+        self.usb.hotplug_gate.pause(pause);
+        if pause {
+            self.clear_usb_discovery();
+            self.usb.hotplug_cursor = 0;
+            self.usb.hotplug_count = 0;
+        }
+    }
+
+    pub fn usb_hotplug_idle(&self) -> bool {
+        self.usb.hotplug_gate.is_idle()
+    }
+
     /// Publish one successful device-list sample. A missing sample is not an
     /// empty list; do not call this method for a busy or failed enumeration.
     pub fn publish_usb_discovery(&mut self, entries: &[usb::UsbDeviceEntry]) {
@@ -1361,7 +1599,9 @@ impl ControllerManager {
                 device.keyboard_cancel_started = result >= 0;
             }
             if read.completion.is_idle() && cancel.completion.is_idle() {
-                if unsafe { usb::release_v5_device(device.fd) } == usb::USB_OK {
+                if self.usb.offload_hotplug {
+                    done = false;
+                } else if close_usb_controller(device.fd) == usb::USB_OK {
                     *device = UsbControllerDevice::empty(slot);
                 } else {
                     done = false;
@@ -1434,11 +1674,12 @@ impl ControllerManager {
         {
             return Err(*error);
         }
-        let pending = self.usb.devices.iter().enumerate().any(|(slot, device)| {
-            device.fd >= 0
-                || !USB_READ_SLOTS[slot].completion.is_idle()
-                || !USB_WRITE_SLOTS[slot].completion.is_idle()
-        });
+        let pending = !self.usb.hotplug_gate.is_idle()
+            || self.usb.devices.iter().enumerate().any(|(slot, device)| {
+                device.fd >= 0
+                    || !USB_READ_SLOTS[slot].completion.is_idle()
+                    || !USB_WRITE_SLOTS[slot].completion.is_idle()
+            });
         if pending {
             return Ok(false);
         }
@@ -1515,11 +1756,11 @@ impl ControllerManager {
             if !write.completion.is_idle() {
                 continue;
             }
-            let mut fd = USB_RETIREMENT_FDS[slot].load(Ordering::Acquire);
+            let fd = USB_RETIREMENT_FDS[slot].load(Ordering::Acquire);
             if fd < 0 {
                 continue;
             }
-            let code = unsafe { usb::close_device(&mut fd) };
+            let code = close_usb_controller(fd);
             if code == usb::USB_OK {
                 USB_RETIREMENT_FDS[slot].store(-1, Ordering::Release);
                 if self.usb.errors[slot]
@@ -2967,6 +3208,7 @@ fn open_usb_controller(
         return Err(usb_error(slot, "USB open", InputFailure::Source(code)));
     }
     device.device_id = entry.device_id;
+    device.discovery_token = entry.token;
     device.vid = entry.vid;
     device.pid = entry.pid;
     device.gc_adapter = entry.vid == 0x057e && entry.pid == 0x0337;

@@ -69,6 +69,11 @@ impl WiiHidHost {
     pub fn set_saved_wii_remotes(&mut self, addresses: &[BluetoothAddress]) {
         self.protocol.set_saved_wii_remotes(addresses);
     }
+    /// Set preferred Wii channels and the reserved Board address from SYSCONF.
+    pub fn set_saved_wii_slots(&mut self, active: [BluetoothAddress; 4], board: BluetoothAddress) {
+        self.protocol.set_saved_wii_slots(active, board);
+    }
+
     /// Load a paired controller key from the platform's persistent store.
     pub fn load_link_key(&mut self, address: BluetoothAddress, key: [u8; 16]) {
         self.protocol.load_link_key(address, key);
@@ -336,7 +341,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod link_tests {
     use super::WiiHidHost;
 
     #[test]

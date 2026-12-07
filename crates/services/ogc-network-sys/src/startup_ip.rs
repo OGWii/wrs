@@ -33,21 +33,15 @@ pub(super) fn retry_network_ip(
 
 pub(super) fn startup_network_ip(
     timeout_error: i32,
-    mut startup: impl FnMut() -> Result<i32, i32>,
-    mut query: impl FnMut() -> Result<i32, i32>,
+    startup: impl FnOnce() -> Result<i32, i32>,
+    query: impl FnMut() -> Result<i32, i32>,
     wait: impl FnMut(),
 ) -> Result<i32, i32> {
-    retry_network_ip(
-        timeout_error,
-        || {
-            let result = startup()?;
-            if result < 0 {
-                return Err(result);
-            }
-            query()
-        },
-        wait,
-    )
+    let result = startup()?;
+    if result < 0 {
+        return Err(result);
+    }
+    retry_network_ip(timeout_error, query, wait)
 }
 
 #[cfg(test)]
@@ -101,7 +95,30 @@ mod tests {
             ),
             Ok(address)
         );
-        assert_eq!((queries, startups, waits), (3, 3, 2));
+        assert_eq!((queries, startups, waits), (3, 1, 2));
+    }
+
+    #[test]
+    fn cancellation_while_waiting_for_dhcp_does_not_restart_sockets() {
+        use core::cell::Cell;
+
+        let cancelled = Cell::new(false);
+        let mut startups = 0;
+        let mut queries = 0;
+        let result = startup_network_ip(
+            -110,
+            || {
+                startups += 1;
+                Ok(0)
+            },
+            || {
+                queries += 1;
+                if cancelled.get() { Err(-100) } else { Ok(0) }
+            },
+            || cancelled.set(true),
+        );
+        assert_eq!(result, Err(-100));
+        assert_eq!((startups, queries), (1, 2));
     }
 
     #[test]

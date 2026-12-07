@@ -25,6 +25,12 @@ pub fn run(logger: &mut ProbeLogger) {
     {
         probe_disabled_discovery(logger);
         let [bounded, unchanged, rejected] = wpad::dolphin_probe_registration_records();
+        ogc_system::report(format_args!(
+            "SDK_WPAD_PARITY saved_slots={} duplicate_unchanged={} corrupt_rejected={}\n",
+            u8::from(bounded),
+            u8::from(unchanged),
+            u8::from(rejected),
+        ));
         logger.record(
             "WPAD permanent roster bounds and preserves active slots",
             bounded,
@@ -176,12 +182,37 @@ pub fn run(logger: &mut ProbeLogger) {
 
 #[cfg(feature = "dolphin-automation")]
 fn probe_event_buffer_queue(logger: &mut ProbeLogger) {
+    // Channel 0 has an installed caller buffer from the argument guard.
+    let channel = wpad::WPAD_CHAN_3;
+    let mut event = wpad::WpadData::default();
+    let sequence_ok = (1..=17).all(|buttons| {
+        wpad::dolphin_probe_push_buttons(channel, buttons) == wpad::WPAD_ERR_NONE as i32
+    });
+    let dropped = wpad::dropped_events(channel);
+    let ordered = (2..=17).all(|buttons| {
+        (unsafe { wpad::read_event(channel, &mut event) }) == wpad::WPAD_ERR_NONE as i32
+            && event.btns_h == buttons
+    });
+    let ring_ok = sequence_ok
+        && dropped == 1
+        && ordered
+        && unsafe { wpad::read_event(channel, &mut event) } == wpad::WPAD_ERR_QUEUE_EMPTY as i32;
+    logger.record(
+        "WPAD default queue retains newest sixteen reports in order",
+        ring_ok,
+    );
+    ogc_system::report(format_args!(
+        "SDK_WPAD_PARITY default_ring={} dropped={}\n",
+        u8::from(ring_ok),
+        dropped,
+    ));
+
     let channel = wpad::WPAD_CHAN_0;
-    let mut buffer = [wpad::WpadData::default(); 1];
-    let configured = unsafe { wpad::set_event_bufs(channel, buffer.as_mut_ptr(), 1) };
+    // WPAD retains this pointer; use the existing static probe buffer.
+    let buffer = core::ptr::addr_of_mut!(EVENT_BUFFER).cast::<wpad::WpadData>();
+    let configured = unsafe { wpad::set_event_bufs(channel, buffer, 1) };
     let first = wpad::dolphin_probe_push_buttons(channel, wpad::WPAD_BUTTON_A);
     let second = wpad::dolphin_probe_push_buttons(channel, wpad::WPAD_BUTTON_B);
-    let mut event = wpad::WpadData::default();
     let read = unsafe { wpad::read_event(channel, &mut event) };
     logger.record(
         "WPAD caller event buffer receives latest queued event",

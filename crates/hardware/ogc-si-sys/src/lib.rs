@@ -1118,8 +1118,16 @@ pub fn set_sampling_rate(samplingrate: u32) {
         SI_SAMPLING_RATE = sr;
     }
     let (line, cnt) = tv_xy()[sr as usize];
-    let div = if unsafe { read(54) } & 1 != 0 { 2 } else { 1 };
-    set_xy(line * div, cnt);
+    let progressive = ogc_video::sys::get_video_scan_mode() == 2;
+    set_xy(sampling_line(line, progressive), cnt);
+}
+
+fn sampling_line(line: u16, progressive: bool) -> u16 {
+    if progressive { line * 2 } else { line }
+}
+
+extern "C" fn refresh_sampling_at_vi_commit() {
+    refresh_sampling_rate();
 }
 
 pub fn refresh_sampling_rate() {
@@ -1491,6 +1499,7 @@ pub fn init() {
         SI_CHANNEL_BUSY = [false; 4];
         SI_ACTIVE = SiPacket::empty();
         SI_QUEUED = [SiPacket::empty(); 4];
+        ogc_video::sys::register_si_sampling_refresh(refresh_sampling_at_vi_commit);
         set_sampling_rate(0);
         while read(13) & 1 != 0 {}
         write(13, 0x8000_0000);
@@ -1526,6 +1535,13 @@ pub unsafe fn swap_wireless_id_accessors(
 #[cfg(all(test, target_arch = "powerpc"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progressive_scan_doubles_sampling_line_without_changing_base() {
+        assert_eq!(sampling_line(0x00f6, false), 0x00f6);
+        assert_eq!(sampling_line(0x00f6, true), 0x01ec);
+        assert_eq!(sampling_line(0x0128, true), 0x0250);
+    }
 
     #[test]
     fn queued_si_packets_follow_round_robin_and_wait_for_deadline() {

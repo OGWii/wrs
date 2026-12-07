@@ -1,4 +1,28 @@
 //! Shared startup, presence and failure cleanup used by FAT mounts.
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Excludes lifecycle transitions while a medium callback owns its transport.
+pub(crate) struct MediaGate(AtomicBool);
+pub(crate) struct MediaGuard<'a>(&'a MediaGate);
+
+impl MediaGate {
+    pub(crate) const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+    pub(crate) fn try_enter(&self) -> Option<MediaGuard<'_>> {
+        self.0
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| MediaGuard(self))
+    }
+}
+
+impl Drop for MediaGuard<'_> {
+    fn drop(&mut self) {
+        self.0.0.store(false, Ordering::Release);
+    }
+}
+
 pub(crate) fn check_device_presence<E>(
     mounted: bool,
     startup: impl FnOnce() -> bool,
@@ -18,6 +42,29 @@ pub(crate) fn check_device_presence<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
+    #[test]
+    fn held_media_callback_excludes_shutdown_and_remount() {
+        use self::std::{sync::mpsc, thread};
+        let gate = MediaGate::new();
+        let (started, start_wait) = mpsc::channel();
+        let (release, release_wait) = mpsc::channel();
+        thread::scope(|scope| {
+            let gate = &gate;
+            scope.spawn(move || {
+                let _callback = gate.try_enter().unwrap();
+                started.send(()).unwrap();
+                release_wait.recv().unwrap();
+            });
+            start_wait.recv().unwrap();
+            assert!(gate.try_enter().is_none());
+            release.send(()).unwrap();
+        });
+        let shutdown = gate.try_enter().unwrap();
+        assert!(gate.try_enter().is_none());
+        drop(shutdown);
+        assert!(gate.try_enter().is_some());
+    }
     #[test]
     fn absent_media_releases_a_started_device() {
         let mut stopped = false;

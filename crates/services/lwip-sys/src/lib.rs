@@ -1223,6 +1223,9 @@ mod wii_backend {
         exceptset: *mut FdSet,
         timeout: *mut TimeVal,
     ) -> i32 {
+        if maxfdp1 > FD_SETSIZE as i32 {
+            return -EINVAL;
+        }
         unsafe {
             let mut sds = [PollFd {
                 fd: -1,
@@ -1265,6 +1268,7 @@ mod wii_backend {
                 return ret;
             }
 
+            let mut ready = 0;
             {
                 if !readset.is_null() {
                     ptr::write_bytes(readset.cast::<u8>(), 0, size_of::<FdSet>());
@@ -1275,25 +1279,29 @@ mod wii_backend {
                 if !exceptset.is_null() {
                     ptr::write_bytes(exceptset.cast::<u8>(), 0, size_of::<FdSet>());
                 }
-                for entry in sds.iter().take(count) {
-                    if entry.fd < 0 {
-                        continue;
-                    }
-                    let fd = entry.fd as usize;
-                    if !readset.is_null() && (entry.revents & POLLIN) != 0 {
-                        (*readset).fd_bits[fd / 8] |= 1 << (fd & 7);
-                    }
-                    if !writeset.is_null() && (entry.revents & POLLOUT) != 0 {
-                        (*writeset).fd_bits[fd / 8] |= 1 << (fd & 7);
-                    }
-                    if !exceptset.is_null() && (entry.revents & (POLLERR | POLLPRI | POLLHUP)) != 0
-                    {
-                        (*exceptset).fd_bits[fd / 8] |= 1 << (fd & 7);
+                if ret > 0 {
+                    // poll counts descriptors; select counts each ready set bit.
+                    let sets = [
+                        (readset, POLLIN, POLLIN),
+                        (writeset, POLLOUT, POLLOUT),
+                        (exceptset, POLLPRI, POLLERR | POLLPRI | POLLHUP),
+                    ];
+                    for entry in &sds[..count] {
+                        let fd = entry.fd as usize;
+                        for (set, interest, result) in sets {
+                            if !set.is_null()
+                                && entry.events & interest != 0
+                                && entry.revents & result != 0
+                            {
+                                (*set).fd_bits[fd / 8] |= 1 << (fd & 7);
+                                ready += 1;
+                            }
+                        }
                     }
                 }
             }
 
-            ret
+            ready
         }
     }
 

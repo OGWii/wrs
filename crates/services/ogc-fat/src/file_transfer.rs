@@ -31,6 +31,57 @@ pub fn transfer<E>(
     Ok(completed)
 }
 
+const READ_DMA_BYTES: usize = 4096;
+
+#[repr(align(32))]
+struct ReadDma([u8; READ_DMA_BYTES]);
+
+/// Synchronous batch scratch never aliases the caller, including failed DMA.
+pub(crate) struct ReadBatch {
+    dma: ReadDma,
+    single_sector_only: bool,
+}
+
+impl ReadBatch {
+    pub(crate) fn new() -> Self {
+        Self {
+            dma: ReadDma([0; READ_DMA_BYTES]),
+            single_sector_only: false,
+        }
+    }
+
+    pub(crate) fn read<E>(
+        &mut self,
+        output: &mut [u8],
+        sector_offset: usize,
+        sector_bytes: usize,
+        sectors_left: usize,
+        mut read: impl FnMut(usize, &mut [u8]) -> Result<(), E>,
+        retry_single: impl FnOnce(&E) -> bool,
+    ) -> Result<usize, E> {
+        let mut count = 1;
+        if sector_offset == 0 && !self.single_sector_only {
+            count = (output.len() / sector_bytes)
+                .min(sectors_left)
+                .min(READ_DMA_BYTES / sector_bytes)
+                .max(1);
+        }
+        if let Err(error) = read(count, &mut self.dma.0[..count * sector_bytes]) {
+            if count == 1 || !retry_single(&error) {
+                return Err(error);
+            }
+            // A failed batch reports no valid prefix. Recover it with single
+            // reads and don't repeatedly attempt the same unsupported batch.
+            self.single_sector_only = true;
+            count = 1;
+            read(count, &mut self.dma.0[..sector_bytes])?;
+        }
+        let copied = output.len().min(count * sector_bytes - sector_offset);
+        output[..copied].copy_from_slice(&self.dma.0[sector_offset..sector_offset + copied]);
+        Ok(copied)
+    }
+}
+
 /// Clear dirty state only after metadata and transport operations complete.
 pub fn flush<E>(
     dirty: &mut u32,
@@ -75,6 +126,108 @@ pub fn allocation<T, E>(
 #[cfg(test)]
 mod tests {
     use super::{allocation, close, flush, transfer};
+    #[test]
+    fn batched_read_counts_clusters_and_partial_edges() {
+        extern crate alloc;
+        let mut calls = alloc::vec::Vec::new();
+        let mut dma = super::ReadBatch::new();
+        let mut out = [0; 17 * 512];
+        let mut cursor = 1;
+        assert_eq!(
+            transfer(out.len(), -1, &mut None, |done| {
+                let logical = cursor / 512;
+                let (lba, left) = if logical < 10 {
+                    (30 + logical, 10 - logical)
+                } else {
+                    (77 + logical - 10, 20 - logical)
+                };
+                let n = dma.read(
+                    &mut out[done..],
+                    cursor % 512,
+                    512,
+                    left,
+                    |count, dst| {
+                        assert_eq!(dst.as_ptr() as usize % 32, 0);
+                        calls.push((lba, count));
+                        for (i, block) in dst.chunks_exact_mut(512).enumerate() {
+                            block.fill((lba + i) as u8);
+                        }
+                        Ok(())
+                    },
+                    |_: &i32| false,
+                )?;
+                cursor += n;
+                Ok(n)
+            }),
+            Ok(out.len())
+        );
+        assert_eq!(calls, [(30, 1), (31, 8), (39, 1), (77, 7), (84, 1)]);
+        for (i, &byte) in out.iter().enumerate() {
+            let sector = (i + 1) / 512;
+            assert_eq!(
+                byte,
+                if sector < 10 {
+                    (30 + sector) as u8
+                } else {
+                    (77 + sector - 10) as u8
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn failed_batch_falls_back_without_exposing_failed_dma() {
+        extern crate alloc;
+        let mut calls = alloc::vec::Vec::new();
+        let mut dma = super::ReadBatch::new();
+        let mut out = [0xcc; 4096];
+        let mut error = None;
+        assert_eq!(
+            transfer(out.len(), -1, &mut error, |done| {
+                dma.read(
+                    &mut out[done..],
+                    0,
+                    512,
+                    8 - done / 512,
+                    |count, dst| {
+                        calls.push(count);
+                        dst.fill(0xa5);
+                        if count > 1 || done >= 1024 {
+                            Err(-1)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    |e| *e == -1,
+                )
+            }),
+            Ok(1024)
+        );
+        assert_eq!(error, Some(-1));
+        assert_eq!(calls, [8, 1, 1, 1]);
+        assert!(out[..1024].iter().all(|&byte| byte == 0xa5));
+        assert!(out[1024..].iter().all(|&byte| byte == 0xcc));
+        let mut dma = super::ReadBatch::new();
+        let mut attempts = 0;
+        assert_eq!(
+            dma.read(
+                &mut out[1024..],
+                0,
+                512,
+                6,
+                |_, dst| {
+                    attempts += 1;
+                    dst.fill(0xb6);
+                    Err(-2)
+                },
+                |e| *e == -1
+            ),
+            Err(-2)
+        );
+        assert_eq!(attempts, 1);
+        assert!(out[1024..].iter().all(|&byte| byte == 0xcc));
+    }
+
     #[test]
     fn read_failure_returns_only_completed_bytes_and_cursor() {
         // Explicit controlled medium. The production FAT loop uses this same engine.

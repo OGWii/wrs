@@ -364,6 +364,12 @@ impl UsbHidDecoder {
         bound
     }
 
+    #[cfg(target_arch = "powerpc")]
+    pub(crate) fn replace_bindings(&mut self, bindings: HidButtonBindings) {
+        self.bindings = bindings;
+        self.refresh_buttons();
+    }
+
     pub fn decode(&mut self, bytes: &[u8]) -> Result<(Buttons, Axes), HidError> {
         self.decode_with_controls(bytes)
             .map(|decoded| (decoded.buttons, decoded.axes))

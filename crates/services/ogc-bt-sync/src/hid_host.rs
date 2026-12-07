@@ -275,6 +275,8 @@ enum SearchMode {
 
 // BT.DINF records at most ten registered Remotes and four active Remotes.
 const MAX_SAVED_WII_REMOTES: usize = 14;
+const NATIVE_REMOTE_SLOTS: usize = 4;
+const NATIVE_BOARD_SLOT: usize = NATIVE_REMOTE_SLOTS;
 const EMPTY_ADDRESS: BluetoothAddress = BluetoothAddress::new([0; 6]);
 
 /// One host owns HCI event routing, pairing, channel setup, and HID reports.
@@ -288,6 +290,8 @@ pub struct HidHost {
     local_address: BluetoothAddress,
     keys: [Option<StoredLinkKey>; LINK_KEY_CAPACITY],
     saved_wii_remotes: [BluetoothAddress; MAX_SAVED_WII_REMOTES],
+    saved_active_remotes: [BluetoothAddress; NATIVE_REMOTE_SLOTS],
+    saved_balance_board: BluetoothAddress,
     acl_credits: u16,
     acl_capacity: u16,
     acl_size: usize,
@@ -345,6 +349,8 @@ impl HidHost {
             local_address: BluetoothAddress::new([0; 6]),
             keys: [None; LINK_KEY_CAPACITY],
             saved_wii_remotes: [EMPTY_ADDRESS; MAX_SAVED_WII_REMOTES],
+            saved_active_remotes: [EMPTY_ADDRESS; NATIVE_REMOTE_SLOTS],
+            saved_balance_board: EMPTY_ADDRESS,
             acl_credits: 0,
             acl_capacity: 0,
             acl_size: 0,
@@ -390,15 +396,29 @@ impl HidHost {
     pub fn reset_preserving_keys(&mut self) {
         let keys = self.keys;
         let saved_wii_remotes = self.saved_wii_remotes;
+        let saved_active_remotes = self.saved_active_remotes;
+        let saved_balance_board = self.saved_balance_board;
         *self = Self::new();
         self.keys = keys;
         self.saved_wii_remotes = saved_wii_remotes;
+        self.saved_active_remotes = saved_active_remotes;
+        self.saved_balance_board = saved_balance_board;
     }
     /// Replace saved Wii Remote classification hints. These are not link keys.
     pub fn set_saved_wii_remotes(&mut self, addresses: &[BluetoothAddress]) {
         self.saved_wii_remotes.fill(EMPTY_ADDRESS);
         let count = addresses.len().min(self.saved_wii_remotes.len());
         self.saved_wii_remotes[..count].copy_from_slice(&addresses[..count]);
+    }
+
+    /// Set preferred Wii channels and the reserved Board address from SYSCONF.
+    pub fn set_saved_wii_slots(
+        &mut self,
+        active: [BluetoothAddress; NATIVE_REMOTE_SLOTS],
+        board: BluetoothAddress,
+    ) {
+        self.saved_active_remotes = active;
+        self.saved_balance_board = board;
     }
 
     /// Add a link key loaded from the platform's persistent pairing store.
@@ -851,10 +871,40 @@ impl HidHost {
         if let Some(slot) = self.slot_address(address) {
             return Some(slot);
         }
-        let slot = self.links.iter().position(Option::is_none)?;
+        // Leave all slots available to generic HID unless a Board is configured.
+        let slot = self.links.iter().enumerate().position(|(slot, link)| {
+            link.is_none()
+                && (slot != NATIVE_BOARD_SLOT || self.saved_balance_board == EMPTY_ADDRESS)
+        })?;
         self.links[slot] = Some(Link::new(address, now));
         Some(slot)
     }
+
+    fn allocate_saved_native(
+        &mut self,
+        address: BluetoothAddress,
+        now: u64,
+        board: bool,
+    ) -> Option<usize> {
+        let slot = if board {
+            self.links[NATIVE_BOARD_SLOT]
+                .is_none()
+                .then_some(NATIVE_BOARD_SLOT)
+        } else {
+            self.saved_active_remotes
+                .iter()
+                .position(|&saved| saved == address)
+                .filter(|&slot| self.links[slot].is_none())
+                .or_else(|| {
+                    self.links[..NATIVE_REMOTE_SLOTS]
+                        .iter()
+                        .position(Option::is_none)
+                })
+        }?;
+        self.links[slot] = Some(Link::new(address, now));
+        Some(slot)
+    }
+
     fn request_name(&mut self, address: BluetoothAddress, repetition: u8, clock: u16) {
         let mut params = address.bytes.to_vec();
         params.extend_from_slice(&[repetition, 0]);
@@ -1172,9 +1222,14 @@ impl HidHost {
                 let guest_pairing =
                     self.diagnostic.searching && self.search_mode == SearchMode::WiiGuest;
                 let existing_slot = self.slot_address(address);
+                let saved_board = !guest_pairing
+                    && address != EMPTY_ADDRESS
+                    && address == self.saved_balance_board;
                 let saved_wii_remote = !guest_pairing
                     && address != EMPTY_ADDRESS
-                    && self.saved_wii_remotes.contains(&address);
+                    && (saved_board
+                        || self.saved_active_remotes.contains(&address)
+                        || self.saved_wii_remotes.contains(&address));
                 let acceptable_device = if guest_pairing {
                     // Inquiry results start an outgoing link. Accept a guest
                     // request only when no link for this address is pending.
@@ -1196,7 +1251,15 @@ impl HidHost {
                     link.pairing_candidate.is_some() || link.registered_name.is_some()
                 });
                 let accepted_slot = (link_type == 1 && acceptable_device && !reserved_pairing)
-                    .then(|| existing_slot.or_else(|| self.allocate(address, now)))
+                    .then(|| {
+                        existing_slot.or_else(|| {
+                            if saved_wii_remote {
+                                self.allocate_saved_native(address, now, saved_board)
+                            } else {
+                                self.allocate(address, now)
+                            }
+                        })
+                    })
                     .flatten();
                 if let Some(slot) = accepted_slot {
                     let link = self.links[slot].as_mut().unwrap();
@@ -2663,6 +2726,56 @@ mod tests {
         host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_NEG_REPLY);
         assert_eq!(host.diagnostics().link_key_misses, 1);
+    }
+
+    fn request_inbound(host: &mut HidHost, address: BluetoothAddress) {
+        let mut packet = alloc::vec![0x04, 10];
+        packet.extend_from_slice(&address.bytes);
+        packet.extend_from_slice(&[4, 5, 0, 1]);
+        host.receive_event(&packet, 0);
+    }
+
+    #[test]
+    fn saved_remotes_keep_channels_when_they_connect_in_reverse_order() {
+        let mut host = ready();
+        let one = BluetoothAddress::new([1; 6]);
+        let two = BluetoothAddress::new([2; 6]);
+        host.set_saved_wii_slots([one, two, EMPTY_ADDRESS, EMPTY_ADDRESS], EMPTY_ADDRESS);
+        host.reset_preserving_keys();
+        host.diagnostic.stage = HostStage::Ready;
+        request_inbound(&mut host, two);
+        request_inbound(&mut host, one);
+        assert_eq!(host.slot_address(one), Some(0));
+        assert_eq!(host.slot_address(two), Some(1));
+        assert_eq!(
+            host.links[1].as_ref().unwrap().family,
+            ControllerFamily::WiiRemote
+        );
+        assert!(!host.links[1].as_ref().unwrap().authenticated);
+        assert_eq!(host.hci.len(), 2);
+    }
+
+    #[test]
+    fn saved_channel_falls_back_without_eviction_and_board_is_reserved() {
+        let mut host = ready();
+        let generic = BluetoothAddress::new([1; 6]);
+        let remote = BluetoothAddress::new([2; 6]);
+        let board = BluetoothAddress::new([3; 6]);
+        host.set_saved_wii_slots([remote, EMPTY_ADDRESS, EMPTY_ADDRESS, EMPTY_ADDRESS], board);
+        request_inbound(&mut host, generic);
+        request_inbound(&mut host, remote);
+        request_inbound(&mut host, board);
+        assert_eq!(host.slot_address(generic), Some(0));
+        assert_eq!(host.slot_address(remote), Some(1));
+        assert_eq!(host.slot_address(board), Some(4));
+        let link = host.links[4].as_ref().unwrap();
+        assert_eq!(link.family, ControllerFamily::WiiRemote);
+        assert!(!link.authenticated);
+        let mut other = HidHost::new();
+        other.set_saved_wii_slots([EMPTY_ADDRESS; NATIVE_REMOTE_SLOTS], board);
+        let slots =
+            [7, 8, 9, 10, 11].map(|value| other.allocate(BluetoothAddress::new([value; 6]), 0));
+        assert_eq!(slots, [Some(0), Some(1), Some(2), Some(3), Some(5)]);
     }
 
     #[test]
