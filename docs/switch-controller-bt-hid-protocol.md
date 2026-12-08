@@ -6,8 +6,13 @@ This note summarizes reverse-engineering sources including dekuNukem, Linux `hid
 
 ## Pairing Flow And Link Keys
 
-- Sync button / Bluetooth pairing: Joy-Cons and Switch Pro Controllers enter pairing mode by holding the tiny SYNC button. They appear as `Joy-Con (L)`, `Joy-Con (R)`, or `Pro Controller`. No PIN is normally required; if prompted, common defaults like `0000` or `1234` may work.
-- Manual pairing subcommands: Nintendo controllers support a manual host pair flow through subcommand `0x01`. The host writes its BDADDR and retrieves the controller link key. Sequence: send `0x01 01 [BDADDR]`, wait for ACK, send `0x01 02`, wait for ACK, then send `0x01 03` and read the link key.
+- The SYNC button starts pairing mode. The current legacy Wii path does not
+  guess a PIN and accepts only the selected original left or right Joy-Con.
+- The opt-in SDK session-bond attempt uses Nintendo subcommand `0x01`: action
+  `01` sends the host address, action `02` retrieves the key, and action `03`
+  commits the pairing. The SDK checks the replies before keeping a session
+  key. See [Original Joy-Con pairing](joycon-classic-pairing.md) for the actual
+  Wii test scope and defaults.
 - Switch 2 Joy-Cons: Joy-Con 2 uses Bluetooth Low Energy, not classic HID. It uses a proprietary BLE HID-over-GATT protocol with custom services and packed 12-bit reports. Wii Bluetooth cannot support BLE, so Joy-Con 2 is not expected to work on Wii without different hardware and a BLE stack.
 
 ## L2CAP / HID Connection Sequence

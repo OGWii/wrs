@@ -25,6 +25,9 @@ controllers with Bluetooth Low Energy improvements in its
 The current Rust host's Classic Bluetooth path and its limits are implementation
 facts; they do not establish the transport of the physical model-1708 unit.
 
+For the current Joy-Con implementation and scoped run evidence, see
+[Original Joy-Con pairing](joycon-classic-pairing.md).
+
 ## Test order
 
 1. Photograph the rear label of each Joy-Con. Record the complete model and

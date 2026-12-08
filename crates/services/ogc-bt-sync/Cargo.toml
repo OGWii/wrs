@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+joycon-reconnect-probe = []
 native-radio-diagnostics = []
 
 [dependencies]

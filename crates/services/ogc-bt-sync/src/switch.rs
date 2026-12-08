@@ -5,6 +5,8 @@ pub const SWITCH_HID_INPUT_SUBCOMMAND_ACK: u8 = 0x21;
 pub const SWITCH_HID_INPUT_STANDARD: u8 = 0x30;
 pub const SWITCH_HID_OUTPUT_SUBCOMMAND: u8 = 0x01;
 pub const SWITCH_HID_OUTPUT_RUMBLE_ONLY: u8 = 0x10;
+pub(crate) const SWITCH_SUBCMD_MANUAL_BT_PAIRING: u8 = 0x01;
+const SWITCH_SUBCMD_DEVICE_INFO: u8 = 0x02;
 pub const SWITCH_SUBCMD_SET_REPORT_MODE: u8 = 0x03;
 pub const SWITCH_SUBCMD_LOW_POWER_MODE: u8 = 0x08;
 pub const SWITCH_SUBCMD_SET_PLAYER_LIGHTS: u8 = 0x30;
@@ -100,6 +102,11 @@ pub struct SwitchCalibration {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SwitchSetupStep {
+    DeviceInfo,
+    ManualPair,
+    BondHost,
+    BondKey,
+    BondCommit,
     LowPower,
     ReportMode,
     UserCalibration,
@@ -109,6 +116,8 @@ pub(crate) enum SwitchSetupStep {
 impl SwitchSetupStep {
     pub(crate) fn subcommand(self) -> u8 {
         match self {
+            Self::DeviceInfo => SWITCH_SUBCMD_DEVICE_INFO,
+            Self::ManualPair | Self::BondHost | Self::BondKey | Self::BondCommit => SWITCH_SUBCMD_MANUAL_BT_PAIRING,
             Self::LowPower => SWITCH_SUBCMD_LOW_POWER_MODE,
             Self::ReportMode => SWITCH_SUBCMD_SET_REPORT_MODE,
             Self::UserCalibration | Self::FactoryCalibration => SWITCH_SUBCMD_SPI_FLASH_READ,
@@ -138,6 +147,26 @@ pub enum SwitchSetupProgress {
     Ignored,
 }
 
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct SessionKey([u8; 16]);
+
+impl core::fmt::Debug for SessionKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl SwitchSetupStep {
+    fn bond_action(self) -> Option<u8> {
+        match self {
+            Self::BondHost => Some(1),
+            Self::BondKey => Some(2),
+            Self::BondCommit => Some(3),
+            _ => None,
+        }
+    }
+}
+
 /// Shared Switch initialization state. Bluetooth and USB transports use this
 /// engine so ACK, SPI echo, and calibration rules stay the same.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -148,6 +177,9 @@ pub struct SwitchSetupEngine {
     packet_counter: u8,
     retries: u8,
     calibration: Option<SwitchCalibration>,
+    legacy_joycon: Option<([u8; 6], [u8; 6])>,
+    try_session_bond: bool,
+    session_key: Option<SessionKey>,
 }
 
 impl SwitchSetupEngine {
@@ -159,20 +191,59 @@ impl SwitchSetupEngine {
             packet_counter: 0,
             retries: 0,
             calibration: None,
+            legacy_joycon: None,
+            try_session_bond: false,
+            session_key: None,
         }
+    }
+
+    pub(crate) const fn new_legacy_joycon(
+        is_left: bool, host: [u8; 6], peer: [u8; 6],
+    ) -> Self {
+        let mut setup = Self::new(is_left, !is_left);
+        setup.legacy_joycon = Some((host, peer));
+        setup
+    }
+
+    pub(crate) fn try_session_bond(&mut self) {
+        self.try_session_bond = true;
+    }
+
+    pub(crate) fn bonding(&self) -> bool {
+        self.step.and_then(SwitchSetupStep::bond_action).is_some()
+    }
+
+    pub(crate) fn take_session_key(&mut self) -> Option<[u8; 16]> {
+        self.calibration()?;
+        self.session_key.take().map(|key| key.0)
+    }
+
+    fn fallback_session_bond(&mut self) -> Result<SwitchOutputPacket, SwitchSetupError> {
+        self.session_key = None;
+        self.try_session_bond = false;
+        self.retries = 0;
+        self.queue_step(SwitchSetupStep::ManualPair)
     }
 
     pub fn start(&mut self) -> Result<SwitchOutputPacket, SwitchSetupError> {
         if self.step.is_some() || self.calibration.is_some() {
             return Err(SwitchSetupError::AlreadyStarted);
         }
-        self.queue_step(SwitchSetupStep::LowPower)
+        let first = if self.legacy_joycon.is_some() {
+            SwitchSetupStep::DeviceInfo
+        } else {
+            SwitchSetupStep::LowPower
+        };
+        self.queue_step(first)
     }
 
     /// Retransmit the pending request once after its transport deadline.
     pub fn retry(&mut self) -> Result<SwitchOutputPacket, SwitchSetupError> {
         let step = self.step.ok_or(SwitchSetupError::NotStarted)?;
         if self.retries >= 1 {
+            if self.bonding() {
+                return self.fallback_session_bond();
+            }
             return Err(SwitchSetupError::RetryLimit);
         }
         self.retries += 1;
@@ -206,6 +277,44 @@ impl SwitchSetupEngine {
         if ack.subcommand != step.subcommand() {
             return Ok(SwitchSetupProgress::Ignored);
         }
+        if let Some(action) = step.bond_action() {
+            if !ack.ack {
+                return self.fallback_session_bond().map(SwitchSetupProgress::Send);
+            }
+            // All three actions share a subcommand; ignore delayed echoes.
+            if ack.data.first() != Some(&action) {
+                return Ok(SwitchSetupProgress::Ignored);
+            }
+            self.retries = 0;
+            return match step {
+                SwitchSetupStep::BondHost => {
+                    let (_, peer) = self.legacy_joycon.ok_or(SwitchSetupError::NotStarted)?;
+                    if ack.data.get(1..7) != Some(peer.as_slice()) {
+                        self.fallback_session_bond()
+                    } else {
+                        self.queue_step(SwitchSetupStep::BondKey)
+                    }
+                }
+                SwitchSetupStep::BondKey => {
+                    if let Some(field) = ack.data.get(1..17) {
+                        let mut key = [0; 16];
+                        for (dst, src) in key.iter_mut().zip(field) {
+                            *dst = *src ^ 0xaa;
+                        }
+                        if key == [0; 16] || key == [0xff; 16] {
+                            self.fallback_session_bond()
+                        } else {
+                            self.session_key = Some(SessionKey(key));
+                            self.queue_step(SwitchSetupStep::BondCommit)
+                        }
+                    } else {
+                        self.fallback_session_bond()
+                    }
+                }
+                SwitchSetupStep::BondCommit => self.queue_step(SwitchSetupStep::ReportMode),
+                _ => unreachable!(),
+            }.map(SwitchSetupProgress::Send);
+        }
         if !ack.ack {
             return Err(SwitchSetupError::NegativeAck);
         }
@@ -231,11 +340,35 @@ impl SwitchSetupEngine {
                 }
                 &ack.data[5..expected]
             }
-            SwitchSetupStep::LowPower | SwitchSetupStep::ReportMode => ack.data,
+            SwitchSetupStep::DeviceInfo | SwitchSetupStep::ManualPair
+            | SwitchSetupStep::LowPower | SwitchSetupStep::ReportMode => ack.data,
+            SwitchSetupStep::BondHost | SwitchSetupStep::BondKey | SwitchSetupStep::BondCommit => unreachable!(),
         };
         self.retries = 0;
         match step {
+            SwitchSetupStep::DeviceInfo => {
+                // Both halves return the same device-info structure, with
+                // disjoint controller type IDs. This is a protocol check,
+                // not a claim of authenticated identity.
+                let expected_type = if self.needs_left { 1 } else { 2 };
+                let (_, mut peer) = self.legacy_joycon.ok_or(SwitchSetupError::NotStarted)?;
+                // Device Info reports the address in the opposite byte order to HCI.
+                peer.reverse();
+                if data.len() < 12 || data[2] != expected_type || data[4..10] != peer {
+                    return Err(SwitchSetupError::MalformedAck);
+                }
+                self.queue_step(SwitchSetupStep::LowPower).map(SwitchSetupProgress::Send)
+            }
             SwitchSetupStep::LowPower => self
+                .queue_step(if self.try_session_bond {
+                    SwitchSetupStep::BondHost
+                } else if self.legacy_joycon.is_some() {
+                    SwitchSetupStep::ManualPair
+                } else {
+                    SwitchSetupStep::ReportMode
+                })
+                .map(SwitchSetupProgress::Send),
+            SwitchSetupStep::ManualPair => self
                 .queue_step(SwitchSetupStep::ReportMode)
                 .map(SwitchSetupProgress::Send),
             SwitchSetupStep::ReportMode => self
@@ -256,6 +389,7 @@ impl SwitchSetupEngine {
                     self.finish_ready()
                 }
             }
+            SwitchSetupStep::BondHost | SwitchSetupStep::BondKey | SwitchSetupStep::BondCommit => unreachable!(),
             SwitchSetupStep::FactoryCalibration => {
                 let mut calibration = self
                     .calibration
@@ -283,12 +417,72 @@ impl SwitchSetupEngine {
         Some(packet)
     }
 
+    pub(crate) fn locator_packet(&mut self, mask: u8, active: bool) -> Option<SwitchOutputPacket> {
+        self.calibration()?;
+        // The Joy-Con has no speaker. Mix a 640 Hz component for an audible
+        // buzz and a 160 Hz component for tactile feedback (moderate amplitude).
+        // Linux hid-nintendo's Nintendo rumble encoding: 0x0180 / 0x40,
+        // amplitudes 0x64 / 0x0059, identical in each motor field.
+        let rumble = if active {
+            [0x80, 0x65, 0x40, 0x59, 0x80, 0x65, 0x40, 0x59]
+        } else {
+            SWITCH_NEUTRAL_RUMBLE
+        };
+        let packet = build_switch_subcommand_packet(
+            self.packet_counter,
+            rumble,
+            SWITCH_SUBCMD_SET_PLAYER_LIGHTS,
+            &[mask],
+        )
+        .expect("one-byte Switch player light payload");
+        self.packet_counter = self.packet_counter.wrapping_add(1) & 0x0f;
+        Some(packet)
+    }
+
+    pub(crate) fn enable_vibration(&mut self) -> Option<SwitchOutputPacket> {
+        self.calibration()?;
+        let packet = build_switch_subcommand_packet(
+            self.packet_counter,
+            SWITCH_NEUTRAL_RUMBLE,
+            SWITCH_SUBCMD_ENABLE_RUMBLE,
+            &[1],
+        )
+        .expect("one-byte Switch vibration payload");
+        self.packet_counter = self.packet_counter.wrapping_add(1) & 0x0f;
+        Some(packet)
+    }
+
     fn queue_step(
         &mut self,
         step: SwitchSetupStep,
     ) -> Result<SwitchOutputPacket, SwitchSetupError> {
-        let packet = build_switch_setup_packet(step, self.packet_counter)
-            .ok_or(SwitchSetupError::InvalidCalibration)?;
+        let packet = match step {
+            SwitchSetupStep::BondHost | SwitchSetupStep::BondKey | SwitchSetupStep::BondCommit => {
+                let action = step.bond_action().ok_or(SwitchSetupError::NotStarted)?;
+                let (host, _) = self.legacy_joycon.ok_or(SwitchSetupError::NotStarted)?;
+                let mut payload = [0; 7];
+                payload[0] = action;
+                payload[1..].copy_from_slice(&host);
+                let len = if action == 1 { 7 } else { 1 };
+                build_switch_subcommand_packet(self.packet_counter, SWITCH_NEUTRAL_RUMBLE,
+                    SWITCH_SUBCMD_MANUAL_BT_PAIRING, &payload[..len])
+            }
+            SwitchSetupStep::ManualPair => {
+                // Nintendo's manual Bluetooth pairing command as exercised
+                // by EGC's original Wii driver. No bond key is extracted.
+                let mut payload = [0; 32];
+                payload[0] = 0x04;
+                let (host, _) = self.legacy_joycon.ok_or(SwitchSetupError::NotStarted)?;
+                payload[1..7].copy_from_slice(&host);
+                payload[8] = 0x04;
+                let host_name = b"<Nintendo Switch";
+                payload[9..9 + host_name.len()].copy_from_slice(host_name);
+                build_switch_subcommand_packet(
+                    self.packet_counter, SWITCH_NEUTRAL_RUMBLE, step.subcommand(), &payload
+                )
+            }
+            _ => build_switch_setup_packet(step, self.packet_counter),
+        }.ok_or(SwitchSetupError::InvalidCalibration)?;
         self.packet_counter = self.packet_counter.wrapping_add(1) & 0x0f;
         self.step = Some(step);
         Ok(packet)
@@ -379,6 +573,10 @@ pub(crate) fn build_switch_setup_packet(
     packet_counter: u8,
 ) -> Option<SwitchOutputPacket> {
     match step {
+        SwitchSetupStep::DeviceInfo => build_switch_subcommand_packet(
+            packet_counter, SWITCH_NEUTRAL_RUMBLE, SWITCH_SUBCMD_DEVICE_INFO, &[],
+        ),
+        SwitchSetupStep::ManualPair | SwitchSetupStep::BondHost | SwitchSetupStep::BondKey | SwitchSetupStep::BondCommit => None,
         SwitchSetupStep::LowPower => build_switch_subcommand_packet(
             packet_counter,
             SWITCH_NEUTRAL_RUMBLE,

@@ -1,5 +1,7 @@
 # Controller hardware acceptance
 
+See [Original Joy-Con pairing](joycon-classic-pairing.md) for specific trace hashes and the distinction between first connection, mode selection, and wake.
+
 ## Status and evidence
 
 Hardware acceptance is pending. Host tests and DOL builds do not establish that

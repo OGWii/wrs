@@ -14,6 +14,7 @@ Use this guide to find the current state of the project and the evidence behind 
   links to saved runs.
 - [Architecture](architecture.md) and [crate roles](crate-roles.md) explain the
   workspace boundaries. [API documentation](api.md) describes the API surface.
+- [Original Joy-Con pairing](joycon-classic-pairing.md) covers SDK ownership, grip selection, and the opt-in reconnect probe.
 - [Read-only exFAT](exfat.md) describes the API for sector-zero volumes and
   primary MBR partitions.
 - [License and source notices](source-licenses.md) identify the known upstream

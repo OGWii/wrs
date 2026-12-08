@@ -1158,6 +1158,9 @@ pub struct ControllerManager {
     bluetooth: [BluetoothHidSlot; MAX_BLUETOOTH_HID_CONTROLLERS],
     joycon_pair: [u8; 2],
     joycon_pair_active: bool,
+    joycon_join_chord: bool,
+    switch_player_lights: [Option<(u32, u16, u8)>; MAX_BLUETOOTH_HID_CONTROLLERS],
+    switch_light_retry: [u8; MAX_BLUETOOTH_HID_CONTROLLERS],
     transitions: InputTransitions<MAX_CONTROLLERS>,
     raw_button_transitions:
         RawButtonTransitions<{ MAX_GAMECUBE_CONTROLLERS + MAX_WPAD_CONTROLLERS }>,
@@ -1201,6 +1204,9 @@ impl ControllerManager {
             ],
             joycon_pair: [0, 0],
             joycon_pair_active: false,
+            joycon_join_chord: false,
+            switch_player_lights: [None; MAX_BLUETOOTH_HID_CONTROLLERS],
+            switch_light_retry: [0; MAX_BLUETOOTH_HID_CONTROLLERS],
             transitions: InputTransitions::new(),
             raw_button_transitions: RawButtonTransitions::new(),
             raw_wpad_extension_type: [wpad::WPAD_EXP_NONE as i32; MAX_WPAD_CONTROLLERS],
@@ -2118,6 +2124,7 @@ impl ControllerManager {
         self.collect_usb_snapshot(&mut snapshot, &mut seen);
 
         let active_pair = if wpad_ready {
+            self.process_joycon_join_chord();
             self.active_joycon_pair()
         } else {
             None
@@ -2248,16 +2255,15 @@ impl ControllerManager {
             }
             ControllerSource::BluetoothHid(slot) => self.set_locator_switch(slot, player, active),
             ControllerSource::BluetoothHidPair(left, right) => {
-                if !self.set_locator_switch(left, player, active) {
+                let first = self.set_locator_switch(left, player, active);
+                if active && !first {
                     return false;
                 }
-                if !self.set_locator_switch(right, player, active) {
-                    if active {
-                        let _ = self.set_locator_switch(left, player, false);
-                    }
-                    return false;
+                let second = self.set_locator_switch(right, player, active);
+                if active && !second {
+                    let _ = self.set_locator_switch(left, player, false);
                 }
-                true
+                first && second
             }
             _ => false,
         }
@@ -2274,11 +2280,12 @@ impl ControllerManager {
         } else {
             player_light
         };
-        wpad::bluetooth_switch_player_lights(
+        wpad::bluetooth_switch_locator(
             slot,
             device.generation,
             device.connection_handle,
             mask,
+            active,
         )
     }
 
@@ -2587,6 +2594,72 @@ impl ControllerManager {
         }
     }
 
+    /// Enable L on one left Joy-Con plus R on one right Joy-Con to join them.
+    pub fn enable_joycon_join_chord(&mut self) {
+        self.joycon_join_chord = true;
+    }
+
+    fn process_joycon_join_chord(&mut self) {
+        if !self.joycon_join_chord {
+            return;
+        }
+        if let Some((left, right)) = self.active_joycon_pair() {
+            if [left, right].into_iter().any(|slot| crate::joycon::single_chord(self.bluetooth[slot].state)) {
+                self.clear_joycon_pair();
+            }
+            return;
+        }
+        let states = self.bluetooth.iter().enumerate()
+            .filter(|(_, slot)| slot.connected)
+            .map(|(index, slot)| (index, slot.state));
+        if let Some((left, right)) = crate::joycon::join_chord(states) {
+            self.join_joycon_slots(left, right);
+            if let Some(hook) = self.bluetooth_event_hook {
+                hook("JOY-CON PAIR JOINED");
+            }
+        }
+    }
+
+    /// Send steady lights matching the application's P1–P4 roster, not the
+    /// Bluetooth channel number. Re-submit only when a live assignment changes.
+    pub fn sync_switch_player_lights(&mut self, roster: &[Option<RosterPlayer>; 4]) {
+        self.sync_switch_player_lights_with(roster, wpad::bluetooth_switch_player_lights);
+    }
+
+    fn sync_switch_player_lights_with(
+        &mut self,
+        roster: &[Option<RosterPlayer>; 4],
+        mut submit: impl FnMut(usize, u32, u16, u8) -> bool,
+    ) {
+        let masks = crate::joycon::roster_light_masks::<MAX_BLUETOOTH_HID_CONTROLLERS>(roster);
+        for (slot, mask) in masks.into_iter().enumerate() {
+            let device = &self.bluetooth[slot];
+            let cached = &mut self.switch_player_lights[slot];
+            let retry = &mut self.switch_light_retry[slot];
+            if !device.connected || !device.state.connected || !matches!(device.kind,
+                ControllerKind::JoyConLeft | ControllerKind::JoyConRight | ControllerKind::SwitchPro)
+            {
+                *cached = None;
+                *retry = 0;
+                continue;
+            }
+            let desired = (device.generation, device.connection_handle, mask);
+            if *cached == Some(desired) {
+                continue;
+            }
+            if *retry > 0 {
+                *retry -= 1;
+                continue;
+            }
+            if submit(slot, desired.0, desired.1, desired.2) {
+                *cached = Some(desired);
+            } else {
+                // At normal scan rates this limits retries to about 4 Hz.
+                *retry = 14;
+            }
+        }
+    }
+
     /// Combines one connected Joy-Con L and one connected Joy-Con R into one logical controller.
     pub fn pair_joycons(&mut self) -> bool {
         let Some(left) = self.find_bluetooth_kind(ControllerKind::JoyConLeft) else {
@@ -2595,8 +2668,13 @@ impl ControllerManager {
         let Some(right) = self.find_bluetooth_kind(ControllerKind::JoyConRight) else {
             return false;
         };
+        self.join_joycon_slots(left, right);
+        true
+    }
+
+    fn join_joycon_slots(&mut self, left: usize, right: usize) {
         if self.joycon_pair() == Some((left, right)) {
-            return true;
+            return;
         }
         if self.joycon_pair_active {
             self.clear_joycon_pair();
@@ -2607,7 +2685,6 @@ impl ControllerManager {
         self.reset_input(BT_SLOT_BASE + right, ResetReason::Replaced);
         self.release_player_source(ControllerSource::BluetoothHid(left as u8));
         self.release_player_source(ControllerSource::BluetoothHid(right as u8));
-        true
     }
 
     /// Splits a logical Joy-Con L+R pair back into individual Joy-Con controllers.

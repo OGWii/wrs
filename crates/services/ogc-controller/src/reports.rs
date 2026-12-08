@@ -614,6 +614,30 @@ mod tests {
     }
 
     #[test]
+    fn matching_shoulders_or_triggers_join_but_mixed_reports_do_not() {
+        let sample = |kind, left, right| {
+            let report = [0x30, 0, 0, right, 0, left, 0x00, 0x05, 0xa0, 0x00, 0x03, 0x90];
+            let decoded = map_switch_hid_report_calibrated(
+                kind, &report, asymmetric_switch_calibration(),
+            ).unwrap();
+            crate::ControllerState {
+                connected: true, kind, buttons: decoded.buttons, axes: decoded.axes,
+                ..crate::ControllerState::empty()
+            }
+        };
+        let left = ControllerKind::JoyConLeft;
+        let right = ControllerKind::JoyConRight;
+        assert_eq!(crate::joycon::join_chord([
+            (2, sample(left, 0x40, 0)),
+            (3, sample(right, 0, 0x40)),
+        ].into_iter()), Some((2, 3)));
+        assert_eq!(crate::joycon::join_chord([
+            (2, sample(left, 0x80, 0)),
+            (3, sample(right, 0, 0x40)),
+        ].into_iter()), None);
+    }
+
+    #[test]
     fn detects_switch_controller_names() {
         let class = bt::ClassOfDevice::new([0x08, bt::CLASS_MAJOR_PERIPHERAL, 0x00]);
         assert_eq!(

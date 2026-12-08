@@ -11,8 +11,18 @@ const GUEST_LINK_KEY_LIMIT: usize = 4;
 const LINK_KEY_CAPACITY: usize = REGISTERED_LINK_KEY_LIMIT + GUEST_LINK_KEY_LIMIT;
 const QUEUE_LIMIT: usize = 64;
 const HCI_CONNECTION_ALREADY_EXISTS: u8 = 0x0b;
+const CREATE_CONNECTION_CANCEL: HciOpcode = HciOpcode::new(1, 0x08);
+
+#[derive(Clone, Copy)]
+struct RetiringAcl {
+    address: BluetoothAddress,
+    handle: Option<u16>,
+}
 const COMMAND_TIMEOUT_MS: u64 = 5_000;
 const CONNECT_TIMEOUT_MS: u64 = 20_000;
+// Give a legacy peer a chance to finish pairing or return the radio's
+// own failure. The Bluetooth Core Link Manager response timeout is 30s.
+const LEGACY_PIN_AUTH_GRACE_MS: u64 = 35_000;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum LinkKeyOrigin {
@@ -25,6 +35,14 @@ struct StoredLinkKey {
     address: BluetoothAddress,
     key: [u8; 16],
     origin: LinkKeyOrigin,
+}
+
+#[cfg(feature = "joycon-reconnect-probe")]
+#[derive(Clone, Copy)]
+struct JoyConSessionBond {
+    address: BluetoothAddress,
+    family: ControllerFamily,
+    key: [u8; 16],
 }
 
 fn switch_stick_requirements(family: ControllerFamily) -> (bool, bool) {
@@ -298,6 +316,7 @@ pub struct HostDiagnostics {
     pub last_connection_failure: Option<ConnectionFailure>,
     /// Count only links whose input setup has finished, not raw ACL connections.
     pub ready_connections: u32,
+    pub joycon_session_bonds: u8,
     pub failed_opcode: Option<HciOpcode>,
     pub hci_status: Option<u8>,
     pub simple_pairing: bool,
@@ -362,6 +381,16 @@ enum LinkEncryption {
     Enabled,
 }
 
+// Only a locally initiated, manually started general inquiry on an adapter
+// reporting no SSP can open this Nintendo-specific input setup session. It
+// never upgrades the link's actual Bluetooth authentication state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LegacyJoyCon {
+    None,
+    AwaitName,
+    Setup,
+}
+
 #[derive(Clone)]
 struct Link {
     address: BluetoothAddress,
@@ -370,8 +399,10 @@ struct Link {
     display_name: Option<BluetoothControllerName>,
     failure_recorded: bool,
     duplicate_connection: Option<DuplicateLinkSource>,
+    submitted_acl: Option<HciOpcode>,
     pairing_step: PairingStep,
     pin_reply_acknowledged: bool,
+    legacy_pin_auth_deadline: Option<u64>,
     name_after_acl: Option<(u8, u16)>,
     channels: HidL2capState,
     deadline: u64,
@@ -384,6 +415,7 @@ struct Link {
     registration_write_requested: bool,
     authenticated: bool,
     encryption: LinkEncryption,
+    legacy_joycon: LegacyJoyCon,
     switch_setup: Option<switch::SwitchSetupEngine>,
     switch_setup_deadline: u64,
     assembly: Vec<u8>,
@@ -400,8 +432,10 @@ impl Link {
             display_name: None,
             failure_recorded: false,
             duplicate_connection: None,
+            submitted_acl: None,
             pairing_step: PairingStep::None,
             pin_reply_acknowledged: false,
+            legacy_pin_auth_deadline: None,
             name_after_acl: None,
             channels: HidL2capState::new(),
             deadline: now + CONNECT_TIMEOUT_MS,
@@ -414,6 +448,7 @@ impl Link {
             registration_write_requested: false,
             authenticated: false,
             encryption: LinkEncryption::Legacy,
+            legacy_joycon: LegacyJoyCon::None,
             switch_setup: None,
             switch_setup_deadline: 0,
             assembly: Vec::new(),
@@ -435,10 +470,55 @@ impl Link {
         matches!(self.encryption, LinkEncryption::Legacy | LinkEncryption::Enabled)
     }
 
+    fn is_native_wii_pairing(&self) -> bool {
+        self.family == ControllerFamily::WiiRemote
+            || self.guest_pairing
+            || self.registered_name.is_some()
+    }
+
+    fn awaiting_non_native_legacy_auth(&self) -> bool {
+        self.handle.is_some()
+            && !self.authenticated
+            && self.encryption == LinkEncryption::Legacy
+            && !self.is_native_wii_pairing()
+    }
+
+    fn acknowledge_pin_reply(&mut self, now: u64) {
+        self.pin_reply_acknowledged = true;
+        if self.awaiting_non_native_legacy_auth() {
+            // Only the first matching successful reply extends the deadline.
+            // A repeated PIN prompt must not make the wait unbounded.
+            self.legacy_pin_auth_deadline
+                .get_or_insert_with(|| now.saturating_add(LEGACY_PIN_AUTH_GRACE_MS));
+        }
+    }
+
+    fn connect_deadline(&self) -> u64 {
+        if self.awaiting_non_native_legacy_auth()
+            && let Some(legacy_deadline) = self.legacy_pin_auth_deadline
+        {
+            return self.deadline.max(legacy_deadline);
+        }
+        self.deadline
+    }
+
+    fn complete_authentication(&mut self, now: u64) {
+        // If a peer needed the extra time, leave a normal command window
+        // for HID to start without carrying the whole PIN grace into HID.
+        if now >= self.deadline && self.connect_deadline() > self.deadline {
+            self.deadline = now.saturating_add(COMMAND_TIMEOUT_MS);
+        }
+        self.authenticated = true;
+    }
+
     fn waiting_for(&self) -> ConnectionStage {
         if self.handle.is_none() {
             ConnectionStage::BluetoothLink
-        } else if !self.authenticated || !self.hid_security_satisfied() {
+        } else if self.legacy_joycon == LegacyJoyCon::AwaitName {
+            ConnectionStage::NameLookup
+        } else if (!self.authenticated && self.legacy_joycon != LegacyJoyCon::Setup)
+            || !self.hid_security_satisfied()
+        {
             ConnectionStage::Authentication
         } else if !self.channels.ready() {
             ConnectionStage::InputChannels
@@ -508,12 +588,16 @@ const EMPTY_ADDRESS: BluetoothAddress = BluetoothAddress::new([0; 6]);
 pub struct HidHost {
     diagnostic: HostDiagnostics,
     links: [Option<Link>; HID_SLOTS],
+    retiring_acls: [Option<RetiringAcl>; HID_SLOTS],
     hci: VecDeque<Outgoing>,
     acl: VecDeque<Vec<u8>>,
     events: VecDeque<HidEvent>,
     command: Option<PendingCommand>,
     local_address: BluetoothAddress,
     keys: [Option<StoredLinkKey>; LINK_KEY_CAPACITY],
+    enable_session_bond_probe: bool,
+    #[cfg(feature = "joycon-reconnect-probe")]
+    joycon_bonds: [Option<JoyConSessionBond>; HID_SLOTS],
     saved_wii_remotes: [BluetoothAddress; MAX_SAVED_WII_REMOTES],
     saved_active_remotes: [BluetoothAddress; NATIVE_REMOTE_SLOTS],
     saved_balance_board: BluetoothAddress,
@@ -567,6 +651,7 @@ impl HidHost {
                 connecting_stage: None,
                 last_connection_failure: None,
                 ready_connections: 0,
+                joycon_session_bonds: 0,
                 failed_opcode: None,
                 hci_status: None,
                 simple_pairing: false,
@@ -575,12 +660,16 @@ impl HidHost {
                 local_version_after_patch: None,
             },
             links: core::array::from_fn(|_| None),
+            retiring_acls: [None; HID_SLOTS],
             hci: VecDeque::new(),
             acl: VecDeque::new(),
             events: VecDeque::new(),
             command: None,
             local_address: BluetoothAddress::new([0; 6]),
             keys: [None; LINK_KEY_CAPACITY],
+            enable_session_bond_probe: cfg!(all(feature = "joycon-reconnect-probe", target_arch = "powerpc")),
+            #[cfg(feature = "joycon-reconnect-probe")]
+            joycon_bonds: [None; HID_SLOTS],
             saved_wii_remotes: [EMPTY_ADDRESS; MAX_SAVED_WII_REMOTES],
             saved_active_remotes: [EMPTY_ADDRESS; NATIVE_REMOTE_SLOTS],
             saved_balance_board: EMPTY_ADDRESS,
@@ -605,6 +694,10 @@ impl HidHost {
             general_scan_active: self.general_scan_active(),
             ..self.diagnostic
         };
+        #[cfg(feature = "joycon-reconnect-probe")]
+        {
+            result.joycon_session_bonds = self.joycon_bonds.iter().flatten().count() as u8;
+        }
         for link in self.links.iter().flatten().filter(|link| !link.ready) {
             result.connecting_links += 1;
             if result.connecting_name.is_none()
@@ -717,6 +810,7 @@ impl HidHost {
         self.hci.clear();
         self.acl.clear();
         self.command = None;
+        self.retiring_acls.fill(None);
         for slot in 0..HID_SLOTS {
             self.remove(slot, 0x16);
         }
@@ -848,6 +942,27 @@ impl HidHost {
             }
         }
     }
+    #[cfg(feature = "joycon-reconnect-probe")]
+    fn joycon_session_bond(&self, address: BluetoothAddress) -> Option<JoyConSessionBond> {
+        self.joycon_bonds.iter().flatten().find(|bond| bond.address == address).copied()
+    }
+
+    fn joycon_bond_family(&self, _address: BluetoothAddress) -> Option<ControllerFamily> {
+        #[cfg(feature = "joycon-reconnect-probe")]
+        return self.joycon_session_bond(_address).map(|bond| bond.family);
+        #[cfg(not(feature = "joycon-reconnect-probe"))]
+        None
+    }
+
+    #[cfg(feature = "joycon-reconnect-probe")]
+    fn remember_joycon_session_bond(&mut self, bond: JoyConSessionBond) {
+        let slot = self.joycon_bonds.iter().position(|entry| entry.is_some_and(|b| b.address == bond.address))
+            .or_else(|| self.joycon_bonds.iter().position(Option::is_none));
+        if let Some(slot) = slot {
+            self.joycon_bonds[slot] = Some(bond);
+        }
+    }
+
     fn save_key(&mut self, address: BluetoothAddress, key: [u8; 16], origin: LinkKeyOrigin) {
         let index = self
             .keys
@@ -907,7 +1022,7 @@ impl HidHost {
             }
             if self.links[slot]
                 .as_ref()
-                .is_some_and(|l| !l.ready && now >= l.deadline)
+                .is_some_and(|l| !l.ready && now >= l.connect_deadline())
             {
                 let link = self.links[slot].as_ref().unwrap();
                 let stage = link.waiting_for();
@@ -936,6 +1051,13 @@ impl HidHost {
             && let Some(out) = self.hci.pop_front()
         {
             if let Outgoing::Hci { opcode, ref params } = out {
+                if Self::is_acl_open(opcode)
+                    && let Some(slot) = self.slot_address(BluetoothAddress::new(
+                        params[..6].try_into().unwrap(),
+                    ))
+                {
+                    self.links[slot].as_mut().unwrap().submitted_acl = Some(opcode);
+                }
                 self.command = Some(PendingCommand {
                     opcode,
                     deadline: now + COMMAND_TIMEOUT_MS,
@@ -1079,16 +1201,21 @@ impl HidHost {
         if slot >= HID_SLOTS {
             return;
         }
-        if self
-            .links
-            .get(slot)
-            .and_then(|l| l.as_ref())
-            .and_then(|l| l.handle)
-            .is_some()
-            && let Err(failure) = self.request_disconnect(slot)
-        {
-            self.fail(failure);
-            return;
+        if let Some(link) = self.links[slot].as_ref() {
+            if link.handle.is_some() {
+                if let Err(failure) = self.request_disconnect(slot) {
+                    self.fail(failure);
+                    return;
+                }
+            } else if let Some(opcode) = link.submitted_acl {
+                let address = link.address;
+                if let Some(entry) = self.retiring_acls.iter_mut().find(|entry| entry.is_none()) {
+                    *entry = Some(RetiringAcl { address, handle: None });
+                }
+                if opcode == HciOpcode::CREATE_CONNECTION {
+                    self.queue_hci(CREATE_CONNECTION_CANCEL, &address.bytes);
+                }
+            }
         }
         self.remove(slot, 0x16);
     }
@@ -1107,6 +1234,9 @@ impl HidHost {
             );
         }
         if let Some(link) = self.links[slot].take() {
+            if link.handle.is_none() {
+                self.drop_queued_open(link.address);
+            }
             self.acl_credits = self
                 .acl_credits
                 .saturating_add(link.outstanding_acl)
@@ -1124,6 +1254,77 @@ impl HidHost {
             self.emit(HidEvent::Disconnected { slot, reason });
         }
     }
+    fn is_acl_open(opcode: HciOpcode) -> bool {
+        matches!(opcode, HciOpcode::CREATE_CONNECTION | HciOpcode::ACCEPT_CONNECTION_REQUEST)
+    }
+
+    fn drop_queued_open(&mut self, address: BluetoothAddress) {
+        self.hci.retain(|entry| {
+            !matches!(entry, Outgoing::Hci { opcode, params }
+                if Self::is_acl_open(*opcode) && params.starts_with(&address.bytes))
+        });
+    }
+
+    fn retiring_acl(&self, address: BluetoothAddress) -> Option<usize> {
+        self.retiring_acls
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.address == address))
+    }
+
+    fn address_can_start(&self, address: BluetoothAddress) -> bool {
+        // Reserve cleanup capacity for every active link. A retired attempt
+        // takes no player slot, but its address cannot be reused until terminal.
+        self.retiring_acl(address).is_none()
+            && self.links.iter().flatten().count()
+                + self.retiring_acls.iter().flatten().count()
+                < HID_SLOTS
+    }
+
+    fn drop_queued_cancel(&mut self, address: BluetoothAddress) {
+        self.hci.retain(|entry| {
+            !matches!(entry, Outgoing::Hci { opcode, params }
+                if *opcode == CREATE_CONNECTION_CANCEL && params.starts_with(&address.bytes))
+        });
+    }
+
+    fn close_late_acl(&mut self, address: BluetoothAddress, status: u8, handle: u16) -> bool {
+        let Some(index) = self.retiring_acl(address) else {
+            return false;
+        };
+        // A duplicate is not the terminal result of the abandoned procedure.
+        if self.retiring_acls[index].unwrap().handle.is_some()
+            || status == HCI_CONNECTION_ALREADY_EXISTS
+        {
+            return true;
+        }
+        self.drop_queued_cancel(address);
+        if status == 0 && self.slot_handle(handle).is_none() {
+            self.retiring_acls[index].as_mut().unwrap().handle = Some(handle);
+            let [lo, hi] = handle.to_le_bytes();
+            self.queue_hci(HciOpcode::DISCONNECT, &[lo, hi, 0x16]);
+        } else {
+            self.retiring_acls[index] = None;
+        }
+        true
+    }
+
+    fn note_acl_open_rejected(&mut self, command: &PendingCommand, status: u8) {
+        if status == 0 || !Self::is_acl_open(command.opcode) {
+            return;
+        }
+        if let Some(address) = command.peer_address {
+            if let Some(slot) = self.slot_address(address) {
+                self.links[slot].as_mut().unwrap().submitted_acl = None;
+            } else if let Some(index) = self.retiring_acl(address)
+                && self.retiring_acls[index].unwrap().handle.is_none()
+                && status != HCI_CONNECTION_ALREADY_EXISTS
+            {
+                self.retiring_acls[index] = None;
+                self.drop_queued_cancel(address);
+            }
+        }
+    }
+
     fn slot_address(&self, address: BluetoothAddress) -> Option<usize> {
         self.links
             .iter()
@@ -1144,6 +1345,9 @@ impl HidHost {
         if let Some(slot) = self.slot_address(address) {
             return Some(slot);
         }
+        if !self.address_can_start(address) {
+            return None;
+        }
         // Leave all slots available to generic HID unless a Board is configured.
         let slot = self.links.iter().enumerate().position(|(slot, link)| {
             link.is_none()
@@ -1159,6 +1363,9 @@ impl HidHost {
         now: u64,
         board: bool,
     ) -> Option<usize> {
+        if !self.address_can_start(address) {
+            return None;
+        }
         let slot = if board {
             self.links[NATIVE_BOARD_SLOT]
                 .is_none()
@@ -1187,8 +1394,13 @@ impl HidHost {
     fn connect_discovered(&mut self, address: BluetoothAddress, repetition: u8, clock: u16) {
         if self.slot_address(address).is_some_and(|slot| {
             let link = self.links[slot].as_ref().unwrap();
-            link.handle.is_some() || link.incoming
-        }) {
+            link.handle.is_some() || link.incoming || link.submitted_acl.is_some()
+        }) || self.retiring_acl(address).is_some()
+            || self.hci.iter().any(|entry| {
+                matches!(entry, Outgoing::Hci { opcode: HciOpcode::CREATE_CONNECTION, params }
+                    if params.starts_with(&address.bytes))
+            })
+        {
             return;
         }
         let mut params = address.bytes.to_vec();
@@ -1504,6 +1716,7 @@ impl HidHost {
                     self.read_local_features();
                     return;
                 }
+                self.note_acl_open_rejected(&command, status);
                 if self.duplicate_connection_command(&command, status) {
                     return;
                 }
@@ -1519,7 +1732,7 @@ impl HidHost {
                     && params == address.bytes
                     && let Some(slot) = self.slot_address(address)
                 {
-                    self.links[slot].as_mut().unwrap().pin_reply_acknowledged = true;
+                    self.links[slot].as_mut().unwrap().acknowledge_pin_reply(now);
                 }
                 if params.first() == Some(&1)
                     && let Some(address) = command.stored_key_address
@@ -1682,6 +1895,7 @@ impl HidHost {
                     return;
                 }
                 let command = self.command.take().unwrap();
+                self.note_acl_open_rejected(&command, status);
                 if self.duplicate_connection_command(&command, status) {
                     return;
                 }
@@ -1750,6 +1964,7 @@ impl HidHost {
                     if result.address.bytes == [0; 6]
                         || !result.class_of_device.likely_game_controller()
                         || self.slot_address(result.address).is_some()
+                        || self.retiring_acl(result.address).is_some()
                     {
                         continue;
                     }
@@ -1761,6 +1976,12 @@ impl HidHost {
                     let repetition = result.page_scan_rep_mode;
                     let clock = result.clock_offset;
                     if self.search_mode == SearchMode::General {
+                        if self.diagnostic.searching
+                            && self.diagnostic.simple_pairing_supported == Some(false)
+                            && self.local_address != EMPTY_ADDRESS
+                        {
+                            link.legacy_joycon = LegacyJoyCon::AwaitName;
+                        }
                         // A pre-ACL name request can page the device on its
                         // own. Use the verified ACL for the optional lookup.
                         link.name_after_acl = Some((repetition, clock));
@@ -1778,6 +1999,7 @@ impl HidHost {
                 let guest_pairing =
                     self.diagnostic.searching && self.search_mode == SearchMode::WiiGuest;
                 let existing_slot = self.slot_address(address);
+                let bonded_joycon = self.joycon_bond_family(address);
                 let saved_board = !guest_pairing
                     && address != EMPTY_ADDRESS
                     && address == self.saved_balance_board;
@@ -1789,11 +2011,12 @@ impl HidHost {
                 let acceptable_device = if guest_pairing {
                     // Inquiry results start an outgoing link. Accept a guest
                     // request only when no link for this address is pending.
-                    existing_slot.is_none()
+                    existing_slot.is_none() && bonded_joycon.is_none()
                 } else {
                     // Registered peers can advertise a different class during
                     // reconnect. libogc identifies those Remotes by address.
                     saved_wii_remote
+                        || bonded_joycon.is_some()
                         || ClassOfDevice::new(class_of_device).likely_game_controller()
                         || existing_slot.is_some()
                         || self
@@ -1818,26 +2041,31 @@ impl HidHost {
                     })
                     .flatten();
                 if let Some(slot) = accepted_slot {
-                    let link = self.links[slot].as_mut().unwrap();
-                    if link.handle.is_some() {
-                        // No second ACL procedure for a peer we already track.
+                    let link = self.links[slot].as_ref().unwrap();
+                    if link.handle.is_some() || link.submitted_acl.is_some() || link.incoming {
+                        // Before submission inbound may replace a queued Create;
+                        // after submission only the adapter's terminal event settles it.
                         return;
                     }
-                    let defer_name = !saved_wii_remote
+                    let defer_name = bonded_joycon.is_none() && !saved_wii_remote
                         && !guest_pairing
                         && self.search_mode == SearchMode::General;
+                    // If our Create has not reached the adapter yet, the
+                    // inbound Accept now owns this peer's connection.
+                    self.drop_queued_open(address);
+                    let link = self.links[slot].as_mut().unwrap();
                     if defer_name {
                         link.name_after_acl.get_or_insert((1, 0));
-                        // If our Create has not reached the adapter yet, the
-                        // inbound Accept now owns this peer's connection.
-                        self.hci.retain(|entry| {
-                            !matches!(entry, Outgoing::Hci { opcode: HciOpcode::CREATE_CONNECTION, params }
-                                if params.starts_with(&address.bytes))
-                        });
                     }
                     link.incoming = true;
+                    link.legacy_joycon = LegacyJoyCon::None;
                     link.guest_pairing = guest_pairing;
-                    if saved_wii_remote {
+                    if let Some(family) = bonded_joycon {
+                        link.family = family;
+                        link.naming = false;
+                        link.name_after_acl = None;
+                        link.encryption = LinkEncryption::Required;
+                    } else if saved_wii_remote {
                         // Like libogc, trust BT.DINF for classification, not for
                         // authentication. Do not put a radio name lookup on the
                         // registered Remote's inbound HID handshake path.
@@ -1850,7 +2078,7 @@ impl HidHost {
                     params.push(0);
                     self.queue_hci(HciOpcode::ACCEPT_CONNECTION_REQUEST, &params);
                     self.diagnostic.connection_attempts += 1;
-                    if !saved_wii_remote && !defer_name {
+                    if !saved_wii_remote && !defer_name && bonded_joycon.is_none() {
                         self.request_name(address, 1, 0);
                     }
                 } else {
@@ -1876,7 +2104,22 @@ impl HidHost {
                         link.display_name = BluetoothControllerName::from_reported_name(name);
                     }
                     link.naming = false;
-                    if let Some((repetition, clock)) = link.pairing_candidate.take() {
+                    if link.legacy_joycon == LegacyJoyCon::AwaitName {
+                        if status == 0 && !link.incoming && !link.is_native_wii_pairing()
+                            && link.handle.is_some()
+                            && matches!(link.family, ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight)
+                        {
+                            link.legacy_joycon = LegacyJoyCon::Setup;
+                            self.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+                            return;
+                        }
+                        link.legacy_joycon = LegacyJoyCon::None;
+                        if let Some(handle) = link.handle {
+                            self.queue_hci(HciOpcode::AUTH_REQUESTED, &handle.to_le_bytes());
+                        }
+                    }
+                    if let Some((repetition, clock)) = self.links[slot].as_mut().unwrap().pairing_candidate.take() {
+                        let link = self.links[slot].as_mut().unwrap();
                         if status != 0 || link.family != ControllerFamily::WiiRemote {
                             let detail = if status != 0 {
                                 ConnectionFailureDetail::Hci(status)
@@ -1905,8 +2148,15 @@ impl HidHost {
                 status,
                 address,
                 handle,
+                link_type,
                 ..
             } => {
+                let handle = handle & 0x0fff;
+                // Connection Complete's handle/link type are only valid on
+                // success. A cancellation can report a zeroed link type.
+                if (status == 0 && link_type != 1) || self.close_late_acl(address, status, handle) {
+                    return;
+                }
                 let Some(slot) = self.slot_address(address) else {
                     return;
                 };
@@ -1936,14 +2186,19 @@ impl HidHost {
                 }
                 self.diagnostic.last_connection_status = Some(0);
                 let link = self.links[slot].as_mut().unwrap();
-                link.handle = Some(handle & 0xfff);
+                link.submitted_acl = None;
+                link.handle = Some(handle);
                 if let Some((repetition, clock)) = link.name_after_acl.take()
                     && link.naming
                 {
                     self.request_name(address, repetition, clock);
                 }
                 self.diagnostic.connections += 1;
-                self.queue_hci(HciOpcode::AUTH_REQUESTED, &(handle & 0xfff).to_le_bytes());
+                if self.links[slot].as_ref().is_some_and(|link| {
+                    link.legacy_joycon != LegacyJoyCon::AwaitName
+                }) {
+                    self.queue_hci(HciOpcode::AUTH_REQUESTED, &(handle & 0xfff).to_le_bytes());
+                }
                 // Preserve native Wii Remote pairing timing. General
                 // outbound links must not open HID until authentication ends.
                 if self.links[slot].as_ref().is_some_and(|link| {
@@ -1957,6 +2212,12 @@ impl HidHost {
                 handle,
                 reason,
             } => {
+                if let Some(index) = self.retiring_acls.iter().position(|entry| {
+                    entry.is_some_and(|entry| entry.handle == Some(handle))
+                }) {
+                    self.retiring_acls[index] = None;
+                    return;
+                }
                 if let Some(slot) = self.slot_handle(handle) {
                     let stage = self.links[slot].as_ref().unwrap().waiting_for();
                     self.remember_connection_failure(
@@ -1973,6 +2234,15 @@ impl HidHost {
                     self.queue_hci(HciOpcode::PIN_CODE_REQUEST_NEG_REPLY, &address.bytes);
                     return;
                 };
+                if self.links[slot].as_ref().unwrap().legacy_joycon == LegacyJoyCon::Setup
+                    || self.joycon_bond_family(address).is_some()
+                {
+                    // Respect a peer that asks for standard security. We
+                    // have no Joy-Con PIN and do not guess or waive it.
+                    self.queue_hci(HciOpcode::PIN_CODE_REQUEST_NEG_REPLY, &address.bytes);
+                    self.disconnect(slot);
+                    return;
+                }
                 self.note_pairing(address, PairingStep::LegacyPin);
                 self.links[slot].as_mut().unwrap().pin_reply_acknowledged = false;
                 // BTE pin_req selects the peer address for guest (1+2) pairing
@@ -1994,6 +2264,30 @@ impl HidHost {
             }
             HciEvent::LinkKeyRequest { address } => {
                 self.diagnostic.link_key_requests += 1;
+                if self.slot_address(address).is_some_and(|slot| {
+                    self.links[slot].as_ref().unwrap().legacy_joycon == LegacyJoyCon::Setup
+                }) {
+                    self.queue_hci(HciOpcode::LINK_KEY_REQUEST_NEG_REPLY, &address.bytes);
+                    return;
+                }
+                #[cfg(feature = "joycon-reconnect-probe")]
+                if let Some(bond) = self.joycon_session_bond(address) {
+                    let expected = self.slot_address(address).is_some_and(|slot| {
+                        self.links[slot].as_ref().is_some_and(|link| {
+                            link.incoming && link.family == bond.family && link.encryption == LinkEncryption::Required
+                        })
+                    });
+                    if expected {
+                        let mut params = address.bytes.to_vec();
+                        params.extend_from_slice(&bond.key);
+                        self.diagnostic.link_key_matches += 1;
+                        self.note_pairing(address, PairingStep::KeyFound);
+                        self.queue_hci(HciOpcode::LINK_KEY_REQUEST_REPLY, &params);
+                    } else {
+                        self.queue_hci(HciOpcode::LINK_KEY_REQUEST_NEG_REPLY, &address.bytes);
+                    }
+                    return;
+                }
                 if let Some(key) = self
                     .keys
                     .iter()
@@ -2014,10 +2308,11 @@ impl HidHost {
             HciEvent::LinkKeyNotification { address, key, .. } => {
                 self.note_pairing(address, PairingStep::KeyReceived);
                 if let Some(slot) = self.slot_address(address) {
-                    let guest_pairing = self.links[slot]
-                        .as_ref()
-                        .is_some_and(|link| link.guest_pairing);
-                    if guest_pairing {
+                    let link = self.links[slot].as_ref().unwrap();
+                    if link.legacy_joycon == LegacyJoyCon::Setup || self.joycon_bond_family(address).is_some() {
+                        return;
+                    }
+                    if link.guest_pairing {
                         // Keep the guest key volatile until a ready connection
                         // reports it to WPAD.
                         self.save_key(address, key, LinkKeyOrigin::Guest);
@@ -2213,7 +2508,10 @@ impl HidHost {
                     if link.authenticated {
                         return;
                     }
-                    link.authenticated = true;
+                    if link.legacy_joycon == LegacyJoyCon::AwaitName {
+                        link.legacy_joycon = LegacyJoyCon::None;
+                    }
+                    link.complete_authentication(now);
                     if link.encryption == LinkEncryption::Required {
                         let [low, high] = handle.to_le_bytes();
                         self.queue_hci(HciOpcode::SET_CONNECTION_ENCRYPTION, &[low, high, 1]);
@@ -2382,6 +2680,33 @@ impl HidHost {
         self.send_report(slot, packet.bytes())
     }
 
+    /// Signal only a ready Nintendo link; stop sends an explicit neutral report.
+    pub fn set_switch_locator(&mut self, slot: usize, handle: u16, mask: u8, active: bool) -> bool {
+        let Some(link) = self.links.get_mut(slot).and_then(Option::as_mut) else {
+            return false;
+        };
+        if !link.ready || link.handle != Some(handle) || !link.family.is_switch() {
+            return false;
+        }
+        let Some(setup) = link.switch_setup.as_mut() else {
+            return false;
+        };
+        let enable = if active {
+            setup.enable_vibration()
+        } else {
+            None
+        };
+        let Some(signal) = setup.locator_packet(mask, active) else {
+            return false;
+        };
+        if let Some(enable) = enable
+            && !self.send_report(slot, enable.bytes())
+        {
+            return false;
+        }
+        self.send_report(slot, signal.bytes())
+    }
+
     pub fn send_report(&mut self, slot: usize, report: &[u8]) -> bool {
         let Some(link) = self.links.get(slot).and_then(|l| l.as_ref()) else {
             return false;
@@ -2422,7 +2747,9 @@ impl HidHost {
         let Some(link) = self.links[slot].as_ref() else {
             return;
         };
-        if link.ready || !link.channels.ready() || link.naming || !link.authenticated
+        let legacy_joycon = link.legacy_joycon == LegacyJoyCon::Setup;
+        if link.ready || !link.channels.ready() || link.naming
+            || (!link.authenticated && !legacy_joycon)
             || !link.hid_security_satisfied()
         {
             return;
@@ -2434,7 +2761,17 @@ impl HidHost {
             let (needs_left, needs_right) = switch_stick_requirements(link.family);
             if self.links[slot].as_ref().unwrap().switch_setup.is_none() {
                 self.links[slot].as_mut().unwrap().switch_setup =
-                    Some(switch::SwitchSetupEngine::new(needs_left, needs_right));
+                    Some(if legacy_joycon {
+                        let mut setup = switch::SwitchSetupEngine::new_legacy_joycon(
+                            needs_left, self.local_address.bytes, link.address.bytes,
+                        );
+                        if cfg!(feature = "joycon-reconnect-probe") && self.enable_session_bond_probe {
+                            setup.try_session_bond();
+                        }
+                        setup
+                    } else {
+                        switch::SwitchSetupEngine::new(needs_left, needs_right)
+                    });
             }
             let packet = self.links[slot]
                 .as_mut()
@@ -2457,7 +2794,8 @@ impl HidHost {
             return false;
         }
         if let Some(link) = self.links[slot].as_mut() {
-            link.switch_setup_deadline = self.now_ms.saturating_add(COMMAND_TIMEOUT_MS);
+            let bonding = link.switch_setup.as_ref().is_some_and(|setup| setup.bonding());
+            link.switch_setup_deadline = self.now_ms.saturating_add(if bonding { 1200 } else { COMMAND_TIMEOUT_MS });
             true
         } else {
             false
@@ -2498,6 +2836,12 @@ impl HidHost {
         } else {
             None
         };
+        #[cfg(feature = "joycon-reconnect-probe")]
+        if link.legacy_joycon == LegacyJoyCon::Setup
+            && let Some(key) = link.switch_setup.as_mut().and_then(|setup| setup.take_session_key())
+        {
+            self.remember_joycon_session_bond(JoyConSessionBond { address, family, key });
+        }
         self.emit(HidEvent::Connected {
             slot,
             address,
@@ -2633,6 +2977,11 @@ impl HidHost {
                 }
                 return;
             }
+            if cfg!(feature = "joycon-reconnect-probe")
+                && switch::parse_switch_subcommand_ack(hid.payload).is_some_and(|ack| ack.subcommand == switch::SWITCH_SUBCMD_MANUAL_BT_PAIRING)
+            {
+                return;
+            }
             if self.links[slot].as_ref().is_some_and(|l| l.ready) {
                 self.diagnostic.reports += 1;
                 self.emit(HidEvent::Report {
@@ -2660,12 +3009,11 @@ impl HidHost {
                     _ => 0,
                 };
                 let link = self.links[slot].as_ref().unwrap();
-                let native = link.family == ControllerFamily::WiiRemote
-                    || link.guest_pairing
-                    || link.registered_name.is_some();
+                let native = link.is_native_wii_pairing();
                 let result = if local == 0 {
                     2 // PSM not supported.
-                } else if !link.hid_security_satisfied()
+                } else if link.legacy_joycon != LegacyJoyCon::None
+                    || !link.hid_security_satisfied()
                     || (self.diagnostic.simple_pairing && !link.authenticated && !native)
                 {
                     3 // Connection refused: security block.
@@ -4229,6 +4577,79 @@ mod tests {
     }
 
     #[test]
+    fn timed_out_create_disconnects_late_success_before_allowing_retry() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.connect_discovered(address, 1, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
+
+        host.tick(CONNECT_TIMEOUT_MS);
+        assert!(host.links[slot].is_none());
+        assert!(host.allocate(address, CONNECT_TIMEOUT_MS).is_none());
+        assert_eq!(next_hci(&mut host).0, CREATE_CONNECTION_CANCEL);
+
+        // The peer completes before the cancel command wins the race.
+        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], CONNECT_TIMEOUT_MS + 1);
+        assert_eq!(host.diagnostics().connections, 0);
+        let mut cancel_complete = alloc::vec![0x0e, 10, 1, 0x08, 0x04, 0x0c];
+        cancel_complete.extend_from_slice(&address.bytes);
+        host.receive_event(&cancel_complete, CONNECT_TIMEOUT_MS + 1);
+        assert_eq!(next_hci(&mut host), (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x16]));
+        command_status(&mut host, HciOpcode::DISCONNECT, 0);
+        assert!(host.allocate(address, CONNECT_TIMEOUT_MS + 1).is_none());
+        host.receive_event(&[0x05, 4, 0, 1, 0, 0x16], CONNECT_TIMEOUT_MS + 2);
+        assert!(host.allocate(address, CONNECT_TIMEOUT_MS + 2).is_some());
+    }
+
+    #[test]
+    fn rejected_late_create_terminal_event_releases_retirement() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        host.allocate(address, 0).unwrap();
+        host.connect_discovered(address, 1, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
+        host.tick(CONNECT_TIMEOUT_MS);
+
+        let (_, mut cancel_params) = next_hci(&mut host);
+        let mut cancel_complete = alloc::vec![0x0e, 10, 1, 0x08, 0x04, 0];
+        cancel_complete.append(&mut cancel_params);
+        host.receive_event(&cancel_complete, CONNECT_TIMEOUT_MS + 1);
+        assert!(host.allocate(address, CONNECT_TIMEOUT_MS + 1).is_none());
+        host.receive_event(&[0x03, 11, 2, 0, 0, 6, 5, 4, 3, 2, 1, 0, 0], CONNECT_TIMEOUT_MS + 1);
+        assert!(host.next_outgoing(CONNECT_TIMEOUT_MS + 1).is_none());
+        assert!(host.allocate(address, CONNECT_TIMEOUT_MS + 1).is_some());
+    }
+
+    #[test]
+    fn incoming_request_does_not_submit_accept_after_create() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.connect_discovered(address, 1, 0);
+        host.connect_discovered(address, 1, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 8, 0x25, 0, 1], 0);
+        command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
+        assert!(host.next_outgoing(0).is_none());
+        assert!(!host.links[slot].as_ref().unwrap().incoming);
+    }
+
+    #[test]
+    fn queued_create_does_not_reach_adapter_after_slot_expiry() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(address, 0).unwrap();
+        host.connect_discovered(address, 1, 0);
+        host.tick(CONNECT_TIMEOUT_MS);
+        assert!(host.links[slot].is_none());
+        assert!(host.next_outgoing(CONNECT_TIMEOUT_MS).is_none());
+        assert!(host.allocate(address, CONNECT_TIMEOUT_MS).is_some());
+    }
+
+    #[test]
     fn duplicate_br_edr_completion_without_a_real_handle_still_expires() {
         let mut host = ready();
         let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
@@ -4675,6 +5096,80 @@ mod tests {
             assert_eq!(trace.pin_reply_acknowledged, acknowledged);
             assert_eq!(host.diagnostics().ready_connections, 0);
         }
+    }
+
+    fn legacy_pin_reply_at(host: &mut HidHost, now: u64, matching_peer: bool) {
+        host.receive_event(&[0x16, 6, 6, 5, 4, 3, 2, 1], now);
+        assert!(matches!(
+            host.next_outgoing(now),
+            Some(Outgoing::Hci { opcode: HciOpcode::PIN_CODE_REQUEST_REPLY, .. })
+        ));
+        let peer = if matching_peer { 6 } else { 7 };
+        host.receive_event(&[0x0e, 10, 1, 0x0d, 0x04, 0, peer, 5, 4, 3, 2, 1], now);
+    }
+
+    #[test]
+    fn acknowledged_legacy_pin_wait_survives_scan_and_old_deadline_but_cannot_extend_twice() {
+        // The physical Xbox timing-out run had no name yet.
+        let mut host = outbound_awaiting_authentication();
+        host.diagnostic.searching = true;
+        host.search_deadline = Some(15_000);
+        legacy_pin_reply_at(&mut host, 2_000, true);
+        host.tick(CONNECT_TIMEOUT_MS);
+        assert!(!host.diagnostics().searching);
+        assert!(host.has_link(0));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::new(1, 2));
+        complete(&mut host, HciOpcode::new(1, 2), &[]);
+        legacy_pin_reply_at(&mut host, 25_000, true);
+        let deadline = 2_000 + LEGACY_PIN_AUTH_GRACE_MS;
+        host.tick(deadline - 1);
+        assert!(host.has_link(0));
+        host.tick(deadline);
+        assert!(!host.has_link(0));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+        let trace = host.diagnostics().last_connection_failure.unwrap().authentication.unwrap();
+        assert_eq!(trace.source, AuthenticationFailureSource::Timeout);
+        assert!(trace.pin_reply_acknowledged);
+    }
+
+    #[test]
+    fn delayed_xbox_authentication_starts_hid_with_a_fresh_command_window() {
+        let mut host = xbox_awaiting_authentication();
+        legacy_pin_reply_at(&mut host, 1_000, true);
+        let now = 29_000;
+        host.tick(now);
+        assert!(host.next_outgoing(now).is_none());
+        host.receive_event(&[0x06, 3, 0, 1, 0], now);
+        assert_eq!(host.links[0].as_ref().unwrap().connect_deadline(), now + COMMAND_TIMEOUT_MS);
+        assert!(matches!(host.next_outgoing(now),
+            Some(Outgoing::Hci { opcode: HciOpcode::WRITE_LINK_POLICY, .. })));
+        assert!(matches!(host.next_outgoing(now), Some(Outgoing::Acl(_))));
+        host.tick(now + 1);
+        assert!(host.has_link(0));
+    }
+
+    #[test]
+    fn wrong_peer_and_native_wii_pin_replies_keep_the_original_timeout() {
+        for native in [false, true] {
+            let mut host = xbox_awaiting_authentication();
+            if native {
+                host.links[0].as_mut().unwrap().family = ControllerFamily::WiiRemote;
+            }
+            legacy_pin_reply_at(&mut host, 2_000, native);
+            assert_eq!(host.links[0].as_ref().unwrap().legacy_pin_auth_deadline, None);
+            host.tick(CONNECT_TIMEOUT_MS);
+            assert!(!host.has_link(0));
+            let trace = host.diagnostics().last_connection_failure.unwrap().authentication.unwrap();
+            assert_eq!(trace.pin_reply_acknowledged, native);
+        }
+    }
+
+    #[test]
+    fn quick_authentication_does_not_extend_the_hid_deadline() {
+        let mut host = xbox_awaiting_authentication();
+        legacy_pin_reply_at(&mut host, 2_000, true);
+        host.receive_event(&[0x06, 3, 0, 1, 0], 2_001);
+        assert_eq!(host.links[0].as_ref().unwrap().connect_deadline(), CONNECT_TIMEOUT_MS);
     }
 
     #[test]
@@ -5834,6 +6329,24 @@ mod tests {
                 &[0xa2, 0x01, counter, 0, 1, 64, 64, 0, 1, 64, 64, 0x30, mask]
             );
         }
+        assert!(!host.set_switch_locator(0, handle ^ 1, 0x40, true));
+        assert!(host.set_switch_locator(0, handle, 0x40, true));
+        assert!(host.set_switch_locator(0, handle, 0x04, false));
+        for expected in [
+            [0xa2, 1, 5, 0, 1, 64, 64, 0, 1, 64, 64, 0x48, 1],
+            [
+                0xa2, 1, 6, 0x80, 0x65, 0x40, 0x59, 0x80, 0x65, 0x40, 0x59, 0x30, 0x40,
+            ],
+            [0xa2, 1, 7, 0, 1, 64, 64, 0, 1, 64, 64, 0x30, 4],
+        ] {
+            let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
+                panic!("missing Switch rumble start or stop");
+            };
+            let acl = parse_acl_packet(&packet).unwrap();
+            let l2cap = parse_l2cap_packet(acl.payload).unwrap();
+            assert_eq!(l2cap.channel_id, L2CAP_HID_INTR_LOCAL_CID + 0x10);
+            assert_eq!(l2cap.payload, expected);
+        }
         report(&mut host, &[0xa1, 0x30, 1, 2, 3]);
         assert!(matches!(
             host.next_event(),
@@ -5980,6 +6493,179 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn trace8_joycon_scan_candidate(
+        scanned: bool, known_legacy_radio: bool, name: &[u8],
+    ) -> HidHost {
+        let mut host = ready();
+        host.diagnostic.simple_pairing_supported = known_legacy_radio.then_some(false);
+        if scanned {
+            assert!(host.search(0));
+            assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+            command_status(&mut host, HciOpcode::INQUIRY, 0);
+        }
+        host.receive_event(&[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 5, 0, 0, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
+        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+        command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
+        let mut event = alloc::vec![0x07, (7 + name.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
+        event.extend_from_slice(name);
+        host.receive_event(&event, 0);
+        host
+    }
+
+    fn trace8_joycon_ready_channels() -> HidHost {
+        let mut host = trace8_joycon_scan_candidate(true, true, b"Joy-Con (R)");
+        assert!(host.hci.is_empty());
+        assert_eq!(host.acl.len(), 1);
+        host.acl.clear();
+        let link = host.links[0].as_mut().unwrap();
+        assert!(link.legacy_joycon == LegacyJoyCon::Setup && !link.authenticated);
+        for channel in [&mut link.channels.control, &mut link.channels.interrupt] {
+            channel.active = true;
+            channel.connected = true;
+            channel.remote_cid = channel.local_cid + 0x10;
+            channel.local_configured = true;
+            channel.remote_configured = true;
+        }
+        host.check_ready(0);
+        host
+    }
+
+    fn trace8_last_output(host: &mut HidHost) -> Vec<u8> {
+        let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
+            panic!("Joy-Con setup output not queued");
+        };
+        let acl = parse_acl_packet(&packet).unwrap();
+        let l2cap = parse_l2cap_packet(acl.payload).unwrap();
+        assert_eq!(l2cap.channel_id, L2CAP_HID_INTR_LOCAL_CID + 0x10);
+        l2cap.payload.to_vec()
+    }
+
+    #[test]
+    fn legacy_joycon_requires_explicit_scan_and_exact_classification() {
+        for (scan, legacy, name) in [
+            (false, true, &b"Joy-Con (R)"[..]),
+            (true, false, &b"Joy-Con (R)"[..]),
+            (true, true, &b"Xbox Wireless Controller"[..]),
+            (true, true, &b"Pro Controller"[..]),
+        ] {
+            let mut host = trace8_joycon_scan_candidate(scan, legacy, name);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+            assert!(host.acl.is_empty());
+        }
+    }
+
+    #[test]
+    fn legacy_joycon_pair_sequence_validates_peer_and_never_claims_standard_auth() {
+        let mut host = trace8_joycon_ready_channels();
+        assert_eq!(trace8_last_output(&mut host)[11], 0x02);
+        report(&mut host, &[0xa1, 0x30, 1, 2, 3]);
+        assert!(host.next_event().is_none());
+        switch_ack(&mut host, 0x02, true, &[3, 1, 2, 0, 1, 2, 3, 4, 5, 6, 0, 0]);
+        assert_eq!(trace8_last_output(&mut host)[11], 0x08);
+        switch_ack(&mut host, 0x08, true, &[]);
+        let pair = trace8_last_output(&mut host);
+        assert_eq!(pair.len(), 44);
+        assert_eq!(&pair[11..19], &[0x01, 0x04, 1, 2, 3, 4, 5, 6]);
+        switch_ack(&mut host, 0x01, true, &[]);
+        assert_eq!(&trace8_last_output(&mut host)[11..], &[0x03, 0x30]);
+        switch_ack(&mut host, 0x03, true, &[]);
+        assert_eq!(trace8_last_output(&mut host)[11], 0x10);
+        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        switch_ack(&mut host, 0x10, true, &echo);
+        assert!(matches!(host.next_event(), Some(HidEvent::Connected {
+            family: ControllerFamily::JoyConRight, guest_key: None, ..
+        })));
+        assert!(!host.links[0].as_ref().unwrap().authenticated);
+        assert!(host.keys.iter().all(Option::is_none));
+    }
+
+    #[cfg(feature = "joycon-reconnect-probe")]
+    fn joycon_bond_probe_start() -> HidHost {
+        let mut host = trace8_joycon_ready_channels();
+        host.enable_session_bond_probe = true;
+        host.acl.clear();
+        host.links[0].as_mut().unwrap().switch_setup = None;
+        host.check_ready(0);
+        assert_eq!(trace8_last_output(&mut host)[11], 0x02);
+        switch_ack(&mut host, 0x02, true, &[3, 1, 2, 0, 1, 2, 3, 4, 5, 6, 0, 0]);
+        assert_eq!(trace8_last_output(&mut host)[11], 0x08);
+        switch_ack(&mut host, 0x08, true, &[]);
+        assert_eq!(&trace8_last_output(&mut host)[11..], &[1, 1, 1, 2, 3, 4, 5, 6]);
+        host
+    }
+
+    #[cfg(feature = "joycon-reconnect-probe")]
+    #[test]
+    fn joycon_bond_probe_falls_back_without_remembering_wrong_peer() {
+        let mut host = joycon_bond_probe_start();
+        switch_ack(&mut host, 1, true, &[1, 6, 5, 4, 3, 2, 9]);
+        assert_eq!(&trace8_last_output(&mut host)[11..13], &[1, 4]);
+        assert!(host.joycon_bonds.iter().all(Option::is_none));
+    }
+
+    #[cfg(feature = "joycon-reconnect-probe")]
+    #[test]
+    fn joycon_bond_reconnect_uses_its_session_key_and_requires_encryption() {
+        let mut host = joycon_bond_probe_start();
+        let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        switch_ack(&mut host, 1, true, &[1, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(&trace8_last_output(&mut host)[11..], &[1, 2]);
+        // A retransmitted host-address ACK belongs to the previous action.
+        switch_ack(&mut host, 1, true, &[1, 6, 5, 4, 3, 2, 1]);
+        assert!(host.next_outgoing(0).is_none());
+        let mut response = [0xb2; 17];
+        response[0] = 2;
+        switch_ack(&mut host, 1, true, &response);
+        assert_eq!(&trace8_last_output(&mut host)[11..], &[1, 3]);
+        assert!(host.joycon_session_bond(address).is_none());
+        switch_ack(&mut host, 1, true, &[3]);
+        assert_eq!(&trace8_last_output(&mut host)[11..], &[3, 0x30]);
+        switch_ack(&mut host, 3, true, &[]);
+        assert_eq!(trace8_last_output(&mut host)[11], 0x10);
+        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        switch_ack(&mut host, 0x10, true, &echo);
+        assert!(matches!(host.next_event(), Some(HidEvent::Connected { guest_key: None, .. })));
+        assert_eq!(host.joycon_session_bond(address).unwrap().key, [0x18; 16]);
+        assert!(host.keys.iter().all(Option::is_none));
+
+        let _ = host.links[0].take();
+        host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 1], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+        command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+        host.receive_event(&[0x03, 11, 0, 2, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+        command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+        host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
+        let (opcode, reply) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::LINK_KEY_REQUEST_REPLY);
+        assert_eq!(&reply[6..], &[0x18; 16]);
+        complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &address.bytes);
+        host.receive_event(&[0x06, 3, 0, 2, 0], 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::SET_CONNECTION_ENCRYPTION);
+        assert!(!host.links[0].as_ref().unwrap().hid_security_satisfied());
+        assert!(!host.links[0].as_ref().unwrap().ready);
+        command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
+        host.receive_event(&[0x08, 4, 0, 2, 0, 1], 0);
+        assert!(host.links[0].as_ref().unwrap().hid_security_satisfied());
+        assert_eq!(host.links[0].as_ref().unwrap().family, ControllerFamily::JoyConRight);
+    }
+
+    #[test]
+    fn legacy_joycon_bad_device_info_never_gets_pair_command_or_input() {
+        for (type_id, last_address_byte) in [(1, 6), (2, 7)] {
+            let mut host = trace8_joycon_ready_channels();
+            assert_eq!(trace8_last_output(&mut host)[11], 0x02);
+            switch_ack(&mut host, 0x02, true, &[3, 1, type_id, 0, 1, 2, 3, 4, 5, last_address_byte, 0, 0]);
+            assert!(!host.has_link(0));
+            assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+            assert!(host.acl.is_empty());
+            assert_eq!(host.diagnostics().ready_connections, 0);
+        }
     }
 
     #[test]

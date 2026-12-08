@@ -10,6 +10,8 @@ pub mod keyboard;
 pub use digital_stick::*;
 mod model;
 pub use model::*;
+#[cfg(any(test, target_arch = "powerpc"))]
+mod joycon;
 mod roster;
 pub use roster::*;
 pub mod hid;

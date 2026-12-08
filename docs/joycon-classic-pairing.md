@@ -1,0 +1,53 @@
+# Original Joy-Con on the Wii's built-in Bluetooth
+
+The SDK owns Classic Bluetooth discovery, HCI/L2CAP and Nintendo HID
+exchanges, pairing-material validation, reconnect, logical controller
+grouping, player-slot policy, LEDs, and rumble. HBC calls these APIs, decides
+when to show a scan or status, and binds normalized input to its menus.
+Future saved pairing, reload, or cross-app reconnect should use SDK APIs.
+Do not put keys in command-line arguments, logs, UI, or shared artifacts.
+
+The explicit general scan can bring up original Joy-Con halves on a native
+radio without SSP. That path verifies the selected peer's address and
+left/right type, and waits for supported reporting and stick calibration
+before publishing input. It does not count as an authenticated bond.
+
+Hold **L + R** or **ZL + ZR** on opposite halves to combine connected
+Joy-Cons. **SL + SR** returns to single mode. A joined pair exposes one
+logical controller and one player number. The SDK keeps GameCube port
+priority and synchronizes the steady Switch-family LEDs with the roster
+used by the application.
+
+## Opt-in reconnect probe
+
+`ogc-bt-sync/joycon-reconnect-probe` is off in normal builds. It attempts
+a session-only bond after an explicit scan and keeps the negotiated key
+in SDK memory. An inbound reconnect using that bond must authenticate and
+encrypt its link before input is accepted. A mismatched, rejected, or
+timed-out exchange cannot create a session bond. The manual setup remains
+the fallback. There is no persistence to NAND or cross-app key handoff.
+
+HBC uses the feature name `joycon-reconnect-probe` and displays the
+number of recorded session keys, not their contents. For the physical
+wake test, let both controllers disconnect while HBC stays open, then
+press a normal button on each without scanning. Check input before
+selecting single or dual mode again.
+
+## Verification
+
+- Physical Wii, **BT trace 10 + Net**: wired GameCube on P1, original
+  Joy-Con Pair on P2. DOL SHA-256:
+  `c445898bfab34a737b1bbc395ae677e121e8dfb0a4d6f66b0ab8c89c7c2ab12c`.
+- Physical Wii, **BT reconnect probe**: the user reported both halves
+  connecting and switching from single to dual. Reconnect after sleep was
+  still pending. DOL SHA-256:
+  `5c3380dc70b93af27121cfc699b2bd65b0e68f3add36cf6a23e06daba64d3e99`.
+- Host replay covers rejecting a mismatched peer, refusing input before
+  encrypted reconnect, and shared slot/LED policy. It cannot test a radio.
+  Dolphin verifies normal emulated GameCube/Wii Remote paths, not native
+  Joy-Con wake. Xbox pairing is deferred; no Joy-Con 2 claim is made.
+
+```sh
+cargo test --locked -p ogc-bt-sync -p ogc-controller \
+  --features ogc-bt-sync/joycon-reconnect-probe
+```

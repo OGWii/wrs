@@ -19,6 +19,7 @@ pub enum RosterAction {
 pub struct ControllerRoster {
     slots: [Option<RosterPlayer>; 4],
     automatic_wii_remotes: bool,
+    automatic_joycons: bool,
 }
 
 impl ControllerRoster {
@@ -27,7 +28,14 @@ impl ControllerRoster {
         Self {
             slots: [None; 4],
             automatic_wii_remotes: true,
+            automatic_joycons: false,
         }
+    }
+
+    /// Automatically seat Joy-Cons, preserving GameCube and native Wii Remote priority.
+    pub const fn with_automatic_joycons(mut self) -> Self {
+        self.automatic_joycons = true;
+        self
     }
 
     pub const fn slots(&self) -> &[Option<RosterPlayer>; 4] {
@@ -60,8 +68,15 @@ impl ControllerRoster {
             }
         }
         if self.automatic_wii_remotes {
-            for (id, state) in controllers {
+            for (id, state) in controllers.clone() {
                 if state.connected && is_native_remote(id, state) {
+                    self.admit(id, state.kind);
+                }
+            }
+        }
+        if self.automatic_joycons {
+            for (id, state) in controllers {
+                if state.connected && is_joycon(id, state) {
                     self.admit(id, state.kind);
                 }
             }
@@ -101,6 +116,7 @@ impl ControllerRoster {
                 if state.buttons_down.contains(leave) && !joins(state) {
                     if matches!(id.source, ControllerSource::GameCube(_))
                         || (self.automatic_wii_remotes && is_native_remote(id, state))
+                        || (self.automatic_joycons && is_joycon(id, state))
                     {
                         return RosterAction::Back;
                     }
@@ -138,6 +154,14 @@ fn is_native_remote(id: ControllerId, state: ControllerState) -> bool {
             state.kind,
             ControllerKind::WiiRemote | ControllerKind::WiiClassic
         )
+}
+
+fn is_joycon(id: ControllerId, state: ControllerState) -> bool {
+    matches!(
+        (id.source, state.kind),
+        (ControllerSource::BluetoothHid(_), ControllerKind::JoyConLeft | ControllerKind::JoyConRight)
+        | (ControllerSource::BluetoothHidPair(_, _), ControllerKind::JoyConPair)
+    )
 }
 
 fn joins(state: ControllerState) -> bool {
@@ -261,6 +285,31 @@ mod tests {
         let replacement = input(ControllerSource::WiiBluetooth(0), 2, no, no);
         roster.sync_presence([wired, replacement].into_iter());
         assert_eq!(roster.slots()[1].unwrap().id, replacement.0);
+    }
+
+    #[test]
+    fn automatic_joycons_use_two_slots_until_joined_and_never_evict_gamecube() {
+        let mut roster = ControllerRoster::with_automatic_wii_remotes().with_automatic_joycons();
+        let no = Buttons::empty();
+        let wired = input(ControllerSource::GameCube(0), 1, no, no);
+        let joy = |source, kind| {
+            let (id, state) = input(source, 1, no, no);
+            (id, ControllerState { kind, ..state })
+        };
+        let left = joy(ControllerSource::BluetoothHid(0), ControllerKind::JoyConLeft);
+        let right = joy(ControllerSource::BluetoothHid(1), ControllerKind::JoyConRight);
+        roster.sync_presence([wired, left, right].into_iter());
+        assert_eq!(roster.slots().map(|s| s.map(|p| p.id)),
+            [Some(wired.0), Some(left.0), Some(right.0), None]);
+        let pair = joy(ControllerSource::BluetoothHidPair(0, 1), ControllerKind::JoyConPair);
+        roster.sync_presence([wired, pair].into_iter());
+        assert_eq!(roster.slots().map(|s| s.map(|p| p.id)),
+            [Some(wired.0), Some(pair.0), None, None]);
+        let full = (0..4).map(|port| input(ControllerSource::GameCube(port), 1, no, no));
+        roster.sync_presence(full.chain([pair]));
+        for (port, slot) in roster.slots().iter().enumerate() {
+            assert_eq!(slot.unwrap().id.source, ControllerSource::GameCube(port as u8));
+        }
     }
 
     #[test]

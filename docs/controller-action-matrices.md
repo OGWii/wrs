@@ -130,9 +130,13 @@ device.
 | --- | --- | --- | --- | --- | --- |
 | GameCube through USB adapter | A / B | X / Y | L / R | Start | Left stick Y |
 | Switch Pro or Joy-Con pair | A / B | X / Y | Minus / Plus | Home | Left stick Y |
-| Joy-Con left alone | SR / SL | L-stick click / Capture | L / ZL | Minus | Left stick Y |
-| Joy-Con right alone | A / B | X / Y | R / Plus | Home | Right stick Y |
+| Joy-Con left alone | SR / SL | L-stick click / Capture | L / ZL | Minus | Sideways logical Y (+native left X) |
+| Joy-Con right alone | A / B | X / Y | R / Plus | Home | Sideways logical Y (−native right X) |
 | Other normalized kinds | Logical A / B | Logical X or Select / Y | Logical L / R | Logical Start | Left stick Y |
+
+Single-grip projection is an HBC menu mapping. The SDK preserves native
+axes for a joined pair. See [Original Joy-Con pairing](joycon-classic-pairing.md)
+for physical evidence and reconnect limits.
 
 HBC enables USB input while it keeps the existing WPAD/Classic Bluetooth
 ownership path. The screenshot chord remains the WPAD extension chord; it is
