@@ -51,6 +51,8 @@ pub mod font_probe;
 pub mod general_probe;
 #[cfg(target_arch = "powerpc")]
 mod hid_descriptor_probe;
+#[cfg(target_arch = "powerpc")]
+mod loader_formats_probe;
 #[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
 pub mod hid_probe;
 #[cfg(target_arch = "powerpc")]
@@ -941,6 +943,16 @@ pub fn run_hid_descriptor_probe_bin() -> i32 {
     configure_probe_app_dir("hid-descriptor-probe");
     let mut logger = init_probe_logger();
     hid_descriptor_probe::run(&mut logger);
+    logger.summary();
+    finish_probe()
+}
+
+#[cfg(target_arch = "powerpc")]
+/// Checks loader formats against synthetic inputs on Broadway.
+pub fn run_loader_formats_probe_bin() -> i32 {
+    configure_probe_app_dir("loader-formats-probe");
+    let mut logger = init_probe_logger();
+    loader_formats_probe::run(&mut logger);
     logger.summary();
     finish_probe()
 }

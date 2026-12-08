@@ -95,6 +95,14 @@ struct ProbeSpec {
     input_pipe: bool,
 }
 
+impl ProbeSpec {
+    fn needs_nand_source(self) -> bool {
+        // The loader-format probe boots a DOL and reads only embedded bytes.
+        // Other probes retain their existing installed-System-Menu preflight.
+        self.name != "loader_formats_probe"
+    }
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum InputPipeMode {
     GameCubePad,
@@ -164,6 +172,11 @@ const PROBES: &[ProbeSpec] = &[
     ProbeSpec {
         name: "fat_sd_probe",
         timeout_seconds: 90,
+        input_pipe: false,
+    },
+    ProbeSpec {
+        name: "loader_formats_probe",
+        timeout_seconds: 45,
         input_pipe: false,
     },
     ProbeSpec {
@@ -715,7 +728,11 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
         .nand_dir
         .or_else(|| std::env::var_os("DOLPHIN_WII_NAND").map(PathBuf::from))
         .unwrap_or_else(default_nand_path);
-    validate_nand_source(&nand_source)?;
+    let selected = select_probes(&options.probes)?;
+    let needs_nand_source = selected.iter().any(|spec| spec.needs_nand_source());
+    if needs_nand_source {
+        validate_nand_source(&nand_source)?;
+    }
     let dolphin = options
         .dolphin
         .or_else(|| std::env::var_os("DOLPHIN_BIN").map(PathBuf::from))
@@ -740,7 +757,6 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
         return Err("Dolphin must support --batch or the NoGUI --platform option".into());
     }
 
-    let selected = select_probes(&options.probes)?;
     if selected
         .iter()
         .any(|probe| probe.name == "wii_std_network_probe")
@@ -877,7 +893,11 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
         host,
         dolphin_path: dolphin.display().to_string(),
         dolphin_version,
-        nand_source: nand_source.display().to_string(),
+        nand_source: if needs_nand_source {
+            nand_source.display().to_string()
+        } else {
+            "none (fresh synthetic profile)".to_string()
+        },
         started_unix_seconds: started,
         finished_unix_seconds: unix_seconds(),
         artifact_directory: artifact_dir.display().to_string(),
@@ -1309,6 +1329,13 @@ fn validate_usb_passthrough_selection(
 #[cfg(test)]
 mod usb_read_selection_tests {
     #[test]
+    fn only_loader_formats_probe_can_boot_without_a_source_nand() {
+        for spec in super::PROBES {
+            assert_eq!(spec.needs_nand_source(), spec.name != "loader_formats_probe");
+        }
+    }
+
+    #[test]
     fn passthrough_requires_explicit_read_probe_and_valid_identifier() {
         let selected = vec!["usbstorage_transport_probe".to_string()];
         assert!(super::select_probes(&selected).is_ok());
@@ -1559,7 +1586,9 @@ fn run_probe(
         None
     };
     let mut nand_copy = NandProfileCopy::new(user_dir.join("Wii"));
-    copy_nand(nand_source, &nand_copy.path)?;
+    if spec.needs_nand_source() {
+        copy_nand(nand_source, &nand_copy.path)?;
+    }
     if spec.name == "general_probe"
         && std::env::var("LIBOGC_DOLPHIN_ES_OPERATION").as_deref() == Ok("set_uid")
     {

@@ -65,6 +65,8 @@ wpad-sys = { path = "../../crates/services/wpad-sys" }
 # ogc
 iso9660 = { path = "../../crates/media/iso9660" }
 ogc-blockfs = { path = "../../crates/services/ogc-blockfs" }
+ogc-game-image = { path = "../../crates/services/ogc-game-image" }
+ogc-nincfg = { path = "../../crates/services/ogc-nincfg" }
 ogc-audio = { path = "../../crates/hardware/ogc-audio" }
 ogc-audio-sys = { path = "../../crates/hardware/ogc-audio-sys" }
 ogc-aram = { path = "../../crates/hardware/ogc-aram" }
@@ -354,6 +356,10 @@ path = "src/exfat_sd_probe/main.rs"
 [[bin]]
 name = "fat_sd_probe"
 path = "src/fat_sd_probe/main.rs"
+
+[[bin]]
+name = "loader_formats_probe"
+path = "src/loader_formats_probe/main.rs"
 
 [[bin]]
 name = "hid_descriptor_probe"

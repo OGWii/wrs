@@ -495,6 +495,7 @@ const PROBE_BINARIES: &[&str] = &[
     "wiisd_probe",
     "fat_sd_probe",
     "exfat_sd_probe",
+    "loader_formats_probe",
     "hid_descriptor_probe",
     "lwp_probe",
 ];
@@ -684,6 +685,7 @@ mod probe_artifact_tests {
                 "bluetooth_probe",
                 "exfat_sd_probe",
                 "libdb_diagnostics_probe",
+                "loader_formats_probe",
                 "wii_remote_stability_probe",
             ] {
                 assert!(binaries.contains(&probe), "{probe} missing in {mode:?}");
@@ -704,9 +706,9 @@ mod probe_artifact_tests {
                 );
             }
             let expected_count = match mode {
-                Plain => 47,
-                MountedLog | Dolphin => 57,
-                AgentReport => 42,
+                Plain => 48,
+                MountedLog | Dolphin => 58,
+                AgentReport => 43,
             };
             assert_eq!(binaries.len(), expected_count, "output count in {mode:?}");
         }
