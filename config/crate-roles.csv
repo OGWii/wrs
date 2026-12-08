@@ -99,3 +99,4 @@ ui-input-probe-tests,probes/ui-input-probe-tests,tool,host-tests,tool,false,tool
 examples,examples,probe,example-programs,probes,false,probe,pure,examples
 xtask,xtask,tool,repository-tool,tool,false,tool,pure,none
 ogc-controller,crates/services/ogc-controller,services,controller-input-service,input,true,abi-only,protocol,input-probe
+ogc-controller-protocol,crates/services/ogc-controller-protocol,services,controller-report-protocol,input,true,abi-only,protocol,input-probe

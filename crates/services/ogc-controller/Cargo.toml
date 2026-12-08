@@ -8,6 +8,7 @@ license.workspace = true
 usb-hotplug-probe = []
 
 [dependencies]
+ogc-controller-protocol = { path = "../ogc-controller-protocol" }
 ogc-bt-sync = { path = "../ogc-bt-sync" }
 
 [target.'cfg(target_arch = "powerpc")'.dependencies]

@@ -19,11 +19,12 @@ mod reports;
 pub use reports::*;
 #[cfg(any(test, target_arch = "powerpc"))]
 mod usb_report_state;
-mod xbox_report;
+#[cfg(target_arch = "powerpc")]
+use ogc_controller_protocol::xbox_report;
 pub use ogc_bt_sync::switch::*;
 pub mod usb_hid;
-#[cfg(any(test, target_arch = "powerpc"))]
-mod usb_switch;
+#[cfg(target_arch = "powerpc")]
+use ogc_controller_protocol::usb_switch;
 
 #[cfg(target_arch = "powerpc")]
 mod hardware;

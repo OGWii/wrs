@@ -3,7 +3,7 @@
 #[cfg(test)]
 extern crate alloc;
 
-use ogc_bt_sync::switch::{
+use crate::switch::{
     SWITCH_HID_INPUT_SUBCOMMAND_ACK, SwitchCalibration, SwitchOutputPacket, SwitchSetupEngine,
     SwitchSetupError, SwitchSetupProgress, parse_switch_subcommand_ack,
 };
@@ -22,7 +22,7 @@ struct EarlyResponse {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum SwitchInputDispatch {
+pub enum SwitchInputDispatch {
     StandardInput,
     Ignore,
     Malformed,
@@ -30,7 +30,7 @@ pub(crate) enum SwitchInputDispatch {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum UsbSwitchSetupError {
+pub enum UsbSwitchSetupError {
     Output(i32),
     Input(i32),
     Timeout,
@@ -38,20 +38,20 @@ pub(crate) enum UsbSwitchSetupError {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum UsbSwitchInputProgress {
+pub enum UsbSwitchInputProgress {
     Ignore,
     Send,
     Ready(SwitchCalibration),
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) struct UsbSwitchOutput {
+pub struct UsbSwitchOutput {
     bytes: [u8; OUTPUT_CAPACITY],
     len: u8,
 }
 
 impl UsbSwitchOutput {
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
     }
 }
@@ -100,7 +100,7 @@ enum Phase {
 /// Owns the protocol state for Nintendo Switch Pro USB setup. The USB caller
 /// owns real IOS buffers and calls these methods as transfers complete.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) struct UsbSwitchSetup {
+pub struct UsbSwitchSetup {
     phase: Phase,
     switch: SwitchSetupEngine,
     timeout_ticks: u64,
@@ -108,7 +108,7 @@ pub(crate) struct UsbSwitchSetup {
 }
 
 impl UsbSwitchSetup {
-    pub(crate) const fn new(timeout_ticks: u64) -> Self {
+    pub const fn new(timeout_ticks: u64) -> Self {
         Self {
             phase: Phase::SendUsb {
                 command: USB_HANDSHAKE,
@@ -121,7 +121,7 @@ impl UsbSwitchSetup {
         }
     }
 
-    pub(crate) fn next_output(&mut self, now: u64) -> Option<UsbSwitchOutput> {
+    pub fn next_output(&mut self, now: u64) -> Option<UsbSwitchOutput> {
         let phase = core::mem::replace(&mut self.phase, Phase::Failed);
         match phase {
             Phase::SendUsb {
@@ -159,7 +159,7 @@ impl UsbSwitchSetup {
 
     /// Complete one submitted interrupt OUT operation. libogc forwards the
     /// raw IOS status, so every nonnegative completion is successful.
-    pub(crate) fn output_complete(
+    pub fn output_complete(
         &mut self,
         result: i32,
         now: u64,
@@ -202,14 +202,14 @@ impl UsbSwitchSetup {
         }
     }
 
-    pub(crate) fn input_failed(&mut self, code: i32) -> UsbSwitchSetupError {
+    pub fn input_failed(&mut self, code: i32) -> UsbSwitchSetupError {
         self.phase = Phase::Failed;
         UsbSwitchSetupError::Input(code)
     }
 
     /// Accept a response from the interrupt IN endpoint. Unrelated reports and
     /// USB replies for a different command leave the current step pending.
-    pub(crate) fn receive(
+    pub fn receive(
         &mut self,
         report: &[u8],
         _now: u64,
@@ -290,7 +290,7 @@ impl UsbSwitchSetup {
 
     /// Apply a real tick deadline. The caller must retire the device when this
     /// returns an error because a pending IOS operation cannot be cancelled.
-    pub(crate) fn expire(&mut self, now: u64) -> Result<(), UsbSwitchSetupError> {
+    pub fn expire(&mut self, now: u64) -> Result<(), UsbSwitchSetupError> {
         match self.phase {
             Phase::WritingUsb { deadline, .. }
             | Phase::WritingNoTimeout { deadline }
@@ -332,11 +332,11 @@ impl UsbSwitchSetup {
         }
     }
 
-    pub(crate) const fn is_ready(&self) -> bool {
+    pub const fn is_ready(&self) -> bool {
         matches!(self.phase, Phase::Ready)
     }
 
-    pub(crate) const fn timeout_operation(&self) -> &'static str {
+    pub const fn timeout_operation(&self) -> &'static str {
         match self.phase {
             Phase::WritingUsb { .. }
             | Phase::WritingNoTimeout { .. }
@@ -369,7 +369,7 @@ impl UsbSwitchSetup {
     }
 }
 
-pub(crate) fn classify_ready_input(report: &[u8]) -> SwitchInputDispatch {
+pub fn classify_ready_input(report: &[u8]) -> SwitchInputDispatch {
     match report.first().copied() {
         Some(0x30..=0x33) => SwitchInputDispatch::StandardInput,
         Some(SWITCH_HID_INPUT_SUBCOMMAND_ACK) => {
@@ -418,12 +418,12 @@ fn switch_packet(packet: SwitchOutputPacket) -> UsbSwitchOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{vec, vec::Vec};
-    use ogc_bt_sync::switch::{
+    use crate::switch::{
         SWITCH_FACTORY_CALIBRATION_ADDRESS, SWITCH_SUBCMD_LOW_POWER_MODE,
         SWITCH_SUBCMD_SET_REPORT_MODE, SWITCH_SUBCMD_SPI_FLASH_READ,
         SWITCH_USER_CALIBRATION_ADDRESS, SwitchCalibrationSource,
     };
+    use alloc::{vec, vec::Vec};
 
     fn usb_reply(command: u8) -> [u8; 2] {
         [USB_RESPONSE_ID, command]

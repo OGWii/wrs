@@ -1,0 +1,9 @@
+[package]
+name = "ogc-controller-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Allocation-free controller report formats for Wii input backends"
+
+[lints]
+workspace = true

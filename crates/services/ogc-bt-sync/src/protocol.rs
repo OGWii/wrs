@@ -50,22 +50,24 @@ pub const L2CAP_CFG_UNKNOWN: u16 = 0x0003;
 pub const L2CAP_CONFIG_OPTION_MTU: u8 = 0x01;
 pub const L2CAP_HID_RECOMMENDED_MTU: u16 = 64;
 
-pub const HIDP_HDR_TRANS_MASK: u8 = 0xf0;
-pub const HIDP_HDR_PARAM_MASK: u8 = 0x0f;
-pub const HIDP_TRANS_HANDSHAKE: u8 = 0x00;
-pub const HIDP_TRANS_HIDCONTROL: u8 = 0x10;
-pub const HIDP_TRANS_GETREPORT: u8 = 0x40;
-pub const HIDP_TRANS_SETREPORT: u8 = 0x50;
-pub const HIDP_TRANS_GETPROTOCOL: u8 = 0x60;
-pub const HIDP_TRANS_SETPROTOCOL: u8 = 0x70;
-pub const HIDP_TRANS_GETIDLE: u8 = 0x80;
-pub const HIDP_TRANS_SETIDLE: u8 = 0x90;
-pub const HIDP_TRANS_DATA: u8 = 0xa0;
-pub const HIDP_TRANS_DATAC: u8 = 0xb0;
-pub const HIDP_DATA_RTYPE_OTHER: u8 = 0x00;
-pub const HIDP_DATA_RTYPE_INPUT: u8 = 0x01;
-pub const HIDP_DATA_RTYPE_OUTPUT: u8 = 0x02;
-pub const HIDP_DATA_RTYPE_FEATURE: u8 = 0x03;
+pub use ogc_controller_protocol::hidp::{
+HIDP_HDR_TRANS_MASK,
+HIDP_HDR_PARAM_MASK,
+HIDP_TRANS_HANDSHAKE,
+HIDP_TRANS_HIDCONTROL,
+HIDP_TRANS_GETREPORT,
+HIDP_TRANS_SETREPORT,
+HIDP_TRANS_GETPROTOCOL,
+HIDP_TRANS_SETPROTOCOL,
+HIDP_TRANS_GETIDLE,
+HIDP_TRANS_SETIDLE,
+HIDP_TRANS_DATA,
+HIDP_TRANS_DATAC,
+HIDP_DATA_RTYPE_OTHER,
+HIDP_DATA_RTYPE_INPUT,
+HIDP_DATA_RTYPE_OUTPUT,
+HIDP_DATA_RTYPE_FEATURE,
+};
 
 pub const HCI_EVENT_INQUIRY_COMPLETE: u8 = 0x01;
 pub const HCI_EVENT_INQUIRY_RESULT: u8 = 0x02;
@@ -642,14 +644,9 @@ pub fn parse_l2cap_signal_payload(signal: L2capSignal<'_>) -> Result<L2capSignal
 }
 
 pub fn parse_hidp_packet(buf: &[u8]) -> Result<HidpPacket<'_>> {
-    if buf.is_empty() {
-        return Err(Error::MalformedL2cap);
-    }
-    Ok(HidpPacket {
-        transaction: buf[0] & HIDP_HDR_TRANS_MASK,
-        parameter: buf[0] & HIDP_HDR_PARAM_MASK,
-        payload: &buf[1..],
-    })
+    let (transaction, parameter, payload) =
+        ogc_controller_protocol::hidp::split_packet(buf).ok_or(Error::MalformedL2cap)?;
+    Ok(HidpPacket { transaction, parameter, payload })
 }
 
 pub fn build_l2cap_connection_request(

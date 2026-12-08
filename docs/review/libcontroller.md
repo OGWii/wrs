@@ -167,7 +167,7 @@ and strict PowerPC Clippy checks pass.
 - `crates/services/ogc-controller/src/hardware.rs`: real PAD/WPAD/USB polling and
   Bluetooth sample integration. Hardware APIs are available only on PowerPC.
 - `crates/services/ogc-controller/src/reports.rs`: portable report decoding.
-- `crates/services/ogc-bt-sync/src/switch.rs`: shared Switch bytes and parsers.
+- `crates/services/ogc-controller-protocol/src/switch.rs`: shared Switch bytes and parsers.
 - `crates/services/ogc-bt-sync/src/hid_host.rs`: live HIDP initialization and queue.
 
 The host compiles the actual shared model/protocol engines. It has no substitute

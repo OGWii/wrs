@@ -9,6 +9,7 @@ joycon-reconnect-probe = []
 native-radio-diagnostics = []
 
 [dependencies]
+ogc-controller-protocol = { path = "../ogc-controller-protocol" }
 wiiuse-rs = { path = "../wiiuse-rs" }
 
 [target.'cfg(target_arch = "powerpc")'.dependencies]

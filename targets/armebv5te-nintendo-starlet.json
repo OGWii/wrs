@@ -1,0 +1,31 @@
+{
+  "abi": "eabi",
+  "arch": "arm",
+  "asm-args": [
+    "-march=armv5te",
+    "-mbig-endian"
+  ],
+  "atomic-cas": false,
+  "c-enum-min-bits": 8,
+  "crt-objects-fallback": "false",
+  "data-layout": "E-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
+  "emit-debug-gdb-scripts": false,
+  "features": "+soft-float,+strict-align",
+  "frame-pointer": "always",
+  "has-thumb-interworking": true,
+  "linker": "rust-lld",
+  "linker-flavor": "gnu-lld",
+  "llvm-floatabi": "soft",
+  "llvm-target": "armebv5te-none-eabi",
+  "max-atomic-width": 0,
+  "metadata": {
+    "description": "Wii Starlet ARM926EJ-S proof target (bare, big-endian, soft-float)",
+    "host_tools": false,
+    "std": false
+  },
+  "panic-strategy": "abort",
+  "relocation-model": "static",
+  "target-pointer-width": 32,
+  "target-endian": "big",
+  "cpu": "arm926ej-s"
+}
