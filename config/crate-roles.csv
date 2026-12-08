@@ -100,3 +100,5 @@ examples,examples,probe,example-programs,probes,false,probe,pure,examples
 xtask,xtask,tool,repository-tool,tool,false,tool,pure,none
 ogc-controller,crates/services/ogc-controller,services,controller-input-service,input,true,abi-only,protocol,input-probe
 ogc-controller-protocol,crates/services/ogc-controller-protocol,services,controller-report-protocol,input,true,abi-only,protocol,input-probe
+ogc-game-image,crates/services/ogc-game-image,services,read-only-game-image,storage,true,abi-only,protocol,loader-formats-probe
+ogc-nincfg,crates/services/ogc-nincfg,services,nintendont-config-codec,storage,true,abi-only,protocol,loader-formats-probe

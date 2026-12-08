@@ -1,0 +1,18 @@
+[package]
+name = "ogc-game-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Portable read-only byte ranges and headers for raw game images"
+
+[features]
+default = []
+blockfs = ["dep:ogc-blockfs"]
+fat = ["dep:ogc-fat"]
+
+[target.'cfg(target_arch = "powerpc")'.dependencies]
+ogc-blockfs = { path = "../ogc-blockfs", optional = true }
+ogc-fat = { path = "../ogc-fat", optional = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "ogc-nincfg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Allocation-free Nintendont launch configuration wire codec"
+
+[lints]
+workspace = true
