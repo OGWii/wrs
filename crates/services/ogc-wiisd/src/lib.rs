@@ -887,13 +887,14 @@ mod imp {
         transfer_succeeded(ret, deselect_result)
     }
 
-    pub fn write_sectors(sector: u32, mut num_sectors: u32, buffer: *const c_void) -> bool {
+    pub fn write_sectors_status(sector: u32, mut num_sectors: u32, buffer: *const c_void) -> i32 {
         // BUG FIX: Match C's zero-sector request behavior for writes too.
         if !transfer_request_valid(INITIALIZED.load(Ordering::Acquire), buffer, num_sectors) {
-            return false;
+            return ogc_ipc::IPC_EINVAL;
         }
-        if select_card() < 0 {
-            return false;
+        let selected = select_card();
+        if selected < 0 {
+            return selected;
         }
 
         let mut ret = 0;
@@ -903,7 +904,7 @@ mod imp {
             while num_sectors > 0 {
                 let sectors_now = num_sectors.min(BOUNCE_SECTORS as u32);
                 let Some(block_offset) = block_offset(sector, SDHC.load(Ordering::Acquire)) else {
-                    ret = -1;
+                    ret = ogc_ipc::IPC_EINVAL;
                     break;
                 };
                 let bounce = unsafe { static_bytes_mut(addr_of_mut!(RW_BUFFER)) };
@@ -933,7 +934,7 @@ mod imp {
                     break;
                 }
                 let Some(next_sector) = sector.checked_add(sectors_now) else {
-                    ret = -1;
+                    ret = ogc_ipc::IPC_EINVAL;
                     break;
                 };
                 sector = next_sector;
@@ -941,7 +942,7 @@ mod imp {
         } else {
             let Some(block_offset) = block_offset(sector, SDHC.load(Ordering::Acquire)) else {
                 deselect_card();
-                return false;
+                return ogc_ipc::IPC_EINVAL;
             };
             ret = send_command!(
                 SDIO_CMD_WRITEMULTIBLOCK,
@@ -955,8 +956,9 @@ mod imp {
             );
         }
 
-        let deselect_result = deselect_card();
-        transfer_succeeded(ret, deselect_result)
+        // As in C, deselection is best-effort; return the write status.
+        let _ = deselect_card();
+        ret
     }
 
     #[cfg(test)]
@@ -1034,7 +1036,18 @@ unsafe extern "C" fn read_sectors(_sector: u32, _num_sectors: u32, _buffer: *mut
 
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn write_sectors(sector: u32, num_sectors: u32, buffer: *const c_void) -> bool {
-    imp::write_sectors(sector, num_sectors, buffer)
+    imp::write_sectors_status(sector, num_sectors, buffer) >= 0
+}
+
+/// Write one front-SD sector and return its synchronous IOS status.
+/// Unlike the C boolean callback, this retains the command's negative result.
+///
+/// # Safety
+/// The caller must own the initialized front-SD interface exclusively for
+/// this call; its mount must prevent concurrent SD I/O or shutdown.
+#[cfg(target_arch = "powerpc")]
+pub unsafe fn write_sector_status(sector: u32, buffer: &[u8; 512]) -> i32 {
+    imp::write_sectors_status(sector, 1, buffer.as_ptr().cast())
 }
 
 #[cfg(not(target_arch = "powerpc"))]

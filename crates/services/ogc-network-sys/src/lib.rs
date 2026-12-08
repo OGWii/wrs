@@ -47,6 +47,7 @@ pub const INVALID_SOCKET: u32 = !0;
 pub const SOCKET_ERROR: i32 = -1;
 
 mod startup_ip;
+pub use startup_ip::{HostIpState, HostIpTrace};
 #[cfg(test)]
 use startup_ip::retry_network_ip;
 use startup_ip::{startup_network_ip, startup_socket_result};
@@ -362,9 +363,6 @@ fn write_ipv4_string(dst: *mut c_char, addr: u32) {
     }
 }
 
-#[cfg(any(target_arch = "powerpc", test))]
-mod init_abort;
-
 #[cfg(target_arch = "powerpc")]
 mod wii_backend {
     use super::*;
@@ -381,7 +379,9 @@ mod wii_backend {
     static NET_INIT_LOCK: AtomicBool = AtomicBool::new(false);
     static NET_INIT_ABORT: AtomicBool = AtomicBool::new(false);
     static NET_DEINIT_LOCK: AtomicBool = AtomicBool::new(false);
-    static NET_INIT_ENTRY_LOCK: AtomicBool = AtomicBool::new(false);
+    // Read and write only in short interrupt-guarded sections on the single
+    // PPC core. No borrow of this value survives an IOS call or a sleep.
+    static mut HOST_IP_TRACE: HostIpTrace = HostIpTrace::EMPTY;
     static NETWORK_LEASES: AtomicU32 = AtomicU32::new(0);
     static NET_ASYNC_THREAD: AtomicU32 = AtomicU32::new(u32::MAX);
     static NET_ASYNC_REAP_PENDING: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -495,30 +495,25 @@ mod wii_backend {
 
     struct NetDeinitGuard;
 
-    struct NetInitEntryGuard;
-
-    impl NetInitEntryGuard {
-        fn lock() -> Self {
-            while NET_INIT_ENTRY_LOCK
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                core::hint::spin_loop();
-            }
-            Self
-        }
+    // Timer preemption must not leave a higher-priority caller spinning on a
+    // lower-priority caller's guard. Bookkeeping uses the SDK's short IRQ
+    // critical section; no allocation, IOS, LWP call or user callback inside.
+    fn update_host_ip_trace(trace: HostIpTrace) {
+        let _irq = ogc_sys::InterruptGuard::new();
+        // SAFETY: protected by this single-core interrupt guard.
+        unsafe { HOST_IP_TRACE = trace };
     }
 
-    impl Drop for NetInitEntryGuard {
-        fn drop(&mut self) {
-            NET_INIT_ENTRY_LOCK.store(false, Ordering::Release);
-        }
+    pub(super) fn host_ip_trace() -> HostIpTrace {
+        let _irq = ogc_sys::InterruptGuard::new();
+        // SAFETY: protected by this single-core interrupt guard; copied out.
+        unsafe { HOST_IP_TRACE }
     }
 
     impl NetDeinitGuard {
         fn lock() -> Self {
             loop {
-                let entry_guard = NetInitEntryGuard::lock();
+                let entry_guard = ogc_sys::InterruptGuard::new();
                 if !NET_DEINIT_LOCK.load(Ordering::Acquire) {
                     NET_DEINIT_LOCK.store(true, Ordering::Release);
                     drop(entry_guard);
@@ -542,7 +537,7 @@ mod wii_backend {
     }
 
     fn begin_net_init() -> Result<NetInitStart, ()> {
-        let _entry_guard = NetInitEntryGuard::lock();
+        let _entry_guard = ogc_sys::InterruptGuard::new();
         if NET_DEINIT_LOCK.load(Ordering::Acquire) {
             return Err(());
         }
@@ -556,6 +551,9 @@ mod wii_backend {
             return Err(());
         }
         NET_INIT_ABORT.store(false, Ordering::Release);
+        // SAFETY: the initialization entry critical section is still held.
+        unsafe { HOST_IP_TRACE = HostIpTrace::EMPTY };
+        trace_net_init_stage(1);
         Ok(NetInitStart::Started)
     }
 
@@ -639,7 +637,6 @@ mod wii_backend {
     }
 
     pub fn net_init() -> i32 {
-        trace_net_init_stage(1);
         match begin_net_init() {
             Ok(NetInitStart::AlreadyInitialized) => return 0,
             Ok(NetInitStart::Started) => {}
@@ -700,7 +697,7 @@ mod wii_backend {
         // libogc starts the socket interface before it checks whether DHCP has
         // assigned an address. A pre-existing host ID does not prove that this
         // process has started the socket interface on its IOS descriptor.
-        if let Err(error) = startup_interface_ip(&ip_top) {
+        if let Err(error) = startup_interface_ip(&ip_top, recovered_wc24) {
             return finish_file_operation(ip_top, error);
         }
         if NET_INIT_ABORT.load(Ordering::Acquire) {
@@ -717,10 +714,15 @@ mod wii_backend {
         0
     }
 
-    fn startup_interface_ip(ip_top: &FileDescriptor) -> Result<i32, i32> {
+    fn startup_interface_ip(
+        ip_top: &FileDescriptor,
+        recovered_wc24: bool,
+    ) -> Result<i32, i32> {
         // Like C, start the socket service once. The DHCP retry only polls
         // for the host ID, without restarting the socket service.
-        startup_network_ip(
+        let mut trace = HostIpTrace { wc24_fallback: recovered_wc24, ..HostIpTrace::EMPTY };
+        update_host_ip_trace(trace);
+        let result = startup_network_ip(
             -ETIMEDOUT,
             || {
                 super::trace_net_init_stage(15);
@@ -734,12 +736,22 @@ mod wii_backend {
                 super::trace_net_init_stage(16);
                 run_cancellable_init_step(
                     || NET_INIT_ABORT.load(Ordering::Acquire),
-                    || startup_socket_result(ip_top.ioctl_result(IOCTL_SO_GETHOSTID, IoctlBuffers::empty())),
+                    || {
+                        trace.query_started();
+                        update_host_ip_trace(trace);
+                        let raw = ip_top.ioctl_result(IOCTL_SO_GETHOSTID, IoctlBuffers::empty());
+                        trace.query_finished(raw);
+                        update_host_ip_trace(trace);
+                        startup_socket_result(raw)
+                    },
                     |_| {},
                 )
             },
             wait_network_startup_retry,
-        )
+        );
+        trace.startup_finished(result, -ETIMEDOUT);
+        update_host_ip_trace(trace);
+        result
     }
 
     // Development screen stages: 10 manage open, 11 link status, 12 IP-top
@@ -1067,11 +1079,25 @@ mod wii_backend {
     }
 
     pub(super) fn net_try_request_init_abort() -> Result<bool, i32> {
-        init_abort::try_request_init_abort(&NET_INIT_ENTRY_LOCK, &NET_INIT_LOCK, &NET_INIT_ABORT)
+        let _irq = ogc_sys::InterruptGuard::new();
+        let pending = NET_INIT_LOCK.load(Ordering::Acquire);
+        if pending {
+            NET_INIT_ABORT.store(true, Ordering::Release);
+        }
+        Ok(pending)
     }
 
     pub(super) fn net_init_in_flight() -> bool {
         NET_INIT_LOCK.load(Ordering::Acquire)
+    }
+
+    pub(super) fn released_status() -> i32 {
+        let _irq = ogc_sys::InterruptGuard::new();
+        if NET_INIT_LOCK.load(Ordering::Acquire) {
+            -EBUSY
+        } else {
+            net_get_status()
+        }
     }
 
     pub fn net_get_status() -> i32 {
@@ -1172,7 +1198,7 @@ mod wii_backend {
     #[cfg(not(gamecube))]
     pub(super) fn lease_acquire() -> Result<FileDescriptor, i32> {
         lwp::current_thread_checked().map_err(|_| -EBUSY)?;
-        let _guard = NetInitEntryGuard::lock();
+        let _guard = ogc_sys::InterruptGuard::new();
         if NET_DEINIT_LOCK.load(Ordering::Acquire) {
             return Err(-EBUSY);
         }
@@ -1188,7 +1214,7 @@ mod wii_backend {
 
     #[cfg(not(gamecube))]
     pub(super) fn lease_release() {
-        let _guard = NetInitEntryGuard::lock();
+        let _guard = ogc_sys::InterruptGuard::new();
         let count = NETWORK_LEASES.load(Ordering::Relaxed);
         assert!(count > 0, "network lease underflow");
         NETWORK_LEASES.store(count - 1, Ordering::Release);
@@ -1997,11 +2023,25 @@ pub fn net_init_async_with_wc24_recovery() -> i32 {
     runtime_unreachable()
 }
 
+/// Latest host-ID startup trace; this does not call IOS or wait for a lock.
+pub fn initialization_host_ip_trace() -> HostIpTrace {
+    powerpc_return!(wii_backend::host_ip_trace());
+    HostIpTrace::EMPTY
+}
+
+/// Status for a polling client which may resubmit on a terminal error.
+/// Unlike the compatibility ABI, stay busy until the prior initializer
+/// releases ownership (including its callback and reaper setup).
+pub fn initialization_released_status() -> i32 {
+    powerpc_return!(wii_backend::released_status());
+    runtime_unreachable()
+}
+
 /// Request an in-flight initialization to stop after its current IOS call.
 ///
-/// Returns `Ok(true)` if the abort flag was set, `Ok(false)` if no initializer
-/// was observed, or `Err(-EBUSY)` if entry ownership was changing. This never
-/// waits for IOS, closes sockets, or guarantees that the worker has returned.
+/// Returns `Ok(true)` if the abort flag was set or `Ok(false)` if no initializer
+/// was observed. This never waits for IOS, closes sockets, or guarantees
+/// that the worker has returned.
 pub fn net_try_request_init_abort() -> Result<bool, i32> {
     powerpc_return!(wii_backend::net_try_request_init_abort());
     runtime_unreachable()

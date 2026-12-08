@@ -31,6 +31,14 @@ pub fn transfer<E>(
     Ok(completed)
 }
 
+/// File replacement callers cannot silently retry or accept a failed prefix.
+pub(crate) fn require_no_partial_error<E>(
+    completed: usize,
+    partial_error: Option<E>,
+) -> Result<usize, E> {
+    partial_error.map_or(Ok(completed), Err)
+}
+
 const READ_DMA_BYTES: usize = 4096;
 
 #[repr(align(32))]
@@ -127,6 +135,21 @@ pub fn allocation<T, E>(
 mod tests {
     use super::{allocation, close, flush, transfer};
     #[test]
+    fn checked_write_preserves_first_transport_error_after_a_prefix() {
+        let mut terminal = None;
+        let written = transfer(8, -1, &mut terminal, |at| {
+            if at == 0 { Ok(4) } else { Err(-103) }
+        })
+        .unwrap();
+        assert_eq!(written, 4);
+        assert_eq!(
+            super::require_no_partial_error(written, terminal),
+            Err(-103)
+        );
+        assert_eq!(super::require_no_partial_error(8, None::<i32>), Ok(8));
+    }
+
+    #[test]
     fn batched_read_counts_clusters_and_partial_edges() {
         extern crate alloc;
         let mut calls = alloc::vec::Vec::new();
@@ -183,7 +206,9 @@ mod tests {
         let count = transfer(out.len(), -1, &mut None, |done| {
             let n = batch.read(
                 &mut out[done..],
-                0, 512, 8 - done / 512,
+                0,
+                512,
+                8 - done / 512,
                 |count, dst| {
                     // An affected device can return success for a bad batch.
                     dst.fill(if count == 1 { lba } else { 0xff });

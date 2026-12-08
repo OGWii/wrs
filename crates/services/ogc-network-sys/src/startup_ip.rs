@@ -23,6 +23,72 @@ fn checked_host_id(value: i32) -> Result<i32, i32> {
     }
 }
 
+/// The most recent host-ID query state in an SDK initialization attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum HostIpState {
+    NotStarted,
+    Waiting,
+    NoAddress,
+    Assigned,
+    IpcError,
+    IosError,
+    Exhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostIpTrace {
+    pub state: HostIpState,
+    pub queries: u32,
+    pub zero_replies: u32,
+    /// Raw IPC or IOS error. Successful IP addresses are not stored here.
+    pub raw_error: i32,
+    pub wc24_fallback: bool,
+}
+
+impl HostIpTrace {
+    pub const EMPTY: Self = Self {
+        state: HostIpState::NotStarted,
+        queries: 0,
+        zero_replies: 0,
+        raw_error: 0,
+        wc24_fallback: false,
+    };
+
+    pub(super) fn query_started(&mut self) {
+        self.queries += 1;
+        self.state = HostIpState::Waiting;
+        self.raw_error = 0;
+    }
+
+    pub(super) fn query_finished(&mut self, raw: Result<i32, i32>) {
+        match raw {
+            Err(error) => {
+                self.state = HostIpState::IpcError;
+                self.raw_error = error;
+            }
+            Ok(0) => {
+                self.state = HostIpState::NoAddress;
+                self.zero_replies += 1;
+            }
+            Ok(value) if checked_host_id(startup_socket_result(Ok(value)).unwrap_or(value)).is_err() => {
+                self.state = HostIpState::IosError;
+                self.raw_error = value;
+            }
+            Ok(_) => self.state = HostIpState::Assigned,
+        }
+    }
+
+    pub(super) fn startup_finished(&mut self, result: Result<i32, i32>, timeout_error: i32) {
+        if result == Err(timeout_error)
+            && self.state == HostIpState::NoAddress
+            && self.zero_replies == MAX_NETWORK_IP_RETRIES as u32 + 1
+        {
+            self.state = HostIpState::Exhausted;
+        }
+    }
+}
+
 pub(super) const MAX_NETWORK_IP_RETRIES: usize = 100;
 
 pub(super) fn retry_network_ip(
@@ -58,6 +124,38 @@ pub(super) fn startup_network_ip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traces_raw_timeout_and_exhaustion_without_confusing_ip_or_ipc() {
+        let mut trace = HostIpTrace::EMPTY;
+        trace.wc24_fallback = true;
+        trace.query_started();
+        trace.query_finished(Ok(-76));
+        trace.startup_finished(Err(-110), -110);
+        assert_eq!(trace.state, HostIpState::IosError);
+        assert_eq!(trace.raw_error, -76);
+        trace.query_started();
+        trace.query_finished(Err(-6));
+        assert_eq!(trace.state, HostIpState::IpcError);
+        assert_eq!(trace.raw_error, -6);
+        trace.query_started();
+        trace.query_finished(Ok(0xc0a8_0203u32 as i32));
+        assert_eq!(trace.state, HostIpState::Assigned);
+        assert_eq!(trace.raw_error, 0);
+        assert!(trace.wc24_fallback);
+
+        let mut trace = HostIpTrace::EMPTY;
+        let result = retry_network_ip(-110, || {
+            trace.query_started();
+            trace.query_finished(Ok(0));
+            Ok(0)
+        }, || {});
+        trace.startup_finished(result, -110);
+        assert_eq!(result, Err(-110));
+        assert_eq!(trace.queries, 101);
+        assert_eq!(trace.zero_replies, 101);
+        assert_eq!(trace.state, HostIpState::Exhausted);
+    }
 
     #[test]
     fn normalizes_only_retryable_socket_replies_not_transport_errors_or_addresses() {

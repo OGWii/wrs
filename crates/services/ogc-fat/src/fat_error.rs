@@ -12,6 +12,8 @@ pub enum FatError {
     UnsupportedVariant,
     PathError,
     Io,
+    /// Front SD refused a sector write; retains the raw IOS status.
+    SdWrite(i32),
     NotFound,
     NoSpace,
     ReadOnly,
@@ -34,7 +36,7 @@ pub fn fat_errno(error: FatError) -> i32 {
         FatError::InvalidBootSector => sysbase::EBADMSG,
         FatError::UnsupportedVariant => sysbase::ENOTSUP,
         FatError::PathError => sysbase::EINVAL,
-        FatError::Io => sysbase::EIO,
+        FatError::Io | FatError::SdWrite(_) => sysbase::EIO,
         FatError::NotFound => sysbase::ENOENT,
         FatError::NoSpace => sysbase::ENOSPC,
         FatError::ReadOnly => sysbase::EROFS,

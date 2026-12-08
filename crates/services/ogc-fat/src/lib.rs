@@ -484,14 +484,30 @@ impl FatMount {
         let mut sector = AlignedSector([0; MAX_SECTOR_BYTES]);
         sector.0[..self.bytes_per_sector as usize]
             .copy_from_slice(&buffer[..self.bytes_per_sector as usize]);
-        unsafe {
-            if write_sectors(lba, 1, sector.0.as_ptr().cast()) {
-                Ok(())
-            } else if self.check_media().is_err() {
-                Err(FatError::MediaRemoved)
-            } else {
-                Err(FatError::Io)
+        let ios_status = if self.bytes_per_sector as usize == MIN_SECTOR_BYTES
+            && core::ptr::eq(self.disc, &ogc_wiisd::WII_SD_INTERFACE)
+        {
+            let bytes: &[u8; MIN_SECTOR_BYTES] = sector.0[..MIN_SECTOR_BYTES]
+                .try_into()
+                .map_err(|_| FatError::Io)?;
+            // SAFETY: The shared FAT mutex owns this transport and the sector
+            // uses the same cache-line-aligned bounce buffer as the C callback.
+            let status = unsafe { ogc_wiisd::write_sector_status(lba, bytes) };
+            if status >= 0 {
+                return Ok(());
             }
+            Some(status)
+        } else {
+            // SAFETY: The mounted interface receives its aligned sector buffer.
+            if unsafe { write_sectors(lba, 1, sector.0.as_ptr().cast()) } {
+                return Ok(());
+            }
+            None
+        };
+        if self.check_media().is_err() {
+            Err(FatError::MediaRemoved)
+        } else {
+            Err(ios_status.map_or(FatError::Io, FatError::SdWrite))
         }
     }
 
@@ -984,7 +1000,11 @@ impl FatFile {
         self.read_with_strategy(output, true)
     }
 
-    fn read_with_strategy(&mut self, output: &mut [u8], single_sector_only: bool) -> Result<usize, FatError> {
+    fn read_with_strategy(
+        &mut self,
+        output: &mut [u8],
+        single_sector_only: bool,
+    ) -> Result<usize, FatError> {
         if self.state.flags & sysbase::O_ACCMODE == sysbase::O_WRONLY {
             return Err(FatError::BadDescriptor);
         }
@@ -994,7 +1014,13 @@ impl FatFile {
         let lock = unsafe { self.state.mount.as_ref() }.ok_or(FatError::Io)?;
         let mut mount = lock.lock();
         mount.ensure_online()?;
-        read_file_bytes(&mut mount, &mut self.state, output, &mut None, single_sector_only)
+        read_file_bytes(
+            &mut mount,
+            &mut self.state,
+            output,
+            &mut None,
+            single_sector_only,
+        )
     }
 
     /// Set the current file position. The position may be past the file end.
@@ -1063,6 +1089,23 @@ impl FatFile {
 
     /// Write bytes at the current position. Return the number of bytes written.
     pub fn write(&mut self, bytes: &[u8]) -> Result<usize, FatError> {
+        self.write_inner(bytes, &mut None)
+    }
+
+    /// Write bytes and report a terminal backend error even after some bytes
+    /// have been accepted. On error a prefix may have reached disk and advanced
+    /// the cursor. Use this for newly created files that are discarded on error.
+    pub fn write_checked(&mut self, bytes: &[u8]) -> Result<usize, FatError> {
+        let mut partial_error = None;
+        let written = self.write_inner(bytes, &mut partial_error)?;
+        file_transfer::require_no_partial_error(written, partial_error)
+    }
+
+    fn write_inner(
+        &mut self,
+        bytes: &[u8],
+        partial_error: &mut Option<FatError>,
+    ) -> Result<usize, FatError> {
         if self.state.flags & (sysbase::O_WRONLY | sysbase::O_RDWR) == 0 {
             return Err(FatError::BadDescriptor);
         }
@@ -1079,7 +1122,7 @@ impl FatFile {
         if len == 0 {
             return Err(FatError::FileTooLarge);
         }
-        write_file_bytes(&mut mount, &mut self.state, &bytes[..len], &mut None)
+        write_file_bytes(&mut mount, &mut self.state, &bytes[..len], partial_error)
     }
 
     /// Set the file size in bytes.

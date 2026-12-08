@@ -1953,7 +1953,7 @@ fn log_fat_result(logger: &mut ProbeLogger, label: &str, result: &Result<(), fat
         Err(fat::FatError::InvalidBootSector) => "invalid-boot-sector",
         Err(fat::FatError::UnsupportedVariant) => "unsupported-variant",
         Err(fat::FatError::PathError) => "path-error",
-        Err(fat::FatError::Io) => "io",
+        Err(fat::FatError::Io | fat::FatError::SdWrite(_)) => "io",
         Err(fat::FatError::NotFound) => "not-found",
         Err(fat::FatError::NoSpace) => "no-space",
         Err(fat::FatError::ReadOnly) => "read-only",
