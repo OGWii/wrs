@@ -1,0 +1,14 @@
+[package]
+name = "starlet-abi-fixture"
+version = "0.1.0"
+edition = "2024"
+license = "Zlib"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+ogc-controller-protocol = { path = "../../../crates/services/ogc-controller-protocol" }
+
+[workspace]
