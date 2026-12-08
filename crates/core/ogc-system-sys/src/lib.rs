@@ -7,6 +7,8 @@ mod dev;
 mod dev_protocol;
 mod rtc;
 mod startup_plan;
+#[cfg(any(test, all(target_arch = "powerpc", not(gamecube))))]
+mod mem2_layout;
 pub use clock::{ClockError, ClockSnapshot, RtcStage};
 #[cfg(ogc_dev)]
 pub use dev::capture as capture_dev_report;
@@ -1168,10 +1170,29 @@ fn seed_runtime_arenas(is_wii: bool) {
     };
     SYS_ARENA1_LO.store(arena1_lo, Ordering::Release);
     SYS_ARENA1_HI.store(0x8180_0000, Ordering::Release);
+    #[cfg(not(gamecube))]
     if is_wii {
-        SYS_ARENA2_LO.store(0x9000_0000, Ordering::Release);
-        SYS_ARENA2_HI.store(0x9400_0000, Ordering::Release);
+        // C's EnvRvlLowMem is at 0x80003100, with the MEM2 arena
+        // boundaries at +0x24/+0x28 and the IOS IPC start at +0x30.
+        const RVL_MEM2_ARENA_LO: usize = 0x8000_3124;
+        const RVL_MEM2_ARENA_HI: usize = 0x8000_3128;
+        const RVL_IPC_BUFFER_LO: usize = 0x8000_3130;
+        unsafe extern "C" {
+            static __ipcbufferLo: u8;
+        }
+        let (lo, hi) = unsafe {
+            mem2_layout::application_arena(
+                read_volatile(RVL_MEM2_ARENA_LO as *const u32) as usize,
+                read_volatile(RVL_MEM2_ARENA_HI as *const u32) as usize,
+                read_volatile(RVL_IPC_BUFFER_LO as *const u32) as usize,
+                core::ptr::addr_of!(__ipcbufferLo) as usize,
+            )
+        };
+        SYS_ARENA2_LO.store(lo, Ordering::Release);
+        SYS_ARENA2_HI.store(hi, Ordering::Release);
     }
+    #[cfg(gamecube)]
+    let _ = is_wii;
 }
 
 #[cfg(target_arch = "powerpc")]
