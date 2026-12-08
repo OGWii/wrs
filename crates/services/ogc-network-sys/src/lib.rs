@@ -8,22 +8,20 @@ compile_error!(
 extern crate alloc;
 
 use core::ffi::{CStr, c_char, c_void};
-#[cfg(ogc_dev)]
 use core::sync::atomic::{AtomicU32, Ordering};
 
-/// Current IOS step in development network initialization. Zero means idle.
-#[cfg(ogc_dev)]
-#[unsafe(no_mangle)]
+/// Last attempted IOS network initialization step. Zero means not yet started.
+#[cfg_attr(ogc_dev, unsafe(no_mangle))]
 pub static OGC_NET_INIT_STAGE: AtomicU32 = AtomicU32::new(0);
 
-#[cfg(ogc_dev)]
+/// Read startup progress without making an IOS request.
+pub fn initialization_stage() -> u32 {
+    OGC_NET_INIT_STAGE.load(Ordering::Acquire)
+}
+
 fn trace_net_init_stage(stage: u32) {
     OGC_NET_INIT_STAGE.store(stage, Ordering::Release);
 }
-
-#[cfg(not(ogc_dev))]
-#[inline]
-fn trace_net_init_stage(_: u32) {}
 
 mod ipc_cleanup;
 #[cfg(not(gamecube))]
