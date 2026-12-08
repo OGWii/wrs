@@ -43,10 +43,10 @@ pub(crate) struct ReadBatch {
 }
 
 impl ReadBatch {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(single_sector_only: bool) -> Self {
         Self {
             dma: ReadDma([0; READ_DMA_BYTES]),
-            single_sector_only: false,
+            single_sector_only,
         }
     }
 
@@ -130,7 +130,7 @@ mod tests {
     fn batched_read_counts_clusters_and_partial_edges() {
         extern crate alloc;
         let mut calls = alloc::vec::Vec::new();
-        let mut dma = super::ReadBatch::new();
+        let mut dma = super::ReadBatch::new(false);
         let mut out = [0; 17 * 512];
         let mut cursor = 1;
         assert_eq!(
@@ -176,10 +176,35 @@ mod tests {
     }
 
     #[test]
+    fn single_sector_mode_never_accepts_data_from_a_silent_bad_batch() {
+        let mut out = [0u8; 8 * 512];
+        let mut batch = super::ReadBatch::new(true);
+        let mut lba = 1u8;
+        let count = transfer(out.len(), -1, &mut None, |done| {
+            let n = batch.read(
+                &mut out[done..],
+                0, 512, 8 - done / 512,
+                |count, dst| {
+                    // An affected device can return success for a bad batch.
+                    dst.fill(if count == 1 { lba } else { 0xff });
+                    Ok::<(), i32>(())
+                },
+                |_| false,
+            )?;
+            lba += 1;
+            Ok(n)
+        });
+        assert_eq!(count, Ok(out.len()));
+        for (index, sector) in out.chunks_exact(512).enumerate() {
+            assert!(sector.iter().all(|&b| b == (index + 1) as u8));
+        }
+    }
+
+    #[test]
     fn failed_batch_falls_back_without_exposing_failed_dma() {
         extern crate alloc;
         let mut calls = alloc::vec::Vec::new();
-        let mut dma = super::ReadBatch::new();
+        let mut dma = super::ReadBatch::new(false);
         let mut out = [0xcc; 4096];
         let mut error = None;
         assert_eq!(
@@ -207,7 +232,7 @@ mod tests {
         assert_eq!(calls, [8, 1, 1, 1]);
         assert!(out[..1024].iter().all(|&byte| byte == 0xa5));
         assert!(out[1024..].iter().all(|&byte| byte == 0xcc));
-        let mut dma = super::ReadBatch::new();
+        let mut dma = super::ReadBatch::new(false);
         let mut attempts = 0;
         assert_eq!(
             dma.read(

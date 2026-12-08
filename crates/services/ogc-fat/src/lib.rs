@@ -975,6 +975,16 @@ impl FatFile {
 
     /// Read bytes at the current file position.
     pub fn read(&mut self, output: &mut [u8]) -> Result<usize, FatError> {
+        self.read_with_strategy(output, false)
+    }
+
+    /// Read through the same FAT cursor, but request one sector per device
+    /// transfer. Use when multiblock reads are known to return unreliable data.
+    pub fn read_single_sectors(&mut self, output: &mut [u8]) -> Result<usize, FatError> {
+        self.read_with_strategy(output, true)
+    }
+
+    fn read_with_strategy(&mut self, output: &mut [u8], single_sector_only: bool) -> Result<usize, FatError> {
         if self.state.flags & sysbase::O_ACCMODE == sysbase::O_WRONLY {
             return Err(FatError::BadDescriptor);
         }
@@ -984,7 +994,7 @@ impl FatFile {
         let lock = unsafe { self.state.mount.as_ref() }.ok_or(FatError::Io)?;
         let mut mount = lock.lock();
         mount.ensure_online()?;
-        read_file_bytes(&mut mount, &mut self.state, output, &mut None)
+        read_file_bytes(&mut mount, &mut self.state, output, &mut None, single_sector_only)
     }
 
     /// Set the current file position. The position may be past the file end.
@@ -3057,7 +3067,7 @@ unsafe extern "C" fn fat_read_r(
         let mut mount = mount_lock.lock();
         let bytes = { core::slice::from_raw_parts_mut(ptr.cast::<u8>(), len) };
         let mut partial_error = None;
-        match read_file_bytes(&mut mount, file_state, bytes, &mut partial_error) {
+        match read_file_bytes(&mut mount, file_state, bytes, &mut partial_error, false) {
             Ok(read) => {
                 if let Some(error) = partial_error {
                     set_fat_errno(r, error);
@@ -3080,6 +3090,7 @@ fn read_file_bytes(
     file_state: &mut FatFileState,
     out: &mut [u8],
     partial_error: &mut Option<FatError>,
+    single_sector_only: bool,
 ) -> Result<usize, FatError> {
     *partial_error = None;
     if file_state.position >= file_state.size {
@@ -3088,7 +3099,7 @@ fn read_file_bytes(
 
     let cluster_size = mount.cluster_size();
     let total = min(out.len(), (file_state.size - file_state.position) as usize);
-    let mut batch = file_transfer::ReadBatch::new();
+    let mut batch = file_transfer::ReadBatch::new(single_sector_only);
     file_transfer::transfer(total, FatError::Io, partial_error, |copied| {
         let offset = file_state.position;
         let cluster_index = offset / cluster_size;
