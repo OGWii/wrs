@@ -24,6 +24,15 @@ fn trace_net_init_stage(stage: u32) {
 }
 
 mod ipc_cleanup;
+#[cfg(all(target_arch = "powerpc", not(gamecube)))]
+mod wc24_startup;
+
+const STAGE_SOCKET_READY_AFTER_WC24_RECOVERY: u32 = 30;
+
+/// Whether the last completed startup recovered from a WC24 startup failure.
+pub fn initialization_recovered_wc24() -> bool {
+    initialization_stage() == STAGE_SOCKET_READY_AFTER_WC24_RECOVERY
+}
 #[cfg(not(gamecube))]
 mod socket_rules;
 #[cfg(all(target_arch = "powerpc", not(gamecube)))]
@@ -420,6 +429,7 @@ mod wii_backend {
     struct AsyncInitContext {
         callback: Netcallback,
         usrdata: *mut c_void,
+        recover_wc24: bool,
     }
 
     #[repr(C)]
@@ -637,18 +647,18 @@ mod wii_backend {
         }
         reap_pending_async_init_thread();
 
-        let result = net_init_locked();
+        let result = net_init_locked(false);
         NET_INIT_LOCK.store(false, Ordering::Release);
         result
     }
 
-    fn net_init_locked() -> i32 {
+    fn net_init_locked(recover_wc24: bool) -> i32 {
         trace_net_init_stage(2);
         if NET_IP_TOP_FD.load(Ordering::Acquire) >= 0 {
             NET_STATUS.store(0, Ordering::Release);
             return 0;
         }
-        let result = net_init_sequence();
+        let result = net_init_sequence(recover_wc24);
         NET_STATUS.store(result, Ordering::Release);
         result
     }
@@ -683,6 +693,10 @@ mod wii_backend {
             Ok(fd) => fd,
             Err(rc) => return rc,
         };
+        complete_socket_startup(ip_top, false)
+    }
+
+    fn complete_socket_startup(ip_top: FileDescriptor, recovered_wc24: bool) -> i32 {
         // libogc starts the socket interface before it checks whether DHCP has
         // assigned an address. A pre-existing host ID does not prove that this
         // process has started the socket interface on its IOS descriptor.
@@ -695,6 +709,11 @@ mod wii_backend {
         let raw_fd = ip_top.raw();
         lwip::set_network_top_fd(raw_fd);
         NET_IP_TOP_FD.store(raw_fd, Ordering::Release);
+        super::trace_net_init_stage(if recovered_wc24 {
+            super::STAGE_SOCKET_READY_AFTER_WC24_RECOVERY
+        } else {
+            20
+        });
         0
     }
 
@@ -726,8 +745,8 @@ mod wii_backend {
     // Development screen stages: 10 manage open, 11 link status, 12 IP-top
     // open, 13 WC24 open, 14 WC24 startup, 15 socket startup, 16 host-ID
     // query, 17 manage retry delay, 18 manage open after ENOENT, and 20
-    // initialized. A stage remains set while its IOS call waits.
-    fn net_init_sequence() -> i32 {
+    // initialized (30 if recovered). A stage remains set while its IOS call waits.
+    fn net_init_sequence(recover_wc24: bool) -> i32 {
         super::trace_net_init_stage(10);
         let Ok(manage_path) = CStr::from_bytes_with_nul(MANAGE_PATH) else {
             return SOCKET_ERROR;
@@ -839,30 +858,28 @@ mod wii_backend {
             }
             wait_network_startup_retry();
         }
-        let wc24_result = finish_file_operation(wc24, wc24_result);
-        if NET_INIT_ABORT.load(Ordering::Acquire) {
-            super::ipc_cleanup::after_failure(ip_top.close());
-            return -ENETDOWN;
+        // Test-only: use real Dolphin socket startup after a substituted WC24 response.
+        #[cfg(feature = "wc24-startup-recovery-validation")]
+        if recover_wc24 && wc24_result == 0 {
+            wc24_result = super::wc24_startup::RECOVERABLE_WC24_STARTUP_ERROR;
         }
-        if wc24_result < 0 {
+        let closed = wc24.close();
+        let aborted = NET_INIT_ABORT.load(Ordering::Acquire);
+        let recovered = super::wc24_startup::may_recover(
+            recover_wc24,
+            wc24_result,
+            closed.is_ok(),
+            aborted,
+        );
+        let result = super::ipc_cleanup::finish(wc24_result, closed);
+        if aborted || (result < 0 && !recovered) {
             super::ipc_cleanup::after_failure(ip_top.close());
-            return wc24_result;
+            return if aborted { -ENETDOWN } else { result };
         }
 
-        if let Err(rc) = startup_interface_ip(&ip_top) {
-            return finish_file_operation(ip_top, rc);
-        }
-
-        if NET_INIT_ABORT.load(Ordering::Acquire) {
-            super::ipc_cleanup::after_failure(ip_top.close());
-            return -ENETDOWN;
-        }
-
-        let raw_fd = ip_top.raw();
-        lwip::set_network_top_fd(raw_fd);
-        NET_IP_TOP_FD.store(raw_fd, Ordering::Release);
-        super::trace_net_init_stage(20);
-        0
+        // Same socket activation and host-ID checks as net_attach_active.
+        // Keep the descriptor and SDK init lock we already own until finished.
+        complete_socket_startup(ip_top, recovered)
     }
 
     unsafe fn deliver_async_init_callback(
@@ -978,7 +995,7 @@ mod wii_backend {
 
     unsafe extern "C" fn net_init_async_worker(arg: *mut c_void) -> *mut c_void {
         let context = unsafe { Box::from_raw(arg.cast::<AsyncInitContext>()) };
-        let result = net_init_locked();
+        let result = net_init_locked(context.recover_wc24);
         unsafe { deliver_async_init_callback(context.callback, result, context.usrdata) };
 
         let thread = loop {
@@ -1006,7 +1023,11 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// All referenced objects must remain valid and unmoved until the
     /// asynchronous operation and its callback have completed.
-    pub unsafe fn net_init_async(cb: Netcallback, usrdata: *mut c_void) -> i32 {
+    pub unsafe fn net_init_async(
+        cb: Netcallback,
+        usrdata: *mut c_void,
+        recover_wc24: bool,
+    ) -> i32 {
         match begin_net_init() {
             Ok(NetInitStart::AlreadyInitialized) => return 0,
             Ok(NetInitStart::Started) => {}
@@ -1018,6 +1039,7 @@ mod wii_backend {
         let context = Box::new(AsyncInitContext {
             callback: cb,
             usrdata,
+            recover_wc24,
         });
         let context_ptr = Box::into_raw(context).cast::<c_void>();
         NET_ASYNC_THREAD.store(u32::MAX, Ordering::Release);
@@ -1959,9 +1981,20 @@ pub fn net_attach_active() -> i32 {
 /// Raw pointer arguments and callbacks must be valid for the duration of the call.
 pub unsafe fn net_init_async(cb: Netcallback, usrdata: *mut c_void) -> i32 {
     unsafe {
-        powerpc_return!(wii_backend::net_init_async(cb, usrdata));
+        powerpc_return!(wii_backend::net_init_async(cb, usrdata, false));
         runtime_unreachable()
     }
+}
+
+/// Start normal IOS networking asynchronously, with an opt-in fallback on
+/// WC24 startup error -33. Poll status as with `net_init_async`.
+/// Socket startup and host-ID checks must still succeed; no settings are changed.
+pub fn net_init_async_with_wc24_recovery() -> i32 {
+    // SAFETY: no callback or caller data to retain.
+    unsafe {
+        powerpc_return!(wii_backend::net_init_async(None, core::ptr::null_mut(), true));
+    }
+    runtime_unreachable()
 }
 
 /// Request an in-flight initialization to stop after its current IOS call.

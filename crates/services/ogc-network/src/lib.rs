@@ -84,6 +84,12 @@ pub unsafe fn init_async(cb: Netcallback, usrdata: *mut c_void) -> i32 {
     unsafe { sys::net_init_async(cb, usrdata) }
 }
 
+/// Start normal IOS networking, then try the socket service on WC24 error -33.
+/// Poll `get_status` as with `init_async`; call `soc_init` after success.
+pub fn init_async_with_wc24_recovery() -> i32 {
+    sys::net_init_async_with_wc24_recovery()
+}
+
 /// Request a cooperative stop without waiting for the current IOS call.
 pub fn try_request_init_abort() -> Result<bool, i32> {
     sys::net_try_request_init_abort()

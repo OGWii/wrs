@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Test-only: substitute the observed failure after successful WC24 startup.
+wc24-startup-recovery-validation = []
+
 [dependencies]
 ogc-sys = { path = "../../abi/ogc-sys" }
 
