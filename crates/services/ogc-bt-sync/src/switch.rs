@@ -6,7 +6,7 @@ pub const SWITCH_HID_INPUT_STANDARD: u8 = 0x30;
 pub const SWITCH_HID_OUTPUT_SUBCOMMAND: u8 = 0x01;
 pub const SWITCH_HID_OUTPUT_RUMBLE_ONLY: u8 = 0x10;
 pub(crate) const SWITCH_SUBCMD_MANUAL_BT_PAIRING: u8 = 0x01;
-const SWITCH_SUBCMD_DEVICE_INFO: u8 = 0x02;
+pub(crate) const SWITCH_SUBCMD_DEVICE_INFO: u8 = 0x02;
 pub const SWITCH_SUBCMD_SET_REPORT_MODE: u8 = 0x03;
 pub const SWITCH_SUBCMD_LOW_POWER_MODE: u8 = 0x08;
 pub const SWITCH_SUBCMD_SET_PLAYER_LIGHTS: u8 = 0x30;
@@ -24,6 +24,38 @@ pub const SWITCH_USER_CALIBRATION_ADDRESS: u32 = 0x8010;
 pub const SWITCH_USER_CALIBRATION_LENGTH: u8 = 22;
 pub const SWITCH_FACTORY_CALIBRATION_ADDRESS: u32 = 0x603d;
 pub const SWITCH_FACTORY_CALIBRATION_LENGTH: u8 = 18;
+const SWITCH_COLOR_ADDRESS: u32 = 0x6050;
+const SWITCH_COLOR_LENGTH: u8 = 6;
+
+/// RGB reported by a Nintendo controller, not an inferred retail color.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct SwitchColors {
+    pub body: [u8; 3],
+    pub buttons: [u8; 3],
+}
+
+pub(crate) fn parse_switch_colors(data: &[u8]) -> Option<SwitchColors> {
+    let data = spi_read_data(data, SWITCH_COLOR_ADDRESS, SWITCH_COLOR_LENGTH)?;
+    (data != [0xff; 6]).then(|| SwitchColors {
+        body: data[..3].try_into().unwrap(),
+        buttons: data[3..].try_into().unwrap(),
+    })
+}
+
+fn spi_read_data(data: &[u8], address: u32, length: u8) -> Option<&[u8]> {
+    if data.get(..4)? != address.to_le_bytes() || data.get(4).copied()? != length {
+        return None;
+    }
+    data.get(5..5 + usize::from(length))
+}
+
+// The device-info address is reversed relative to the HCI address.
+pub(crate) fn switch_reports_colors(data: &[u8], kind: u8, mut peer: [u8; 6]) -> Option<bool> {
+    peer.reverse();
+    let data = data.get(..12)?;
+    (data[2] == kind && data[4..10] == peer).then_some(data[11] == 1)
+}
+
 pub const SWITCH_USER_CALIBRATION_MAGIC: [u8; 2] = [0xb2, 0xa1];
 pub const SWITCH_NEUTRAL_RUMBLE: [u8; 8] = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40];
 pub const SWITCH_SUBCOMMAND_OUTPUT_BYTES: usize = 64;
@@ -177,6 +209,7 @@ pub struct SwitchSetupEngine {
     packet_counter: u8,
     retries: u8,
     calibration: Option<SwitchCalibration>,
+    reports_colors: Option<bool>,
     legacy_joycon: Option<([u8; 6], [u8; 6])>,
     try_session_bond: bool,
     session_key: Option<SessionKey>,
@@ -191,6 +224,7 @@ impl SwitchSetupEngine {
             packet_counter: 0,
             retries: 0,
             calibration: None,
+            reports_colors: None,
             legacy_joycon: None,
             try_session_bond: false,
             session_key: None,
@@ -331,14 +365,7 @@ impl SwitchSetupEngine {
                         SWITCH_FACTORY_CALIBRATION_LENGTH,
                     )
                 };
-                let expected = 5 + usize::from(length);
-                if ack.data.len() < expected
-                    || ack.data[..4] != address.to_le_bytes()
-                    || ack.data[4] != length
-                {
-                    return Err(SwitchSetupError::MalformedAck);
-                }
-                &ack.data[5..expected]
+                spi_read_data(ack.data, address, length).ok_or(SwitchSetupError::MalformedAck)?
             }
             SwitchSetupStep::DeviceInfo | SwitchSetupStep::ManualPair
             | SwitchSetupStep::LowPower | SwitchSetupStep::ReportMode => ack.data,
@@ -351,12 +378,9 @@ impl SwitchSetupEngine {
                 // disjoint controller type IDs. This is a protocol check,
                 // not a claim of authenticated identity.
                 let expected_type = if self.needs_left { 1 } else { 2 };
-                let (_, mut peer) = self.legacy_joycon.ok_or(SwitchSetupError::NotStarted)?;
-                // Device Info reports the address in the opposite byte order to HCI.
-                peer.reverse();
-                if data.len() < 12 || data[2] != expected_type || data[4..10] != peer {
-                    return Err(SwitchSetupError::MalformedAck);
-                }
+                let (_, peer) = self.legacy_joycon.ok_or(SwitchSetupError::NotStarted)?;
+                self.reports_colors = Some(switch_reports_colors(data, expected_type, peer)
+                    .ok_or(SwitchSetupError::MalformedAck)?);
                 self.queue_step(SwitchSetupStep::LowPower).map(SwitchSetupProgress::Send)
             }
             SwitchSetupStep::LowPower => self
@@ -408,6 +432,21 @@ impl SwitchSetupEngine {
                 self.finish_ready()
             }
         }
+    }
+
+    pub(crate) fn reports_colors(&self) -> Option<bool> {
+        self.reports_colors
+    }
+
+    pub(crate) fn appearance_request(&mut self, read_colors: bool) -> Option<SwitchOutputPacket> {
+        self.calibration()?;
+        let packet = if read_colors {
+            build_switch_spi_read_packet(self.packet_counter, SWITCH_COLOR_ADDRESS, SWITCH_COLOR_LENGTH)
+        } else {
+            build_switch_setup_packet(SwitchSetupStep::DeviceInfo, self.packet_counter)
+        }?;
+        self.packet_counter = self.packet_counter.wrapping_add(1) & 0x0f;
+        Some(packet)
     }
 
     pub(crate) fn player_lights(&mut self, mask: u8) -> Option<SwitchOutputPacket> {
@@ -602,7 +641,7 @@ pub(crate) fn build_switch_setup_packet(
     }
 }
 
-/// Build a read-only SPI calibration request with the Switch little-endian address format.
+/// Build a read-only SPI request with the Switch little-endian address format.
 pub fn build_switch_spi_read_packet(
     packet_counter: u8,
     address: u32,

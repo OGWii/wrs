@@ -2061,24 +2061,29 @@ pub(crate) fn bluetooth_diagnostics() -> bt::HostDiagnostics {
 pub(crate) fn bluetooth_switch_calibration(slot: usize) -> Option<bt::switch::SwitchCalibration> {
     with_host(|host| host.switch_calibration(slot)).flatten()
 }
-fn with_current_hid_link(
+pub(crate) fn bluetooth_switch_colors(slot: usize, generation: u32, handle: u16) -> Option<bt::switch::SwitchColors> {
+    with_current_hid_link(slot, generation, handle, |host, state| {
+        host.switch_colors(slot, handle, state.address)
+    }).flatten()
+}
+fn with_current_hid_link<T>(
     slot: usize,
     generation: u32,
     handle: u16,
-    submit: impl FnOnce(&mut bt::WiiHidHost) -> bool,
-) -> bool {
+    submit: impl FnOnce(&mut bt::WiiHidHost, crate::BluetoothHidState) -> T,
+) -> Option<T> {
     with_host(|host| {
         if slot >= bt::HID_SLOTS {
-            return false;
+            return None;
         }
         // SAFETY: with_host holds the service critical section for HID_INPUT.
         let state = unsafe { HID_INPUT[slot] };
-        state.connected && state.generation == generation && state.handle == handle && submit(host)
-    })
-    .unwrap_or(false)
+        (state.connected && state.generation == generation && state.handle == handle)
+            .then(|| submit(host, state))
+    }).flatten()
 }
 pub(crate) fn bluetooth_switch_player_lights(slot: usize, generation: u32, handle: u16, mask: u8) -> bool {
-    with_current_hid_link(slot, generation, handle, |host| host.set_switch_player_lights(slot, handle, mask))
+    with_current_hid_link(slot, generation, handle, |host, _| host.set_switch_player_lights(slot, handle, mask)).unwrap_or(false)
 }
 pub(crate) fn bluetooth_switch_locator(
     slot: usize,
@@ -2087,7 +2092,7 @@ pub(crate) fn bluetooth_switch_locator(
     mask: u8,
     active: bool,
 ) -> bool {
-    with_current_hid_link(slot, generation, handle, |host| host.set_switch_locator(slot, handle, mask, active))
+    with_current_hid_link(slot, generation, handle, |host, _| host.set_switch_locator(slot, handle, mask, active)).unwrap_or(false)
 }
 pub(crate) fn bluetooth_hid_state(slot: usize) -> crate::BluetoothHidState {
     let _guard = ServiceGuard(lwp::critical_enter());

@@ -62,6 +62,10 @@ impl WiiHidHost {
         d
     }
     /// Return validated Switch stick calibration for a ready controller slot.
+    pub fn switch_colors(&self, slot: usize, handle: u16, peer: BluetoothAddress) -> Option<switch::SwitchColors> {
+        self.protocol.switch_colors(slot, handle, peer)
+    }
+
     pub fn switch_calibration(&self, slot: usize) -> Option<switch::SwitchCalibration> {
         self.protocol.switch_calibration(slot)
     }

@@ -430,6 +430,20 @@ mod connection_tests {
     }
 
     #[test]
+    fn reported_colors_are_per_source_and_keep_both_pair_halves_in_order() {
+        let pair = ControllerSource::BluetoothHidPair(3, 2);
+        let left = ogc_bt_sync::switch::SwitchColors { body: [0, 0, 0], buttons: [1; 3] };
+        let right = ogc_bt_sync::switch::SwitchColors { body: [0xff, 0x40, 0x53], buttons: [2; 3] };
+        let mut snapshot = ControllerSnapshot::empty();
+        snapshot.push(ControllerState { source: pair, kind: ControllerKind::JoyConPair,
+            connected: true, ..ControllerState::empty() });
+        snapshot.set_colors(pair, [Some(left), Some(right)]);
+        assert_eq!(snapshot.colors(pair), [Some(left), Some(right)]);
+        assert_eq!(snapshot.colors(ControllerSource::BluetoothHid(3)), [None; 2]);
+        assert_eq!(ControllerSnapshot::empty().colors(pair), [None; 2]);
+    }
+
+    #[test]
     fn a_gamecube_link_is_reported_only_after_detection() {
         use ControllerConnection::*;
         let source = ControllerSource::GameCube(0);
@@ -450,12 +464,17 @@ mod connection_tests {
     }
 }
 
+/// Optional Nintendo color data in physical order. A standalone controller
+/// uses entry 0; a joined Joy-Con pair uses separate left and right entries.
+pub type ControllerColors = [Option<ogc_bt_sync::switch::SwitchColors>; 2];
+
 /// Bounded controller list returned by one manager scan.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ControllerSnapshot {
     controllers: [ControllerState; MAX_CONTROLLERS],
     metadata: [ControllerMetadata; MAX_CONTROLLERS],
     connections: [ControllerConnection; MAX_CONTROLLERS],
+    colors: [ControllerColors; MAX_CONTROLLERS],
     identities: [Option<ControllerId>; MAX_CONTROLLERS],
     players: [ControllerState; MAX_CONTROLLERS],
     player_seen: [bool; MAX_CONTROLLERS],
@@ -471,6 +490,7 @@ impl ControllerSnapshot {
             controllers: [ControllerState::empty(); MAX_CONTROLLERS],
             metadata: [ControllerMetadata::empty(); MAX_CONTROLLERS],
             connections: [ControllerConnection::Unknown; MAX_CONTROLLERS],
+            colors: [[None; 2]; MAX_CONTROLLERS],
             identities: [None; MAX_CONTROLLERS],
             players: [ControllerState::empty(); MAX_CONTROLLERS],
             player_seen: [false; MAX_CONTROLLERS],
@@ -516,6 +536,21 @@ impl ControllerSnapshot {
             .position(|state| state.source == source)
         {
             self.connections[index] = connection;
+        }
+    }
+
+    /// Reported colors only, matched by physical source. Unknown is not black.
+    pub fn colors(&self, source: ControllerSource) -> ControllerColors {
+        self.controllers()
+            .iter()
+            .position(|state| state.source == source)
+            .map_or([None; 2], |index| self.colors[index])
+    }
+
+    #[cfg(any(test, target_arch = "powerpc"))]
+    pub(crate) fn set_colors(&mut self, source: ControllerSource, colors: ControllerColors) {
+        if let Some(index) = self.controllers().iter().position(|state| state.source == source) {
+            self.colors[index] = colors;
         }
     }
 

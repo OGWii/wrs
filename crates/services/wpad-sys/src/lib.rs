@@ -91,6 +91,11 @@ pub fn bluetooth_diagnostics() -> ogc_bt_sync::HostDiagnostics {
 pub fn bluetooth_switch_calibration(slot: usize) -> Option<ogc_bt_sync::switch::SwitchCalibration> {
     powerpc_backend::bluetooth_switch_calibration(slot)
 }
+/// Read colors only for this exact live connection generation.
+#[cfg(target_arch = "powerpc")]
+pub fn bluetooth_switch_colors(slot: usize, generation: u32, handle: u16) -> Option<ogc_bt_sync::switch::SwitchColors> {
+    powerpc_backend::bluetooth_switch_colors(slot, generation, handle)
+}
 /// Submit player lights only for the still-current, fully initialized Switch link.
 #[cfg(target_arch = "powerpc")]
 pub fn bluetooth_switch_player_lights(slot: usize, generation: u32, handle: u16, mask: u8) -> bool {

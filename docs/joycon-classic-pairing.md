@@ -51,3 +51,15 @@ selecting single or dual mode again.
 cargo test --locked -p ogc-bt-sync -p ogc-controller \
   --features ogc-bt-sync/joycon-reconnect-probe
 ```
+
+### Optional controller appearance
+
+After input becomes ready, the SDK may read the original Switch
+controller's six body/button RGB bytes from SPI address `0x6050`. It
+checks Device Info's type, peer address and SPI-color flag first; for
+legacy Joy-Con setup it reuses the response already obtained during
+setup. The reads never write to controller storage. Invalid, absent or
+unsupported appearance replies do not block input or disconnect a device.
+The WPAD getter checks the live link generation and handle. The manager
+exports the two halves in physical left/right order for a joined pair.
+See dekuNukem's Device Info and factory SPI notes for the field layout.

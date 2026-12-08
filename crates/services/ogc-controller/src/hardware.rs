@@ -2140,6 +2140,9 @@ impl ControllerManager {
             let state = self.bluetooth[slot].state;
             if wpad_ready && connected && state.connected {
                 self.assign_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE + slot, state);
+                if is_switch_kind(state.kind) {
+                    snapshot.set_colors(state.source, [self.bluetooth_colors(slot), None]);
+                }
             }
         }
 
@@ -2147,6 +2150,7 @@ impl ControllerManager {
             let state =
                 combine_joycon_pair(left, right, self.bluetooth[left], self.bluetooth[right]);
             self.assign_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE + left, state);
+            snapshot.set_colors(state.source, [self.bluetooth_colors(left), self.bluetooth_colors(right)]);
         }
 
         for (idx, was_seen) in seen.iter().copied().enumerate() {
@@ -2716,6 +2720,11 @@ impl ControllerManager {
             && left.kind == ControllerKind::JoyConLeft
             && right.kind == ControllerKind::JoyConRight)
             .then_some(pair)
+    }
+
+    fn bluetooth_colors(&self, slot: usize) -> Option<bt::switch::SwitchColors> {
+        let link = self.bluetooth[slot];
+        wpad::bluetooth_switch_colors(slot, link.generation, link.connection_handle)
     }
 
     fn find_bluetooth_kind(&self, kind: ControllerKind) -> Option<usize> {

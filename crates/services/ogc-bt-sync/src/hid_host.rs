@@ -418,6 +418,10 @@ struct Link {
     legacy_joycon: LegacyJoyCon,
     switch_setup: Option<switch::SwitchSetupEngine>,
     switch_setup_deadline: u64,
+    // Optional and separate from required input setup: no timeout or NACK
+    // here can delay readiness or disconnect a playable controller.
+    switch_appearance_pending: Option<bool>, // false: device info, true: colors
+    switch_colors: Option<switch::SwitchColors>,
     assembly: Vec<u8>,
     outstanding_acl: u16,
     control_config: PendingConfig,
@@ -451,6 +455,8 @@ impl Link {
             legacy_joycon: LegacyJoyCon::None,
             switch_setup: None,
             switch_setup_deadline: 0,
+            switch_appearance_pending: None,
+            switch_colors: None,
             assembly: Vec::new(),
             outstanding_acl: 0,
             control_config: PendingConfig::default(),
@@ -710,6 +716,13 @@ impl HidHost {
         result
     }
     /// Return the validated stick calibration for a ready Switch-family link.
+    pub fn switch_colors(&self, slot: usize, handle: u16, peer: BluetoothAddress) -> Option<switch::SwitchColors> {
+        let link = self.links.get(slot)?.as_ref()?;
+        (link.ready && link.handle == Some(handle) && link.address == peer)
+            .then_some(link.switch_colors)
+            .flatten()
+    }
+
     pub fn switch_calibration(&self, slot: usize) -> Option<switch::SwitchCalibration> {
         self.links
             .get(slot)
@@ -2708,6 +2721,10 @@ impl HidHost {
     }
 
     pub fn send_report(&mut self, slot: usize, report: &[u8]) -> bool {
+        self.send_hid_output(slot, report, true)
+    }
+
+    fn send_hid_output(&mut self, slot: usize, report: &[u8], required: bool) -> bool {
         let Some(link) = self.links.get(slot).and_then(|l| l.as_ref()) else {
             return false;
         };
@@ -2728,12 +2745,51 @@ impl HidHost {
             Ok(len) => match self.try_queue_acl(&packet[..len]) {
                 Ok(()) => true,
                 Err(failure) => {
-                    self.fail(failure);
+                    if required {
+                        self.fail(failure);
+                    }
                     false
                 }
             },
             Err(_) => false,
         }
+    }
+
+    fn request_switch_appearance(&mut self, slot: usize, read_colors: bool) {
+        let packet = self.links[slot].as_mut()
+            .and_then(|link| link.switch_setup.as_mut())
+            .and_then(|setup| setup.appearance_request(read_colors));
+        if packet.is_some_and(|packet| self.send_hid_output(slot, packet.bytes(), false)) {
+            self.links[slot].as_mut().unwrap().switch_appearance_pending = Some(read_colors);
+        }
+    }
+
+    fn receive_switch_appearance(&mut self, slot: usize, report: &[u8]) -> bool {
+        let link = self.links[slot].as_mut().unwrap();
+        let Some(read_colors) = link.switch_appearance_pending else { return false; };
+        let Some(ack) = switch::parse_switch_subcommand_ack(report) else { return false; };
+        if ack.subcommand != if read_colors { switch::SWITCH_SUBCMD_SPI_FLASH_READ }
+            else { switch::SWITCH_SUBCMD_DEVICE_INFO } {
+            return false;
+        }
+        link.switch_appearance_pending = None;
+        if !ack.ack {
+            return true;
+        }
+        if read_colors {
+            link.switch_colors = switch::parse_switch_colors(ack.data);
+        } else {
+            let kind = match link.family {
+                ControllerFamily::JoyConLeft => 1,
+                ControllerFamily::JoyConRight => 2,
+                ControllerFamily::SwitchPro => 3,
+                _ => return true,
+            };
+            if switch::switch_reports_colors(ack.data, kind, link.address.bytes) == Some(true) {
+                self.request_switch_appearance(slot, true);
+            }
+        }
+        true
     }
     fn check_ready(&mut self, slot: usize) {
         // bte_connectasync_step2 starts only after control configuration has
@@ -2851,6 +2907,12 @@ impl HidHost {
             guest_pairing,
             guest_key,
         });
+        let appearance = self.links[slot].as_ref()
+            .and_then(|link| link.switch_setup)
+            .map(|setup| setup.reports_colors());
+        if let Some(value) = appearance && value != Some(false) {
+            self.request_switch_appearance(slot, value == Some(true));
+        }
         self.persist_wii_registration(slot);
     }
     fn persist_wii_registration(&mut self, slot: usize) {
@@ -2975,6 +3037,9 @@ impl HidHost {
                     }
                     None => self.fail_switch_setup(slot, Failure::Protocol),
                 }
+                return;
+            }
+            if self.receive_switch_appearance(slot, hid.payload) {
                 return;
             }
             if cfg!(feature = "joycon-reconnect-probe")
@@ -6316,7 +6381,11 @@ mod tests {
         assert_eq!(left.source, switch::SwitchCalibrationSource::User);
         let handle = host.links[0].as_ref().unwrap().handle.unwrap();
         assert!(!host.set_switch_player_lights(0, handle ^ 1, 0x40));
-        for (counter, mask) in [(3, 0x40), (4, 0x04)] {
+        host.receive_event(&[0x13, 5, 1, 1, 0, 3, 0], 0); // completed setup ACLs
+        // The cosmetic request comes after Connected and uses the same
+        // packet counter as lights. Interleaved input is tested below.
+        assert_eq!(trace8_last_output(&mut host)[11], switch::SWITCH_SUBCMD_DEVICE_INFO);
+        for (counter, mask) in [(4, 0x40), (5, 0x04)] {
             assert!(host.set_switch_player_lights(0, handle, mask));
             let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
                 panic!("missing locator output");
@@ -6333,11 +6402,11 @@ mod tests {
         assert!(host.set_switch_locator(0, handle, 0x40, true));
         assert!(host.set_switch_locator(0, handle, 0x04, false));
         for expected in [
-            [0xa2, 1, 5, 0, 1, 64, 64, 0, 1, 64, 64, 0x48, 1],
+            [0xa2, 1, 6, 0, 1, 64, 64, 0, 1, 64, 64, 0x48, 1],
             [
-                0xa2, 1, 6, 0x80, 0x65, 0x40, 0x59, 0x80, 0x65, 0x40, 0x59, 0x30, 0x40,
+                0xa2, 1, 7, 0x80, 0x65, 0x40, 0x59, 0x80, 0x65, 0x40, 0x59, 0x30, 0x40,
             ],
-            [0xa2, 1, 7, 0, 1, 64, 64, 0, 1, 64, 64, 0x30, 4],
+            [0xa2, 1, 8, 0, 1, 64, 64, 0, 1, 64, 64, 0x30, 4],
         ] {
             let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
                 panic!("missing Switch rumble start or stop");
@@ -6352,6 +6421,76 @@ mod tests {
             host.next_event(),
             Some(HidEvent::Report { data, .. }) if data == [0x30, 1, 2, 3]
         ));
+    }
+
+    #[test]
+    fn switch_color_lookup_is_optional_read_only_and_scoped_to_the_live_link() {
+        let mut host = trace8_joycon_ready_channels();
+        assert_eq!(trace8_last_output(&mut host)[11], 0x02);
+        switch_ack(&mut host, 0x02, true, &[3, 1, 2, 0, 1, 2, 3, 4, 5, 6, 0, 1]);
+        for (subcommand, data) in [(0x08, &[][..]), (0x01, &[][..]), (0x03, &[][..])] {
+            assert_eq!(trace8_last_output(&mut host)[11], subcommand);
+            switch_ack(&mut host, subcommand, true, data);
+        }
+        assert_eq!(trace8_last_output(&mut host)[11], 0x10);
+        let calibration = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        switch_ack(&mut host, 0x10, true, &calibration);
+        assert!(matches!(host.next_event(), Some(HidEvent::Connected { .. })));
+        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), None);
+        assert_eq!(&trace8_last_output(&mut host)[11..], &[0x10, 0x50, 0x60, 0, 0, 6]);
+        report(&mut host, &[0xa1, 0x30, 1, 2, 3]);
+        assert!(matches!(host.next_event(), Some(HidEvent::Report { .. })));
+        let color_echo = switch_spi_echo(0x6050, &[0, 0x82, 0xda, 0, 0, 0]);
+        switch_ack(&mut host, 0x10, true, &color_echo);
+        assert_eq!(host.next_event(), None);
+        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), Some(switch::SwitchColors {
+            body: [0, 0x82, 0xda], buttons: [0; 3],
+        }));
+        assert_eq!(host.switch_colors(0, 2, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), None);
+        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([1; 6])), None);
+        host.disconnect(0);
+        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), None);
+    }
+
+    #[test]
+    fn optional_pro_color_request_validates_identity_and_never_blocks_input() {
+        let addr = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let colors = switch::SwitchColors { body: [0; 3], buttons: [1; 3] };
+        let color_echo = switch_spi_echo(0x6050, &[0, 0, 0, 1, 1, 1]);
+        for (info_type, info_flag, reply, expected) in [
+            (2, 1, 0, None), // wrong model
+            (3, 0, 0, None), // defaults, no reported color
+            (3, 1, 0, None), // no reply
+            (3, 1, 1, None), // NACK
+            (3, 1, 2, None), // wrong SPI echo
+            (3, 1, 3, Some(colors)),
+        ] {
+            let mut host = configured(ControllerFamily::SwitchPro);
+            for subcommand in [0x08, 0x03] {
+                assert_eq!(trace8_last_output(&mut host)[11], subcommand);
+                switch_ack(&mut host, subcommand, true, &[]);
+            }
+            assert_eq!(trace8_last_output(&mut host)[11], 0x10);
+            let calibration = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+            switch_ack(&mut host, 0x10, true, &calibration);
+            assert!(matches!(host.next_event(), Some(HidEvent::Connected { .. })));
+            assert_eq!(trace8_last_output(&mut host)[11], 0x02);
+            switch_ack(&mut host, 0x02, true, &[3, 1, info_type, 0, 1, 2, 3, 4, 5, 6, 0, info_flag]);
+            if info_type == 3 && info_flag == 1 {
+                assert_eq!(&trace8_last_output(&mut host)[11..], &[0x10, 0x50, 0x60, 0, 0, 6]);
+                match reply {
+                    1 => switch_ack(&mut host, 0x10, false, &[]),
+                    2 => switch_ack(&mut host, 0x10, true, &calibration),
+                    3 => switch_ack(&mut host, 0x10, true, &color_echo),
+                    _ => host.tick(60_000),
+                }
+            } else {
+                assert!(host.next_outgoing(0).is_none());
+            }
+            assert_eq!(host.switch_colors(0, 1, addr), expected);
+            report(&mut host, &[0xa1, 0x30, 1, 2, 3]);
+            assert!(matches!(host.next_event(), Some(HidEvent::Report { .. })));
+        }
     }
 
     #[test]
