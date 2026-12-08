@@ -33,6 +33,26 @@ wake test, let both controllers disconnect while HBC stays open, then
 press a normal button on each without scanning. Check input before
 selecting single or dual mode again.
 
+## References and credit
+
+Thanks to Alberto Mardegan (Mardy) for documenting how original Joy-Cons
+can connect through the Wii's built-in Bluetooth radio. His April 2026
+article, [Teaser: connecting Nintendo Switch controllers to the Wii](https://mardy.it/blog/2026/04/teaser-connecting-nintendo-switch-controllers-to-the-wii.html),
+describes the approach and demonstrates original Joy-Cons and a Switch Pro
+controller clone.
+
+Companion repositories:
+
+- [BtEmbedded](https://github.com/embedded-game-controller/bt-embedded):
+  the Classic Bluetooth stack, including a Wii backend.
+- [Embedded Game Controller](https://github.com/embedded-game-controller/embedded-game-controller):
+  the controller library used in the demonstration.
+- [EGC SDL test](https://github.com/embedded-game-controller/egc-sdl-test):
+  the graphical controller visualizer used to test input.
+
+These are technical references, not build or runtime dependencies of the
+SDK. Mardegan's demonstration is separate from the SDK verification below.
+
 ## Verification
 
 - Physical Wii, **BT trace 10 + Net**: wired GameCube on P1, original

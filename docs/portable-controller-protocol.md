@@ -19,6 +19,9 @@ read the in-memory layout of a Rust report across CPUs: map fields to an
 explicit wire or C ABI at the platform boundary. Session keys must be
 consumed by the transport owner, not logged or put in gamepad state.
 
+For prior work on original Joy-Cons over the Wii's built-in Bluetooth, see
+[References and credit](joycon-classic-pairing.md#references-and-credit).
+
 ## Starlet compile check
 
 Use the workspace nightly and the custom big-endian ARM926EJ-S target:
