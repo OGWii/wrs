@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ogc-usbstorage-sys = { path = "../ogc-usbstorage-sys" }
 ogc-exfat = { path = "../ogc-exfat" }
 ogc-fat = { path = "../ogc-fat" }
 ogc-filesystem-sys = { path = "../ogc-filesystem-sys" }

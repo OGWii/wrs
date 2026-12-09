@@ -10,6 +10,8 @@ compile_error!(
 extern crate alloc;
 
 mod extent;
+pub mod usb;
+mod usb_route;
 
 use alloc::string::String;
 use core::cell::UnsafeCell;
@@ -369,7 +371,10 @@ pub fn exfat_is_mounted() -> bool {
 
 /// Cached state, without calling IOS on the UI thread.
 pub fn exfat_is_online() -> bool {
-    MOUNT.lock().as_ref().is_some_and(|mount| mount.online && mount.registered)
+    MOUNT
+        .lock()
+        .as_ref()
+        .is_some_and(|mount| mount.online && mount.registered)
 }
 
 /// Recheck an owned SD mount on a storage worker. Do not start or stop SD

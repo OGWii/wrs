@@ -13,6 +13,9 @@ mod audit;
 #[path = "../../crates/services/ogc-blockfs/src/extent.rs"]
 mod blockfs_extent_tests;
 #[cfg(test)]
+#[path = "../../crates/services/ogc-blockfs/src/usb_route.rs"]
+mod blockfs_usb_route_tests;
+#[cfg(test)]
 #[path = "../../probes/ogc-system-probe/src/boot_ipc_trace.rs"]
 mod boot_ipc_trace_tests;
 #[cfg(test)]
@@ -47,6 +50,9 @@ mod fat_sector_cache_tests;
 #[cfg(test)]
 #[path = "../../crates/services/ogc-fat/src/timestamps.rs"]
 mod fat_timestamps_tests;
+#[cfg(test)]
+#[path = "../../crates/services/ogc-fat/src/usb_session_layout.rs"]
+mod fat_usb_session_layout_tests;
 mod hardware_register;
 mod host_tests;
 mod inventory;

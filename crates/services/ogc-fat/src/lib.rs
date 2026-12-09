@@ -16,6 +16,7 @@ mod read_cursor;
 mod rename_transaction;
 mod sector_cache;
 mod timestamps;
+mod usb_session_layout;
 use entry_name::{
     LfnEntry, decode_entry_name, entry_name_matches, parse_lfn_entry, short_name_checksum,
     short_name_parts,
@@ -255,8 +256,77 @@ fn encode_fat12_entry(low: u8, high: u8, cluster: u32, value: u32) -> (u8, u8) {
     }
 }
 
+#[derive(Copy, Clone)]
+enum FatTransport {
+    Legacy(&'static DiscInterface),
+    Usb(ogc_usbstorage_sys::DiscReadSession),
+}
+
+impl FatTransport {
+    fn legacy(self) -> Option<&'static DiscInterface> {
+        match self {
+            Self::Legacy(disc) => Some(disc),
+            Self::Usb(_) => None,
+        }
+    }
+
+    fn check_usb(self) -> Result<(), FatError> {
+        if let Self::Usb(session) = self {
+            match ogc_usbstorage_sys::disc_read_session_is_current(&session) {
+                Ok(true) => (),
+                Ok(false) => return Err(FatError::MediaRemoved),
+                Err(_) => return Err(FatError::Io),
+            }
+        }
+        Ok(())
+    }
+
+    fn read_aligned(self, lba: u32, count: u32, output: &mut [u8]) -> Result<(), FatError> {
+        match self {
+            Self::Legacy(disc) => {
+                let read = disc.read_sectors.ok_or(FatError::Io)?;
+                // SAFETY: callers provide a synchronous aligned DMA buffer
+                // large enough for the requested sectors.
+                if unsafe { read(lba, count, output.as_mut_ptr().cast()) } {
+                    Ok(())
+                } else {
+                    Err(FatError::Io)
+                }
+            }
+            Self::Usb(session) => {
+                let count = u16::try_from(count).map_err(|_| FatError::Io)?;
+                match session.read_sectors(lba, count, output) {
+                    Ok(()) => Ok(()),
+                    Err(_) => self.check_usb().and(Err(FatError::Io)),
+                }
+            }
+        }
+    }
+
+    fn known_capacity(self) -> Option<u64> {
+        match self {
+            Self::Usb(session) => Some(u64::from(session.geometry().sector_count())),
+            Self::Legacy(disc) if core::ptr::eq(disc, &ogc_wiisd::WII_SD_INTERFACE) => {
+                ogc_wiisd::sector_count()
+            }
+            Self::Legacy(_) => None,
+        }
+    }
+
+    fn io_type(self) -> u32 {
+        match self {
+            Self::Legacy(disc) => disc.io_type,
+            Self::Usb(_) => ogc_usbstorage_sys::DEVICE_TYPE_WII_USB,
+        }
+    }
+
+    fn shutdown(self) -> Result<(), FatError> {
+        self.legacy().map_or(Ok(()), shutdown_disc)
+    }
+}
+
 struct FatMount {
-    disc: &'static DiscInterface,
+    disc: FatTransport,
     read_only: bool,
     online: AtomicBool,
     media_generation: AtomicU32,
@@ -293,16 +363,23 @@ struct OpenFileUse {
 
 impl FatMount {
     fn ensure_online(&self) -> Result<(), FatError> {
-        if self.online.load(Ordering::Acquire) {
-            Ok(())
-        } else {
-            Err(FatError::MediaRemoved)
+        if !self.online.load(Ordering::Acquire) {
+            return Err(FatError::MediaRemoved);
         }
+        self.disc.check_usb()
     }
 
     fn check_media(&self) -> Result<(), FatError> {
-        self.ensure_online()?;
-        let Some(is_inserted) = self.disc.is_inserted else {
+        if let Err(error) = self.ensure_online() {
+            if error == FatError::MediaRemoved {
+                self.mark_removed();
+            }
+            return Err(error);
+        }
+        let Some(disc) = self.disc.legacy() else {
+            return Ok(());
+        };
+        let Some(is_inserted) = disc.is_inserted else {
             self.mark_removed();
             return Err(FatError::DeviceUnavailable);
         };
@@ -444,15 +521,19 @@ impl FatMount {
             return Err(FatError::Io);
         }
         self.ensure_online()?;
-        let Some(read_sectors) = self.disc.read_sectors else {
-            return Err(FatError::Io);
-        };
-        if read_disc_sector_aligned(read_sectors, lba, self.bytes_per_sector as usize, buffer) {
-            Ok(())
-        } else if self.check_media().is_err() {
-            Err(FatError::MediaRemoved)
+        read_disc_sector_aligned(self.disc, lba, self.bytes_per_sector as usize, buffer)
+            .map_err(|error| self.read_error(error))
+    }
+
+    fn read_error(&self, error: FatError) -> FatError {
+        let state = self.check_media();
+        if error == FatError::MediaRemoved
+            || state == Err(FatError::MediaRemoved)
+            || (self.disc.legacy().is_some() && state.is_err())
+        {
+            FatError::MediaRemoved
         } else {
-            Err(FatError::Io)
+            error
         }
     }
 
@@ -475,7 +556,10 @@ impl FatMount {
         if self.read_only {
             return Err(FatError::ReadOnly);
         }
-        let Some(write_sectors) = self.disc.write_sectors else {
+        let Some(disc) = self.disc.legacy() else {
+            return Err(FatError::ReadOnly);
+        };
+        let Some(write_sectors) = disc.write_sectors else {
             return Err(FatError::Io);
         };
         // A failed write can have changed media; never retain its old image.
@@ -485,7 +569,7 @@ impl FatMount {
         sector.0[..self.bytes_per_sector as usize]
             .copy_from_slice(&buffer[..self.bytes_per_sector as usize]);
         let ios_status = if self.bytes_per_sector as usize == MIN_SECTOR_BYTES
-            && core::ptr::eq(self.disc, &ogc_wiisd::WII_SD_INTERFACE)
+            && core::ptr::eq(disc, &ogc_wiisd::WII_SD_INTERFACE)
         {
             let bytes: &[u8; MIN_SECTOR_BYTES] = sector.0[..MIN_SECTOR_BYTES]
                 .try_into()
@@ -513,12 +597,16 @@ impl FatMount {
 
     fn flush_transport(&self) -> Result<(), FatError> {
         self.ensure_online()?;
+        let Some(disc) = self.disc.legacy() else {
+            // A borrowed read-only session has no dirty FAT data to flush.
+            return Ok(());
+        };
         let usb_slot = [
             &ogc_usbstorage_sys::USB_STORAGE_INTERFACE,
             &ogc_usbstorage_sys::USB_STORAGE2_INTERFACE,
         ]
         .iter()
-        .position(|disc| core::ptr::eq(self.disc, *disc));
+        .position(|legacy| core::ptr::eq(disc, *legacy));
         if let Some(slot) = usb_slot {
             let rc = ogc_usbstorage_sys::flush_drive(slot);
             if rc < 0 {
@@ -1754,6 +1842,47 @@ fn mount_disc(
     cache_pages: u32,
     sectors_per_page: u32,
 ) -> Result<(), FatError> {
+    mount_transport(
+        FatTransport::Legacy(disc),
+        mount_name,
+        read_only,
+        start_sector,
+        manage_transport,
+        cache_pages,
+        sectors_per_page,
+    )
+}
+
+/// Mount an already selected USB session as read-only FAT32. The caller owns
+/// the session and must unmount this name before closing it. The mount never
+/// discovers media, flushes a drive, or closes the caller's transport.
+pub fn mount_usb_session_read_only(
+    session: ogc_usbstorage_sys::DiscReadSession,
+    mount_name: &CStr,
+) -> Result<(), FatError> {
+    if session.geometry().sector_size() as usize != MIN_SECTOR_BYTES {
+        return Err(FatError::UnsupportedVariant);
+    }
+    mount_transport(
+        FatTransport::Usb(session),
+        mount_name,
+        true,
+        0,
+        false,
+        DEFAULT_CACHE_PAGES,
+        DEFAULT_SECTORS_PER_PAGE,
+    )
+}
+
+fn mount_transport(
+    disc: FatTransport,
+    mount_name: &CStr,
+    read_only: bool,
+    start_sector: u32,
+    manage_transport: bool,
+    cache_pages: u32,
+    sectors_per_page: u32,
+) -> Result<(), FatError> {
     let _transition = MEDIA_GATE.try_enter().ok_or(FatError::Busy)?;
     let dev_name = normalize_mount_name(mount_name).ok_or(FatError::PathError)?;
     let dev_name_for_cstr = dev_name.clone();
@@ -1764,6 +1893,9 @@ fn mount_disc(
     {
         let mut mounts = MOUNTS.lock();
         let remove_stale = if let Some(existing) = mounts.get_mut(&key) {
+            if disc.legacy().is_none() {
+                return Err(FatError::AlreadyMounted);
+            }
             let mount = existing.mount.lock();
             if existing.registered && mount.is_online() {
                 // libfat fatMount() is idempotent: if the device name is
@@ -1788,7 +1920,7 @@ fn mount_disc(
             if let Some(stale) = mounts.get(&key)
                 && stale.manage_transport
             {
-                shutdown_disc(stale.mount.lock().disc)?;
+                stale.mount.lock().disc.shutdown()?;
             }
             mounts.remove(&key);
         }
@@ -1798,21 +1930,26 @@ fn mount_disc(
     // Preserve that behavior even when the existing name belongs to a device
     // registered outside this Rust mount table.
     if sysbase::find_device(dev_name_cstr) >= 0 {
-        return Ok(());
+        return if disc.legacy().is_some() {
+            Ok(())
+        } else {
+            Err(FatError::AlreadyMounted)
+        };
     }
 
     if manage_transport {
-        let Some(startup) = disc.startup else {
+        let legacy = disc.legacy().ok_or(FatError::DeviceUnavailable)?;
+        let Some(startup) = legacy.startup else {
             return Err(FatError::DeviceUnavailable);
         };
-        let Some(is_inserted) = disc.is_inserted else {
+        let Some(is_inserted) = legacy.is_inserted else {
             return Err(FatError::DeviceUnavailable);
         };
         if !check_device_presence(
             false,
             || unsafe { startup() },
             || unsafe { is_inserted() },
-            || shutdown_disc(disc),
+            || disc.shutdown(),
         )? {
             return Err(FatError::DeviceUnavailable);
         }
@@ -1821,7 +1958,7 @@ fn mount_disc(
     let mount = match parse_fat_mount_at(disc, read_only, start_sector) {
         Ok(mount) => mount,
         Err(error) => {
-            if manage_transport && shutdown_disc(disc).is_err() {
+            if manage_transport && disc.shutdown().is_err() {
                 return Err(FatError::Io);
             }
             return Err(error);
@@ -1831,7 +1968,7 @@ fn mount_disc(
     if mounts.contains_key(&key) || sysbase::find_device(dev_name_cstr) >= 0 {
         drop(mounts);
         if manage_transport {
-            shutdown_disc(disc)?;
+            disc.shutdown()?;
         }
         return Err(FatError::AlreadyMounted);
     }
@@ -1882,14 +2019,15 @@ fn mount_disc(
     // `mounts` until `RemoveDevice` succeeds during unmount.
     if unsafe { sysbase::add_device(&registered.devoptab) } < 0 {
         if manage_transport {
-            shutdown_disc(disc)?;
+            disc.shutdown()?;
         }
         return Err(FatError::Io);
     }
     registered.registered = true;
     mounts.insert(key.clone(), registered);
     drop(mounts);
-    if !ensure_media_monitor() {
+    // Session-bound reads and cache hits check identity without rediscovery.
+    if disc.legacy().is_some() && !ensure_media_monitor() {
         return match unmount_inner(dev_name_cstr) {
             Ok(()) => Err(FatError::Io),
             Err(error) => Err(error),
@@ -2139,7 +2277,9 @@ fn unmount_inner(name: &CStr) -> Result<(), FatError> {
         if mount.has_open_handles() {
             return Err(FatError::Busy);
         }
-        if mount.is_online() {
+        // This USB session is borrowed and read-only. Do not require the
+        // device to still be present just to unregister its mount.
+        if mount.disc.legacy().is_some() && mount.is_online() {
             mount.flush_for_teardown()?;
         }
         (mount.disc, registered.manage_transport)
@@ -2151,7 +2291,7 @@ fn unmount_inner(name: &CStr) -> Result<(), FatError> {
         registered.registered = false;
     }
     if manage_transport {
-        shutdown_disc(disc)?;
+        disc.shutdown()?;
     }
     mounts.remove(&key).ok_or(FatError::NotFound)?;
     Ok(())
@@ -2247,7 +2387,7 @@ pub fn shutdown_all() -> Result<(), FatError> {
             .ok_or(FatError::NotFound)
             .and_then(|registered| {
                 if registered.manage_transport {
-                    shutdown_disc(registered.mount.lock().disc)
+                    registered.mount.lock().disc.shutdown()
                 } else {
                     Ok(())
                 }
@@ -2402,7 +2542,7 @@ fn root_volume_label(mount: &mut FatMount) -> Result<Option<[u8; 11]>, FatError>
 }
 
 fn parse_fat_mount_at(
-    disc: &'static DiscInterface,
+    disc: FatTransport,
     read_only: bool,
     requested_start_sector: u32,
 ) -> Result<FatMount, FatError> {
@@ -2436,13 +2576,8 @@ fn parse_fat_mount_at(
         return legacy;
     }
 
-    let physical_sectors = if core::ptr::eq(disc, &ogc_wiisd::WII_SD_INTERFACE) {
-        ogc_wiisd::sector_count()
-    } else {
-        // The DISC_INTERFACE ABI has no capacity query. The protective
-        // MBR bounds the scan, and candidates must also pass a tail read.
-        None
-    };
+    // Only a session or the SD driver reports actual physical capacity.
+    let physical_sectors = disc.known_capacity();
     gpt::find(
         &sector0,
         physical_sectors,
@@ -2474,14 +2609,27 @@ fn parse_fat_mount_at(
 }
 
 fn mount_fat_bpb(
-    disc: &'static DiscInterface,
+    disc: FatTransport,
     read_only: bool,
     partition_lba: u32,
     parsed: ParsedBpb,
 ) -> Result<FatMount, FatError> {
-    partition_lba
+    let end = partition_lba
         .checked_add(parsed.total_sectors)
         .ok_or(FatError::InvalidBootSector)?;
+    if let FatTransport::Usb(session) = disc {
+        usb_session_layout::validate(
+            parsed.fat_type == FatType::Fat32,
+            u32::from(parsed.bytes_per_sector),
+            session.geometry().sector_size(),
+            end,
+            session.geometry().sector_count(),
+        )
+        .map_err(|error| match error {
+            usb_session_layout::Error::Layout => FatError::UnsupportedVariant,
+            usb_session_layout::Error::Extent => FatError::InvalidBootSector,
+        })?;
+    }
 
     let fat_sectors = (parsed.fat_count as u32)
         .checked_mul(parsed.sectors_per_fat)
@@ -2582,7 +2730,7 @@ struct ParsedBpb {
     boot_label: [u8; 11],
 }
 
-fn find_first_valid_partition(disc: &'static DiscInterface, mbr: &[u8]) -> Result<u32, FatError> {
+fn find_first_valid_partition(disc: FatTransport, mbr: &[u8]) -> Result<u32, FatError> {
     if mbr[510] != 0x55 || mbr[511] != 0xaa {
         return Err(FatError::InvalidBootSector);
     }
@@ -2747,37 +2895,32 @@ fn parse_bpb(sector: &[u8]) -> Result<ParsedBpb, FatError> {
     })
 }
 
-fn read_disc_sector(disc: &DiscInterface, lba: u32, buffer: &mut [u8]) -> Result<(), FatError> {
-    let Some(read_sectors) = disc.read_sectors else {
-        return Err(FatError::Io);
-    };
-    if read_disc_sector_aligned(read_sectors, lba, MIN_SECTOR_BYTES, buffer) {
-        Ok(())
-    } else {
-        Err(FatError::Io)
-    }
+fn read_disc_sector(disc: FatTransport, lba: u32, buffer: &mut [u8]) -> Result<(), FatError> {
+    read_disc_sector_aligned(disc, lba, MIN_SECTOR_BYTES, buffer)
 }
 
 fn read_disc_sector_aligned(
-    read_sectors: unsafe extern "C" fn(u32, u32, *mut c_void) -> bool,
+    disc: FatTransport,
     lba: u32,
     sector_bytes: usize,
     buffer: &mut [u8],
-) -> bool {
+) -> Result<(), FatError> {
     if !(MIN_SECTOR_BYTES..=MAX_SECTOR_BYTES).contains(&sector_bytes)
         || !sector_bytes.is_power_of_two()
         || buffer.len() < sector_bytes
     {
-        return false;
+        return Err(FatError::Io);
     }
     let mut sector = AlignedSector([0; MAX_SECTOR_BYTES]);
-    // Disc backends may DMA directly into this address. Keep it 32-byte
-    // aligned even when the caller supplies a byte-aligned stack buffer.
-    if !unsafe { read_sectors(lba, 1, sector.0.as_mut_ptr().cast()) } {
-        return false;
-    }
+    // The legacy callback can DMA into its full aligned scratch sector.
+    // A USB session additionally checks the exact transfer length.
+    let request = match disc {
+        FatTransport::Legacy(_) => &mut sector.0[..],
+        FatTransport::Usb(_) => &mut sector.0[..sector_bytes],
+    };
+    disc.read_aligned(lba, 1, request)?;
     buffer[..sector_bytes].copy_from_slice(&sector.0[..sector_bytes]);
-    true
+    Ok(())
 }
 
 unsafe extern "C" fn fat_open_r(
@@ -3169,15 +3312,10 @@ fn read_file_bytes(
             sectors_left as usize,
             |count, dma| {
                 mount.ensure_online()?;
-                let read = mount.disc.read_sectors.ok_or(FatError::Io)?;
-                // SAFETY: the owned DMA buffer is aligned and sized for the synchronous transfer.
-                if unsafe { read(sector, count as u32, dma.as_mut_ptr().cast()) } {
-                    Ok(())
-                } else if mount.check_media().is_err() {
-                    Err(FatError::MediaRemoved)
-                } else {
-                    Err(FatError::Io)
-                }
+                mount
+                    .disc
+                    .read_aligned(sector, count as u32, dma)
+                    .map_err(|error| mount.read_error(error))
             },
             |error| *error == FatError::Io,
         )?;
@@ -4443,7 +4581,7 @@ fn statvfs_path(path: &CStr, statvfs: &mut StatVfs) -> Result<(), FatError> {
         f_files: cluster_count,
         f_ffree: free_clusters,
         f_favail: free_clusters,
-        f_fsid: mount.disc.io_type,
+        f_fsid: mount.disc.io_type(),
         f_flag: ST_NOSUID | if mount.read_only { ST_RDONLY } else { 0 },
         f_namemax: NAME_MAX as u32,
     };
@@ -4911,12 +5049,20 @@ mod tests {
         let mut storage = AlignedOutput([0u8; MIN_SECTOR_BYTES + 1]);
         let output = &mut storage.0[1..];
         assert_ne!((output.as_ptr() as usize) % 32, 0);
-        assert!(read_disc_sector_aligned(
-            read_aligned_sector,
-            7,
-            MIN_SECTOR_BYTES,
-            output,
-        ));
+        static DISC: DiscInterface = DiscInterface {
+            io_type: 0,
+            features: 0,
+            startup: None,
+            is_inserted: None,
+            read_sectors: Some(read_aligned_sector),
+            write_sectors: None,
+            clear_status: None,
+            shutdown: None,
+        };
+        assert_eq!(
+            read_disc_sector_aligned(FatTransport::Legacy(&DISC), 7, MIN_SECTOR_BYTES, output),
+            Ok(())
+        );
         assert_eq!(output, SECTOR_FIXTURE);
     }
 
