@@ -2,6 +2,7 @@
 
 use alloc::{boxed::Box, string::String};
 use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(target_arch = "powerpc")]
 use ogc_filesystem_sys::DiscInterface;
 
 use crate::{
@@ -14,8 +15,10 @@ use crate::{
 };
 
 type ReadSector = Box<dyn FnMut(u64, &mut [u8]) -> Result<(), Error> + Send>;
+#[cfg(target_arch = "powerpc")]
 type DeviceWriteSector = Box<dyn FnMut(u64, &[u8]) -> Result<(), Error> + Send>;
 
+#[cfg(target_arch = "powerpc")]
 #[repr(align(32))]
 struct AlignedSector([u8; 4096]);
 
@@ -59,6 +62,37 @@ fn info(entry: &Entry) -> Result<FileInfo, Error> {
 }
 
 impl Volume {
+    /// Open exFAT read-only through a caller-owned, session-bound reader.
+    /// The callback must reject stale or replaced media. It receives an
+    /// aligned buffer and must return an error if the full read fails.
+    pub fn mount_with_reader(
+        sector_count: u64,
+        sector_size: usize,
+        mut read: impl FnMut(u32, u16, &mut [u8]) -> Result<(), Error> + Send + 'static,
+    ) -> Result<Self, Error> {
+        if sector_count > u64::from(u32::MAX) + 1
+            || !matches!(sector_size, 512 | 1024 | 2048 | 4096)
+        {
+            return Err(Error::Unsupported);
+        }
+        let mut scratch = Box::new(crate::context_read::Aligned([0; 4096]));
+        let transfer: ReadSector = Box::new(move |lba, out| {
+            crate::context_read::read_bounded(
+                lba,
+                out,
+                sector_count,
+                sector_size,
+                &mut scratch,
+                &mut read,
+            )
+        });
+        let mut mounted = Mounted::open(sector_count, sector_size, transfer)?;
+        mounted.data.set_max_read_sectors(READ_BYTES / sector_size);
+        Ok(Self {
+            mounted,
+            identity: next_volume_id(),
+        })
+    }
     /// Open standard exFAT read-only at sector zero, in primary MBR, or in GPT.
     ///
     /// # Safety
@@ -67,6 +101,7 @@ impl Volume {
     /// The device must remain available, with the same medium and contents, until
     /// this volume is dropped. The read callback must obey the `DiscInterface`
     /// buffer contract and complete the transfer before it returns.
+    #[cfg(target_arch = "powerpc")]
     pub unsafe fn mount(
         disc: &'static DiscInterface,
         sector_count: u64,
@@ -82,6 +117,7 @@ impl Volume {
     ///
     /// # Safety
     /// Same device requirements as [Self::mount].
+    #[cfg(target_arch = "powerpc")]
     pub unsafe fn mount_recovery(
         disc: &'static DiscInterface,
         sector_count: u64,
@@ -91,6 +127,7 @@ impl Volume {
         unsafe { Self::mount_read(disc, sector_count, sector_size, true) }
     }
 
+    #[cfg(target_arch = "powerpc")]
     unsafe fn mount_read(
         disc: &'static DiscInterface,
         sector_count: u64,
@@ -101,23 +138,24 @@ impl Volume {
             return Err(Error::Unsupported);
         }
         let read = disc.read_sectors.ok_or(Error::Unsupported)?;
-        let mut scratch = Box::new(AlignedSector([0; 4096]));
+        let mut scratch = Box::new(crate::context_read::Aligned([0; 4096]));
         let transfer: ReadSector = Box::new(move |lba, out| {
-            let sector = u32::try_from(lba).map_err(|_| Error::Io)?;
-            let count = out.len() / sector_size;
-            if count == 0 || out.len() > READ_BYTES || out.len() % sector_size != 0
-                || lba.checked_add(count as u64).is_none_or(|end| end > sector_count)
-            {
-                return Err(Error::Io);
-            }
-            // SAFETY: Mount validates the sector size, the range is in bounds,
-            // and the caller guarantees the callback contract. DMA uses the
-            // bounded aligned buffer, not the caller's destination.
-            if !unsafe { read(sector, count as u32, scratch.0.as_mut_ptr().cast()) } {
-                return Err(Error::Io);
-            }
-            out.copy_from_slice(&scratch.0[..out.len()]);
-            Ok(())
+            crate::context_read::read_bounded(
+                lba,
+                out,
+                sector_count,
+                sector_size,
+                &mut scratch,
+                |sector, count, buffer| {
+                    // SAFETY: the mount caller guarantees the DiscInterface contract;
+                    // read_bounded supplies an aligned, validated buffer and range.
+                    if unsafe { read(sector, u32::from(count), buffer.as_mut_ptr().cast()) } {
+                        Ok(())
+                    } else {
+                        Err(Error::Io)
+                    }
+                },
+            )
         });
         let mut mounted = if recovery {
             Mounted::open_read(sector_count, sector_size, transfer, true)?
@@ -141,6 +179,7 @@ impl Volume {
     /// The caller must start the device and give its actual sector size and count.
     /// The device must remain available, with the same medium, until this volume
     /// is dropped. Both callbacks must obey the `DiscInterface` buffer contract.
+    #[cfg(target_arch = "powerpc")]
     pub unsafe fn mount_writable(
         disc: &'static DiscInterface,
         sector_count: u64,

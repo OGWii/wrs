@@ -10,10 +10,19 @@ extern crate std;
 #[cfg(any(test, target_arch = "powerpc"))]
 mod reader;
 
-#[cfg(target_arch = "powerpc")]
+#[cfg(any(test, target_arch = "powerpc"))]
+mod context_read;
+
+#[cfg(any(test, target_arch = "powerpc"))]
 mod disc;
 
+#[cfg(any(test, target_arch = "powerpc"))]
+mod usb;
+
 #[cfg(target_arch = "powerpc")]
+pub use usb::UsbVolume;
+
+#[cfg(any(test, target_arch = "powerpc"))]
 pub use disc::{DirectoryHandle, File, FileInfo, ReadHandle, Volume};
 /// Result of a filesystem operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

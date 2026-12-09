@@ -228,6 +228,7 @@ where
         Ok(())
     }
 
+    #[cfg(any(test, target_arch = "powerpc"))]
     pub(crate) fn is_writable(&self) -> bool {
         self.write_sector.is_some()
     }
@@ -401,7 +402,8 @@ where
                     .min(((cluster_bytes - within_cluster) / sector_bytes as u64) as usize)
                     .min(self.max_read_sectors);
                 if sectors > 1 {
-                    if relative_lba.checked_add(sectors as u64)
+                    if relative_lba
+                        .checked_add(sectors as u64)
                         .is_none_or(|end| end > self.geometry.volume_sectors)
                     {
                         return Err(Error::Corrupt);
@@ -440,7 +442,10 @@ mod tests {
 
     #[test]
     fn batched_read_stays_in_cluster_and_before_uninitialized_tail() {
-        let geometry = Geometry { sectors_per_cluster: 4, ..geometry() };
+        let geometry = Geometry {
+            sectors_per_cluster: 4,
+            ..geometry()
+        };
         let mut reads = std::vec::Vec::new();
         let mut io = Data::new(10, geometry, 512, |lba, out: &mut [u8]| {
             reads.push((lba, out.len()));
@@ -450,7 +455,10 @@ mod tests {
         io.set_max_read_sectors(8);
         let stream = Stream::new(2, 4096, 3073, true);
         let mut out = [0xa5; 4096];
-        assert_eq!(io.read(stream, &mut Cursor::default(), 0, &mut out), Ok(4096));
+        assert_eq!(
+            io.read(stream, &mut Cursor::default(), 0, &mut out),
+            Ok(4096)
+        );
         assert_eq!(reads, [(42, 2048), (46, 1024), (48, 512)]);
         assert!(out[..2048].iter().all(|&b| b == 42));
         assert!(out[2048..3072].iter().all(|&b| b == 46));

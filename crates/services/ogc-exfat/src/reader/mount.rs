@@ -1256,4 +1256,35 @@ mod tests {
             Stream::new(0, 0, 0, false)
         );
     }
+
+    #[test]
+    #[ignore = "requires a disposable independently formatted exFAT image with /nincfg.bin"]
+    fn independent_nincfg_image_read_only() {
+        use std::{
+            env,
+            fs::File,
+            io::{Read, Seek, SeekFrom},
+        };
+        let path = env::var_os("OGC_EXFAT_TEST_IMAGE").expect("fixture path required");
+        let width: usize = env::var("OGC_EXFAT_TEST_SECTOR").unwrap().parse().unwrap();
+        let mut input = File::open(path).unwrap();
+        let count = input.metadata().unwrap().len() / width as u64;
+        let read = move |lba, out: &mut [u8]| {
+            input
+                .seek(SeekFrom::Start(lba * width as u64))
+                .map_err(|_| Error::Io)?;
+            input.read_exact(out).map_err(|_| Error::Io)
+        };
+        let mut mounted = Mounted::open(count, width, read).unwrap();
+        let entry = mounted.lookup("/nincfg.bin").unwrap();
+        let expected = include_bytes!("../../../ogc-nincfg/tests/fixtures/nintendont-v11.bin");
+        let mut output = [0; 548];
+        assert_eq!(
+            mounted
+                .data
+                .read(entry.stream, &mut Cursor::default(), 0, &mut output),
+            Ok(output.len())
+        );
+        assert_eq!(&output, expected);
+    }
 }

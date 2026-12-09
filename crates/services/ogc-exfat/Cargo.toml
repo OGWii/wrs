@@ -6,6 +6,10 @@ license.workspace = true
 
 [target.'cfg(target_arch = "powerpc")'.dependencies]
 ogc-filesystem-sys = { path = "../ogc-filesystem-sys" }
+ogc-usbstorage-sys = { path = "../ogc-usbstorage-sys" }
+
+[dependencies]
+ogc-usbstorage-lifecycle = { path = "../ogc-usbstorage-lifecycle" }
 
 [lints]
 workspace = true
