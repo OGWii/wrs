@@ -3,6 +3,7 @@
 //! USB mass-storage close sequencing.
 
 pub mod drives;
+pub mod geometry;
 pub mod transport;
 
 pub trait CloseOperations {

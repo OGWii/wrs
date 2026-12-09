@@ -2010,19 +2010,7 @@ unsafe fn read_capacity_inner_with_timeout(
     timeout_ticks: u64,
 ) -> i32 {
     unsafe {
-        let cmd = [SCSI_READ_CAPACITY, lun << 5, 0, 0, 0, 0, 0, 0, 0, 0];
-        let mut response = [0u8; 8];
-        let outcome = cycle_with_timeout(
-            dev,
-            CycleRequest {
-                lun,
-                data: response.as_mut_ptr(),
-                data_len: response.len() as u32,
-                command: &cmd,
-                direction: ScsiDataDirection::DeviceToHost,
-            },
-            timeout_ticks,
-        );
+        let (outcome, response) = capacity10_cycle(dev, lun, timeout_ticks);
         let capacity = super::decode_read_capacity(outcome.result, outcome.status, response);
         if capacity.result < 0 {
             return capacity.result;
@@ -2033,6 +2021,50 @@ unsafe fn read_capacity_inner_with_timeout(
         set_last_capacity(lun, capacity.sector_size, capacity.sectors);
         USBSTORAGE_OK
     }
+}
+
+fn capacity10_cycle(
+    dev: &mut UsbStorageHandle,
+    lun: u8,
+    timeout_ticks: u64,
+) -> (CycleOutcome, [u8; 8]) {
+    let cmd = [SCSI_READ_CAPACITY, lun << 5, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut response = [0u8; 8];
+    // SAFETY: the live handle owns its bounce buffer, and the response remains
+    // live for this synchronous command.
+    let outcome = unsafe {
+        cycle_with_timeout(
+            dev,
+            CycleRequest {
+                lun,
+                data: response.as_mut_ptr(),
+                data_len: response.len() as u32,
+                command: &cmd,
+                direction: ScsiDataDirection::DeviceToHost,
+            },
+            timeout_ticks,
+        )
+    };
+    (outcome, response)
+}
+
+fn verified_disc_capacity(
+    dev: &mut UsbStorageHandle,
+    lun: u8,
+    timeout_ticks: u64,
+) -> Result<DiscGeometry, i32> {
+    use ogc_usbstorage_lifecycle::geometry::CapacityError;
+    let (outcome, response) = capacity10_cycle(dev, lun, timeout_ticks);
+    if outcome.result < 0 {
+        return Err(outcome.result);
+    }
+    DiscGeometry::from_capacity10(response, outcome.status, outcome.residue).map_err(|error| {
+        match error {
+            CapacityError::ScsiStatus => USBSTORAGE_ESTATUS,
+            CapacityError::Residue => USBSTORAGE_EDATARESIDUE,
+            CapacityError::UnsupportedGeometry => USBSTORAGE_EINVAL,
+        }
+    })
 }
 
 fn write_capacity_outputs(
@@ -2629,6 +2661,7 @@ pub fn read(
         n_sectors,
         buffer,
         ScsiDataDirection::DeviceToHost,
+        None,
     )
 }
 
@@ -2646,6 +2679,7 @@ pub fn write(
         n_sectors,
         buffer.cast_mut(),
         ScsiDataDirection::HostToDevice,
+        None,
     )
 }
 
@@ -2656,6 +2690,7 @@ fn transfer_blocks(
     n_sectors: u16,
     buffer: *mut u8,
     direction: ScsiDataDirection,
+    expected_geometry: Option<DiscGeometry>,
 ) -> i32 {
     if !is_wii_hardware() {
         return USBSTORAGE_ENOINTERFACE;
@@ -2664,14 +2699,13 @@ fn transfer_blocks(
         return USBSTORAGE_EINVAL;
     }
     unsafe {
-        let dev_ref = &mut *dev;
-        if dev_ref.max_lun == 0 || lun >= dev_ref.max_lun || dev_ref.sector_size.is_null() {
+        if (*dev).max_lun == 0 || lun >= (*dev).max_lun || (*dev).sector_size.is_null() {
             return USBSTORAGE_EINVAL;
         }
-        if dev_ref.buffer.is_null() || dev_ref.sector_size.is_null() {
+        if (*dev).buffer.is_null() {
             return USBSTORAGE_ENOINTERFACE;
         }
-        if handle_sector_size(ptr::from_ref(dev_ref), lun) == 0 {
+        if handle_sector_size(dev, lun) == 0 {
             return USBSTORAGE_EINVAL;
         }
         if sector.checked_add(n_sectors as u32 - 1).is_none() {
@@ -2689,7 +2723,25 @@ fn transfer_blocks(
                 return remount_result;
             }
         }
-        let sector_size = handle_sector_size(ptr::from_ref(dev_ref), lun);
+        let sector_size = handle_sector_size(dev, lun);
+        let dev_ref = &mut *dev;
+        if let Some(expected) = expected_geometry {
+            if idle_remount {
+                match verified_disc_capacity(dev_ref, lun, timeout_ticks) {
+                    Ok(current) if current == expected => {}
+                    Ok(_) => {
+                        if let Some(drive) = drive_for_handle(dev) {
+                            drive.remove();
+                        }
+                        return USBSTORAGE_ENOINTERFACE;
+                    }
+                    Err(error) => return error,
+                }
+            }
+            if sector_size != expected.sector_size() {
+                return USBSTORAGE_ENOINTERFACE;
+            }
+        }
         let Some(transfer_len) = (n_sectors as u32).checked_mul(sector_size) else {
             return USBSTORAGE_EINVAL;
         };
@@ -2720,7 +2772,17 @@ fn transfer_blocks(
             },
             timeout_ticks,
         );
-        let result = super::read_write_cycle_result(outcome.result, outcome.status);
+        let result = if expected_geometry.is_some() && outcome.result >= 0 {
+            if outcome.status != 0 {
+                USBSTORAGE_ESTATUS
+            } else if outcome.residue != 0 {
+                USBSTORAGE_EDATARESIDUE
+            } else {
+                outcome.result
+            }
+        } else {
+            super::read_write_cycle_result(outcome.result, outcome.status)
+        };
         handle_last_used(dev).store(storage_now_seconds(), Ordering::Release);
         result
     }
@@ -3057,6 +3119,68 @@ pub(super) unsafe fn disc_shutdown(slot: usize) -> bool {
             true
         }
     }
+}
+
+pub(super) fn bind_disc_read_session(slot: usize) -> Result<DiscReadSession, i32> {
+    let drive = DRIVES.get(slot).ok_or(USBSTORAGE_EINVAL)?;
+    if !is_wii_hardware() {
+        return Err(USBSTORAGE_ENOINTERFACE);
+    }
+    let _guard = lock_discs()?;
+    let identity = drive.media_identity().ok_or(USBSTORAGE_ENOINTERFACE)?;
+    // SAFETY: the disc lock owns the stable slot handle, and the media
+    // identity is published only after a LUN has been mounted.
+    let geometry = unsafe {
+        let dev = &mut *drive.handle.get();
+        if dev.usb_fd < 0 || dev.buffer.is_null() || identity.lun >= dev.max_lun {
+            return Err(USBSTORAGE_ENOINTERFACE);
+        }
+        let geometry = verified_disc_capacity(dev, identity.lun, USBSTORAGE_CONTROL_TIMEOUT_TICKS)?;
+        if handle_sector_size(drive.handle.get(), identity.lun) != geometry.sector_size() {
+            return Err(USBSTORAGE_ENOINTERFACE);
+        }
+        geometry
+    };
+    if drive.media_identity() != Some(identity) {
+        return Err(USBSTORAGE_ENOINTERFACE);
+    }
+    Ok(DiscReadSession {
+        slot,
+        identity,
+        geometry,
+    })
+}
+
+pub(super) fn read_disc_session(
+    session: &DiscReadSession,
+    first: u32,
+    count: u16,
+    destination: &mut [u8],
+) -> Result<(), i32> {
+    if session.geometry.transfer_bytes(first, count) != Some(destination.len()) {
+        return Err(USBSTORAGE_EINVAL);
+    }
+    let _guard = lock_discs()?;
+    let drive = DRIVES.get(session.slot).ok_or(USBSTORAGE_EINVAL)?;
+    if drive.media_identity() != Some(session.identity) {
+        return Err(USBSTORAGE_ENOINTERFACE);
+    }
+    let result = transfer_blocks(
+        drive.handle.get(),
+        session.identity.lun,
+        first,
+        count,
+        destination.as_mut_ptr(),
+        ScsiDataDirection::DeviceToHost,
+        Some(session.geometry),
+    );
+    if result < 0 {
+        return Err(result);
+    }
+    if drive.media_identity() != Some(session.identity) {
+        return Err(USBSTORAGE_ENOINTERFACE);
+    }
+    Ok(())
 }
 
 pub(super) unsafe fn disc_is_inserted(slot: usize) -> bool {

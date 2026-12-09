@@ -726,6 +726,48 @@ const fn disc_interface<const SLOT: usize>() -> DiscInterface {
     }
 }
 
+pub use ogc_usbstorage_lifecycle::geometry::DiscGeometry;
+
+/// Read-only access bound to a discovered USB slot, its current LUN, and
+/// that mount's verified geometry. It does not own or shut down the drive.
+#[cfg(target_arch = "powerpc")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscReadSession {
+    slot: usize,
+    identity: ogc_usbstorage_lifecycle::drives::MediaIdentity,
+    geometry: DiscGeometry,
+}
+
+#[cfg(target_arch = "powerpc")]
+impl DiscReadSession {
+    pub const fn geometry(&self) -> DiscGeometry {
+        self.geometry
+    }
+
+    pub const fn slot(&self) -> usize {
+        self.slot
+    }
+
+    pub const fn lun(&self) -> u8 {
+        self.identity.lun
+    }
+
+    /// Read exactly these sectors into an exactly sized destination. Do not
+    /// use the destination after an error. A removed or reselected drive does
+    /// not become accessible through an existing session.
+    pub fn read_sectors(&self, first: u32, count: u16, destination: &mut [u8]) -> Result<(), i32> {
+        wii_backend::read_disc_session(self, first, count, destination)
+    }
+}
+
+/// Bind verified geometry to the already discovered drive in this slot.
+/// Call the slot's startup and insertion callbacks first. No other USB slot
+/// is queried, and this operation does not transfer ownership of the drive.
+#[cfg(target_arch = "powerpc")]
+pub fn bind_disc_read_session(slot: usize) -> Result<DiscReadSession, i32> {
+    wii_backend::bind_disc_read_session(slot)
+}
+
 /// Flush the independent drive selected by its zero-based discovery slot.
 pub fn flush_drive(slot: usize) -> i32 {
     wii_backend::flush_drive(slot)

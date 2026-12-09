@@ -1,7 +1,15 @@
 //! State owned by one USB disc. The caller serializes selection and close.
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MediaIdentity {
+    pub device_id: i32,
+    pub lun: u8,
+    generation: u32,
+}
+
 pub struct DriveState {
+    generation: AtomicU32,
     pub mounted: AtomicBool,
     pub lun: AtomicU32,
     pub device_id: AtomicI32,
@@ -21,6 +29,7 @@ impl Default for DriveState {
 impl DriveState {
     pub const fn new() -> Self {
         Self {
+            generation: AtomicU32::new(0),
             mounted: AtomicBool::new(false),
             lun: AtomicU32::new(0),
             device_id: AtomicI32::new(-1),
@@ -51,8 +60,31 @@ impl DriveState {
         candidate_id >= 0 && self.device_id.load(Ordering::Acquire) != candidate_id
     }
 
+    /// Snapshot the identity while the caller holds the selection and close lock.
+    pub fn media_identity(&self) -> Option<MediaIdentity> {
+        if !self.mounted.load(Ordering::Acquire) || self.removed.load(Ordering::Acquire) {
+            return None;
+        }
+        let generation = self.generation.load(Ordering::Acquire);
+        let device_id = self.device_id.load(Ordering::Acquire);
+        let lun = u8::try_from(self.lun.load(Ordering::Acquire)).ok()?;
+        (generation != 0 && device_id >= 0).then_some(MediaIdentity {
+            device_id,
+            lun,
+            generation,
+        })
+    }
+
     /// Publish only after LUN setup; a callback during setup wins.
     pub fn publish(&self) -> bool {
+        // Never reuse a generation, even when IOS reuses a device ID and LUN.
+        // The disc lock serializes publishers. The callback never changes
+        // the generation; it invalidates the mount with the removal flag.
+        let Some(next) = self.generation.load(Ordering::Relaxed).checked_add(1) else {
+            self.mounted.store(false, Ordering::Release);
+            return false;
+        };
+        self.generation.store(next, Ordering::Release);
         self.mounted.store(true, Ordering::Release);
         if self.removed.load(Ordering::Acquire) {
             self.mounted.store(false, Ordering::Release);
@@ -108,6 +140,28 @@ mod tests {
         assert_eq!(drives[1].device_id.load(Ordering::Acquire), 42);
         assert!(drives[1].mounted.load(Ordering::Acquire));
     }
+    #[test]
+    fn identity_follows_lun_and_is_not_reused_on_same_id_reinsert() {
+        let drives = [DriveState::new(), DriveState::new()];
+        for (i, drive) in drives.iter().enumerate() {
+            drive.device_id.store(41 + i as i32, Ordering::Release);
+            drive.lun.store(i as u32, Ordering::Release);
+            assert!(drive.publish());
+        }
+        let first = drives[0].media_identity().unwrap();
+        let second = drives[1].media_identity().unwrap();
+        assert_eq!(second.lun, 1);
+        assert_ne!(first, second);
+        drives[0].remove();
+        assert_eq!(drives[0].media_identity(), None);
+        drives[0].reset();
+        drives[0].removed.store(false, Ordering::Release);
+        drives[0].device_id.store(41, Ordering::Release);
+        assert!(drives[0].publish());
+        assert_ne!(drives[0].media_identity(), Some(first));
+        assert_eq!(drives[1].media_identity(), Some(second));
+    }
+
     #[test]
     fn removal_during_mount_cannot_be_published_as_ready() {
         let drive = DriveState::new();
