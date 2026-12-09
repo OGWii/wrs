@@ -265,19 +265,17 @@ mod wii_backend {
     use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, Ordering};
     use ogc_ipc::{FileDescriptor, IPC_ENOMEM, IoctlBuffers, IoctlvEntry};
 
-    const IOS_O_NONBLOCK: u32 = 0x04;
+    use super::ios_socket_flags::{configure_new_nonblocking_socket, set_nonblocking};
     const F_GETFL: u32 = 3;
     const F_SETFL: u32 = 4;
     const FLAG_MASK: u32 = (SOCK_NONBLOCK | SOCK_CLOEXEC) as u32;
 
-    pub(super) fn apply_nonblocking_socket_flag(
-        socket: i32,
-        get_flags: impl FnOnce(i32) -> i32,
-        set_flags: impl FnOnce(i32, u32) -> i32,
-    ) -> i32 {
-        let current_flags = get_flags(socket);
-        let _ = set_flags(socket, (current_flags as u32) | IOS_O_NONBLOCK);
-        socket
+    fn ios_set_nonblocking(socket: i32, enabled: bool) -> i32 {
+        set_nonblocking(
+            enabled,
+            || ioctl_u32s(IOCTL_SO_FCNTL, &mut [socket as u32, F_GETFL, 0]),
+            |flags| ioctl_u32s(IOCTL_SO_FCNTL, &mut [socket as u32, F_SETFL, flags]),
+        )
     }
 
     const IOCTL_SO_ACCEPT: i32 = 1;
@@ -765,17 +763,12 @@ mod wii_backend {
             };
 
             if type_ & SOCK_NONBLOCK != 0 {
-                apply_nonblocking_socket_flag(
-                    ret,
-                    |socket| {
-                        let mut flags = [socket as u32, F_GETFL, 0];
-                        ioctl_u32s(IOCTL_SO_FCNTL, &mut flags)
-                    },
-                    |socket, flags| {
-                        let mut params = [socket as u32, F_SETFL, flags];
-                        ioctl_u32s(IOCTL_SO_FCNTL, &mut params)
-                    },
+                let configured = configure_new_nonblocking_socket(
+                    ret, |socket| ios_set_nonblocking(socket, true), close,
                 );
+                if configured < 0 {
+                    return configured;
+                }
                 SOCKET_NONBLOCK[idx].store(true, Ordering::Release);
             }
 
@@ -1377,22 +1370,12 @@ mod wii_backend {
         }
         match cmd {
             FIONBIO => {
-                let mut flags = [s as u32, F_GETFL, 0];
-                let rc = ioctl_u32s(IOCTL_SO_FCNTL, &mut flags);
-                if rc < 0 {
-                    return rc;
-                }
-                flags[2] &= !IOS_O_NONBLOCK;
-                if unsafe { *(argp as *mut u32) } != 0 {
-                    flags[2] |= IOS_O_NONBLOCK;
-                }
-                flags[1] = F_SETFL;
-                let ret = ioctl_u32s(IOCTL_SO_FCNTL, &mut flags);
+                let enabled = unsafe { *(argp as *mut u32) } != 0;
+                let ret = ios_set_nonblocking(s, enabled);
                 if ret >= 0
                     && let Some(idx) = socket_idx(s)
                 {
-                    SOCKET_NONBLOCK[idx]
-                        .store(unsafe { *(argp as *mut u32) } != 0, Ordering::Release);
+                    SOCKET_NONBLOCK[idx].store(enabled, Ordering::Release);
                 }
                 ret
             }
@@ -1828,27 +1811,6 @@ mod tests {
         super::set_network_top_fd(-1);
         assert_eq!(result, -EINVAL);
         assert_eq!(short.0[0], 2);
-    }
-
-    #[test]
-    fn socket_nonblock_calls_setfl_even_when_getfl_fails() {
-        let socket = 7;
-        let setfl_called = core::cell::Cell::new(false);
-        let setfl_args = core::cell::Cell::new((0, 0));
-        let result = wii_backend::apply_nonblocking_socket_flag(
-            socket,
-            |_| -5,
-            |called_socket, flags| {
-                setfl_called.set(true);
-                setfl_args.set((called_socket, flags));
-                -1
-            },
-        );
-        assert!(setfl_called.get());
-        assert_eq!(result, socket);
-        let (set_socket, flags) = setfl_args.get();
-        assert_eq!(set_socket, socket);
-        assert_eq!(flags, (-5i32 as u32) | 0x04);
     }
 
     #[test]
