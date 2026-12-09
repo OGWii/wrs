@@ -74,7 +74,7 @@ mod imp {
     const SDIO_ACMD_SETBUSWIDTH: u32 = 0x06;
     const SDIO_ACMD_SENDOPCOND: u32 = 0x29;
 
-    const SDIO_STATUS_CARD_INSERTED: i32 = 0x1;
+    use sdio_rules::{SDIO_STATUS_CARD_INSERTED, inserted_status};
     const SDIO_STATUS_CARD_INITIALIZED: i32 = 0x10000;
     const SDIO_STATUS_CARD_SDHC: i32 = 0x100000;
     const SDIO_READY_RETRIES: usize = 10;
@@ -103,8 +103,7 @@ mod imp {
 
     #[inline]
     fn status_has_card(status: i32) -> bool {
-        // BUG FIX: A negative IOS error value must not pass the inserted-bit check.
-        status >= 0 && status & SDIO_STATUS_CARD_INSERTED == SDIO_STATUS_CARD_INSERTED
+        inserted_status(status).unwrap_or(false)
     }
 
     #[repr(C, align(32))]
@@ -818,6 +817,13 @@ mod imp {
         INITIALIZED.load(Ordering::Acquire) && status_has_card(get_status())
     }
 
+    pub fn card_inserted() -> Result<bool, i32> {
+        if !INITIALIZED.load(Ordering::Acquire) {
+            return Err(ogc_ipc::IPC_EINVAL);
+        }
+        inserted_status(get_status())
+    }
+
     pub fn read_sectors(sector: u32, mut num_sectors: u32, buffer: *mut c_void) -> bool {
         // BUG FIX: C passes zero-sector requests through after selecting the
         // card; the Rust guard previously returned false before that path.
@@ -1083,6 +1089,12 @@ pub static WII_SD_INTERFACE: DiscInterface = DiscInterface {
     clear_status: Some(clear_status),
     shutdown: Some(shutdown),
 };
+
+/// Query an initialized SD card without treating a failed IOS status call as removal.
+#[cfg(target_arch = "powerpc")]
+pub fn card_inserted() -> Result<bool, i32> {
+    imp::card_inserted()
+}
 
 /// Return the initialized SD card capacity in 512-byte sectors.
 ///

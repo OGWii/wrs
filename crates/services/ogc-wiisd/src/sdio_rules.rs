@@ -7,6 +7,16 @@ pub(super) const SDIOCMD_TYPE_TRANSFER: u32 = 3;
 pub(super) const SDIO_CMD_READMULTIBLOCK: u32 = 0x12;
 pub(crate) const SDIO_READ_BUFFER_ALIGNMENT: usize = 64;
 
+pub(super) const SDIO_STATUS_CARD_INSERTED: i32 = 0x1;
+
+pub(super) fn inserted_status(status: i32) -> Result<bool, i32> {
+    if status < 0 {
+        Err(status)
+    } else {
+        Ok(status & SDIO_STATUS_CARD_INSERTED != 0)
+    }
+}
+
 /// IOS's transfer command type is shared by read and write commands.
 pub(crate) fn dma_writes_buffer(command: u32, command_type: u32) -> bool {
     command_type == SDIOCMD_TYPE_READ
@@ -92,6 +102,13 @@ mod tests {
     const READ: u32 = super::SDIOCMD_TYPE_READ;
     const WRITE: u32 = 2;
     const TRANSFER: u32 = super::SDIOCMD_TYPE_TRANSFER;
+
+    #[test]
+    fn status_error_is_not_card_removal() {
+        assert_eq!(super::inserted_status(-3), Err(-3));
+        assert_eq!(super::inserted_status(0), Ok(false));
+        assert_eq!(super::inserted_status(0x10001), Ok(true));
+    }
 
     #[test]
     fn decodes_csd_v1_capacity_from_cross_byte_fields() {

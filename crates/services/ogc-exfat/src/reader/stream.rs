@@ -79,6 +79,7 @@ pub(crate) struct Data<R, W = WriteSector> {
     sector: Vec<u8>,
     cached_lba: Option<u64>,
     fat_revision: u64,
+    max_read_sectors: usize,
 }
 
 impl<R: FnMut(u64, &mut [u8]) -> Result<(), Error>> Data<R, WriteSector> {
@@ -91,6 +92,7 @@ impl<R: FnMut(u64, &mut [u8]) -> Result<(), Error>> Data<R, WriteSector> {
             sector: vec![0; sector_size],
             cached_lba: None,
             fat_revision: 0,
+            max_read_sectors: 1,
         }
     }
 }
@@ -115,7 +117,13 @@ where
             sector: vec![0; sector_size],
             cached_lba: None,
             fat_revision: 0,
+            max_read_sectors: 1,
         }
+    }
+
+    /// The read callback must accept aligned ranges of up to this many sectors.
+    pub(crate) fn set_max_read_sectors(&mut self, sectors: usize) {
+        self.max_read_sectors = sectors.max(1);
     }
 
     fn sector(&mut self, relative_lba: u64) -> Result<&[u8], Error> {
@@ -218,6 +226,10 @@ where
         let sector = self.sector(relative_lba)?;
         out.copy_from_slice(&sector[offset..offset + out.len()]);
         Ok(())
+    }
+
+    pub(crate) fn is_writable(&self) -> bool {
+        self.write_sector.is_some()
     }
 
     pub(crate) fn geometry(&self) -> Geometry {
@@ -380,8 +392,28 @@ where
                 .cluster_sector(cluster)
                 .ok_or(Error::Corrupt)?;
             let within_cluster = position % cluster_bytes;
-            let sector = self.sector(cluster_sector + within_cluster / sector_bytes as u64)?;
+            let relative_lba = cluster_sector + within_cluster / sector_bytes as u64;
             let start = (within_cluster % sector_bytes as u64) as usize;
+            if start == 0 && self.max_read_sectors > 1 {
+                // Never read past initialized bytes or cross a potentially
+                // fragmented cluster boundary in a single device request.
+                let sectors = ((initialized - copied) / sector_bytes)
+                    .min(((cluster_bytes - within_cluster) / sector_bytes as u64) as usize)
+                    .min(self.max_read_sectors);
+                if sectors > 1 {
+                    if relative_lba.checked_add(sectors as u64)
+                        .is_none_or(|end| end > self.geometry.volume_sectors)
+                    {
+                        return Err(Error::Corrupt);
+                    }
+                    let lba = self.base.checked_add(relative_lba).ok_or(Error::Corrupt)?;
+                    let count = sectors * sector_bytes;
+                    (self.read_sector)(lba, &mut out[copied..copied + count])?;
+                    copied += count;
+                    continue;
+                }
+            }
+            let sector = self.sector(relative_lba)?;
             let count = (initialized - copied).min(sector_bytes - start);
             out[copied..copied + count].copy_from_slice(&sector[start..start + count]);
             copied += count;
@@ -404,6 +436,26 @@ mod tests {
             sectors_per_cluster: 1,
             root_cluster: 2,
         }
+    }
+
+    #[test]
+    fn batched_read_stays_in_cluster_and_before_uninitialized_tail() {
+        let geometry = Geometry { sectors_per_cluster: 4, ..geometry() };
+        let mut reads = std::vec::Vec::new();
+        let mut io = Data::new(10, geometry, 512, |lba, out: &mut [u8]| {
+            reads.push((lba, out.len()));
+            out.fill(lba as u8);
+            Ok(())
+        });
+        io.set_max_read_sectors(8);
+        let stream = Stream::new(2, 4096, 3073, true);
+        let mut out = [0xa5; 4096];
+        assert_eq!(io.read(stream, &mut Cursor::default(), 0, &mut out), Ok(4096));
+        assert_eq!(reads, [(42, 2048), (46, 1024), (48, 512)]);
+        assert!(out[..2048].iter().all(|&b| b == 42));
+        assert!(out[2048..3072].iter().all(|&b| b == 46));
+        assert_eq!(out[3072], 48);
+        assert!(out[3073..].iter().all(|&b| b == 0));
     }
 
     #[test]

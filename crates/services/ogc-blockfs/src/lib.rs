@@ -56,6 +56,8 @@ pub enum Error {
     PermissionDenied,
     /// The medium was removed after it was mounted.
     MediaRemoved,
+    /// IOS could not query card presence. The mount is not invalidated.
+    CardStatus(i32),
     /// exFAT rejected its on-disk metadata.
     Exfat(ExfatError),
     /// The mounted volume or open file does not permit writes.
@@ -167,11 +169,9 @@ static NEXT_GENERATION: AtomicU32 = AtomicU32::new(1);
 
 fn ensure_online(mount: &mut ExfatMount) -> Result<(), Error> {
     if mount.online {
-        let inserted = ogc_wiisd::WII_SD_INTERFACE
-            .is_inserted
-            .ok_or(Error::DeviceUnavailable)?;
-        // SAFETY: Wii SD has been started while this mount is live.
-        mount.online = unsafe { inserted() };
+        // Only a successful status query reporting absence retires this mount.
+        // A transient IOS error must not unregister it or invalidate its handles.
+        mount.online = ogc_wiisd::card_inserted().map_err(Error::CardStatus)?;
     }
     if !mount.online {
         if mount.registered {
@@ -713,7 +713,7 @@ impl Drop for Directory {
 pub fn errno(error: &Error) -> i32 {
     match error {
         Error::DeviceUnavailable | Error::MediaRemoved => ogc_sysbase::ENODEV,
-        Error::Io => ogc_sysbase::EIO,
+        Error::Io | Error::CardStatus(_) => ogc_sysbase::EIO,
         Error::InvalidGeometry | Error::Exfat(ExfatError::InvalidBoot) => ogc_sysbase::EBADMSG,
         Error::AlreadyMounted | Error::Busy => ogc_sysbase::EBUSY,
         Error::NotMounted => ogc_sysbase::ENODEV,

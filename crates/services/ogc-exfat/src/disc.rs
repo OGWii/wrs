@@ -19,6 +19,9 @@ type DeviceWriteSector = Box<dyn FnMut(u64, &[u8]) -> Result<(), Error> + Send>;
 #[repr(align(32))]
 struct AlignedSector([u8; 4096]);
 
+// 4 KiB bounded DMA bounce buffer: eight 512-byte Wii SD sectors.
+const READ_BYTES: usize = 4096;
+
 /// An exFAT volume. The caller manages device startup and shutdown.
 pub struct Volume {
     mounted: Mounted<ReadSector, WriteSector>,
@@ -101,22 +104,27 @@ impl Volume {
         let mut scratch = Box::new(AlignedSector([0; 4096]));
         let transfer: ReadSector = Box::new(move |lba, out| {
             let sector = u32::try_from(lba).map_err(|_| Error::Io)?;
-            if u64::from(sector) >= sector_count {
+            let count = out.len() / sector_size;
+            if count == 0 || out.len() > READ_BYTES || out.len() % sector_size != 0
+                || lba.checked_add(count as u64).is_none_or(|end| end > sector_count)
+            {
                 return Err(Error::Io);
             }
-            // SAFETY: Mount validates the sector size and the caller guarantees
-            // the geometry and callback contract. The DMA storage is aligned.
-            if !unsafe { read(sector, 1, scratch.0.as_mut_ptr().cast()) } {
+            // SAFETY: Mount validates the sector size, the range is in bounds,
+            // and the caller guarantees the callback contract. DMA uses the
+            // bounded aligned buffer, not the caller's destination.
+            if !unsafe { read(sector, count as u32, scratch.0.as_mut_ptr().cast()) } {
                 return Err(Error::Io);
             }
             out.copy_from_slice(&scratch.0[..out.len()]);
             Ok(())
         });
-        let mounted = if recovery {
+        let mut mounted = if recovery {
             Mounted::open_read(sector_count, sector_size, transfer, true)?
         } else {
             Mounted::open(sector_count, sector_size, transfer)?
         };
+        mounted.data.set_max_read_sectors(READ_BYTES / sector_size);
         Ok(Self {
             mounted,
             identity: next_volume_id(),
@@ -256,14 +264,14 @@ impl Volume {
     /// Return the file size for a handle.
     pub fn handle_len(&mut self, handle: &mut ReadHandle) -> Result<u64, Error> {
         self.check_handle(handle.identity)?;
-        self.mounted.refresh_entry(&mut handle.entry)?;
+        self.refresh_read_handle(handle)?;
         Ok(handle.entry.stream.length)
     }
 
     /// Read a handle and advance its independent cursor.
     pub fn read_handle(&mut self, handle: &mut ReadHandle, out: &mut [u8]) -> Result<usize, Error> {
         self.check_handle(handle.identity)?;
-        self.mounted.refresh_entry(&mut handle.entry)?;
+        self.refresh_read_handle(handle)?;
         let count = self.mounted.data.read(
             handle.entry.stream,
             &mut handle.cursor,
@@ -275,6 +283,15 @@ impl Volume {
             .checked_add(count as u64)
             .ok_or(Error::Corrupt)?;
         Ok(count)
+    }
+
+    fn refresh_read_handle(&mut self, handle: &mut ReadHandle) -> Result<(), Error> {
+        // The entry and allocation were validated by open_handle. Only a
+        // writable mount can change them while this handle is live.
+        if self.mounted.data.is_writable() {
+            self.mounted.refresh_entry(&mut handle.entry)?;
+        }
+        Ok(())
     }
 
     /// Write bytes at the current offset, growing the file when required.
