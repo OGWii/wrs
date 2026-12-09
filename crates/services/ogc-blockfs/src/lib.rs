@@ -34,7 +34,7 @@ pub enum Format {
 }
 
 /// Mount and handle lifecycle errors.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     /// The SD device did not start or has no inserted card.
     DeviceUnavailable,
@@ -362,9 +362,26 @@ fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Resu
     Ok(Format::Exfat)
 }
 
-/// Return `true` when the exFAT SD mount is online.
+/// Return whether blockfs owns this SD mount, including a removed medium.
 pub fn exfat_is_mounted() -> bool {
     MOUNT.lock().is_some()
+}
+
+/// Cached state, without calling IOS on the UI thread.
+pub fn exfat_is_online() -> bool {
+    MOUNT.lock().as_ref().is_some_and(|mount| mount.online && mount.registered)
+}
+
+/// Recheck an owned SD mount on a storage worker. Do not start or stop SD
+/// from a competing FAT presence probe while blockfs owns the transport.
+pub fn probe_exfat_sd() -> Result<bool, Error> {
+    let mut slot = MOUNT.lock();
+    let mount = slot.as_mut().ok_or(Error::NotMounted)?;
+    match ensure_online(mount) {
+        Ok(()) => Ok(true),
+        Err(Error::MediaRemoved) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Unmount SD after all file and directory handles have closed.
