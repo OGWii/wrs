@@ -756,6 +756,46 @@ impl ogc_usbstorage_lifecycle::session::SessionBackend for WiiSessionBackend {
 #[cfg(target_arch = "powerpc")]
 pub type DiscReadSession = ogc_usbstorage_lifecycle::session::DiscReadSession<WiiSessionBackend>;
 
+/// Failure while exclusively claiming a USB slot.
+#[cfg(target_arch = "powerpc")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiscSessionOpenError {
+    SlotOccupied,
+    Transport {
+        operation: i32,
+        cleanup: Option<i32>,
+        pending: Option<DiscSessionCleanup>,
+    },
+}
+
+/// A failed open can leave a live handle without published media geometry.
+/// Retry only this transport; a replacement cannot match the claim.
+#[cfg(target_arch = "powerpc")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscSessionCleanup {
+    slot: usize,
+    claim: ogc_usbstorage_lifecycle::drives::TransportClaim,
+}
+
+#[cfg(target_arch = "powerpc")]
+impl DiscSessionCleanup {
+    pub fn close_if_current(self) -> Result<(), i32> {
+        wii_backend::close_disc_session_claim(self)
+    }
+}
+
+/// Discover and bind an unused slot. Do not adopt or close an existing owner.
+#[cfg(target_arch = "powerpc")]
+pub fn open_disc_read_session(slot: usize) -> Result<DiscReadSession, DiscSessionOpenError> {
+    wii_backend::open_disc_read_session(slot)
+}
+
+/// Test the selected identity without enumerating or switching drives.
+#[cfg(target_arch = "powerpc")]
+pub fn disc_read_session_is_current(session: &DiscReadSession) -> Result<bool, i32> {
+    wii_backend::disc_read_session_is_current(session)
+}
+
 /// Bind verified geometry to the already discovered drive in this slot.
 /// Call the slot's startup and insertion callbacks first. No other USB slot
 /// is queried, and this operation does not transfer ownership of the drive.

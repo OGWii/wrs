@@ -2921,7 +2921,9 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
             }
             drive.removed.store(false, Ordering::Release);
             // Retain ownership through open, mount failure, and failed close.
-            drive.device_id.store(entry.device_id, Ordering::Release);
+            if !drive.claim_transport(entry.device_id) {
+                return false;
+            }
             let open_result = open(drive.handle.get(), entry.device_id, entry.vid, entry.pid);
             super::startup::record(super::ProbeStage::Open, open_result);
             if open_result < 0 {
@@ -3127,6 +3129,74 @@ pub(super) fn bind_disc_read_session(slot: usize) -> Result<DiscReadSession, i32
         return Err(USBSTORAGE_ENOINTERFACE);
     }
     let _guard = lock_discs()?;
+    bind_disc_read_session_locked(slot, drive)
+}
+
+pub(super) fn open_disc_read_session(
+    slot: usize,
+) -> Result<DiscReadSession, super::DiscSessionOpenError> {
+    fn failed(operation: i32) -> super::DiscSessionOpenError {
+        super::DiscSessionOpenError::Transport {
+            operation,
+            cleanup: None,
+            pending: None,
+        }
+    }
+    let drive = DRIVES.get(slot).ok_or_else(|| failed(USBSTORAGE_EINVAL))?;
+    let initialized = initialize();
+    if initialized < 0 {
+        return Err(failed(initialized));
+    }
+    let _guard = lock_discs().map_err(failed)?;
+    // SAFETY: The disc lock serializes ownership, discovery and cleanup.
+    unsafe {
+        if (*drive.handle.get()).usb_fd >= 0 {
+            return Err(super::DiscSessionOpenError::SlotOccupied);
+        }
+        let result = if drive_is_inserted(drive) {
+            bind_disc_read_session_locked(slot, drive)
+        } else {
+            Err(USBSTORAGE_ENOINTERFACE)
+        };
+        result.map_err(|operation| {
+            let cleanup = if (*drive.handle.get()).usb_fd >= 0 {
+                let status = close(drive.handle.get());
+                (status < 0).then_some(status)
+            } else {
+                None
+            };
+            let pending = if (*drive.handle.get()).usb_fd >= 0 {
+                drive
+                    .transport_claim()
+                    .map(|claim| DiscSessionCleanup { slot, claim })
+            } else {
+                None
+            };
+            super::DiscSessionOpenError::Transport {
+                operation,
+                cleanup,
+                pending,
+            }
+        })
+    }
+}
+
+pub(super) fn close_disc_session_claim(token: DiscSessionCleanup) -> Result<(), i32> {
+    let _guard = lock_discs()?;
+    let drive = DRIVES.get(token.slot).ok_or(USBSTORAGE_EINVAL)?;
+    let status = drive
+        .close_if_claimed(token.claim, || close(drive.handle.get()))
+        .ok_or(USBSTORAGE_ENOINTERFACE)?;
+    if status < 0 { Err(status) } else { Ok(()) }
+}
+
+pub(super) fn disc_read_session_is_current(session: &DiscReadSession) -> Result<bool, i32> {
+    let _guard = lock_discs()?;
+    let drive = DRIVES.get(session.slot()).ok_or(USBSTORAGE_EINVAL)?;
+    Ok(drive.media_identity() == Some(session.identity()))
+}
+
+fn bind_disc_read_session_locked(slot: usize, drive: &Drive) -> Result<DiscReadSession, i32> {
     let identity = drive.media_identity().ok_or(USBSTORAGE_ENOINTERFACE)?;
     // SAFETY: the disc lock owns the stable slot handle, and the media
     // identity is published only after a LUN has been mounted.

@@ -8,6 +8,10 @@ pub struct MediaIdentity {
     generation: u32,
 }
 
+/// Exact transport claim, including failed opens that never published media.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransportClaim(u32);
+
 /// Failure of a session-bound sector transfer.
 #[derive(Debug, Eq, PartialEq)]
 pub enum SessionReadError<E> {
@@ -18,6 +22,8 @@ pub enum SessionReadError<E> {
 
 pub struct DriveState {
     generation: AtomicU32,
+    claim_epoch: AtomicU32,
+    claim_active: AtomicBool,
     published: AtomicBool,
     pub mounted: AtomicBool,
     pub lun: AtomicU32,
@@ -39,6 +45,8 @@ impl DriveState {
     pub const fn new() -> Self {
         Self {
             generation: AtomicU32::new(0),
+            claim_epoch: AtomicU32::new(0),
+            claim_active: AtomicBool::new(false),
             published: AtomicBool::new(false),
             mounted: AtomicBool::new(false),
             lun: AtomicU32::new(0),
@@ -53,12 +61,42 @@ impl DriveState {
 
     /// Release identity only after the transport has actually closed.
     pub fn reset(&self) {
+        self.claim_active.store(false, Ordering::Release);
         self.published.store(false, Ordering::Release);
         self.mounted.store(false, Ordering::Release);
         self.lun.store(0, Ordering::Release);
         self.device_id.store(-1, Ordering::Release);
         self.vid.store(0, Ordering::Release);
         self.pid.store(0, Ordering::Release);
+    }
+
+    /// Reserve an identity before opening IOS, with the selection lock held.
+    pub fn claim_transport(&self, device_id: i32) -> bool {
+        if device_id < 0 || self.claim_active.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(epoch) = self.claim_epoch.load(Ordering::Relaxed).checked_add(1) else {
+            return false;
+        };
+        self.claim_epoch.store(epoch, Ordering::Release);
+        self.device_id.store(device_id, Ordering::Release);
+        self.claim_active.store(true, Ordering::Release);
+        true
+    }
+
+    pub fn transport_claim(&self) -> Option<TransportClaim> {
+        self.claim_active
+            .load(Ordering::Acquire)
+            .then(|| TransportClaim(self.claim_epoch.load(Ordering::Acquire)))
+    }
+
+    /// Allow retry without media geometry, but never act on a different open.
+    pub fn close_if_claimed<T>(
+        &self,
+        claim: TransportClaim,
+        close: impl FnOnce() -> T,
+    ) -> Option<T> {
+        (self.transport_claim() == Some(claim)).then(close)
     }
 
     /// Removal callbacks retain ownership until the next serialized close.
@@ -157,6 +195,23 @@ impl DriveState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_unpublished_open_retains_only_its_own_cleanup_claim() {
+        let drive = DriveState::new();
+        assert!(drive.claim_transport(17));
+        let old = drive.transport_claim().unwrap();
+        assert!(drive.media_identity().is_none());
+        assert_eq!(drive.close_if_claimed(old, || -7), Some(-7));
+        assert!(!drive.claim_transport(17));
+        assert_eq!(drive.close_if_claimed(old, || drive.reset()), Some(()));
+        assert!(drive.claim_transport(17));
+        assert_eq!(
+            drive.close_if_claimed(old, || panic!("closed the replacement")),
+            None::<()>
+        );
+        assert_ne!(drive.transport_claim(), Some(old));
+    }
+
     #[test]
     fn conditional_close_never_closes_reselected_device() {
         let drive = DriveState::new();
