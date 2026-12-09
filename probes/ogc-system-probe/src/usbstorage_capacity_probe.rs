@@ -537,7 +537,116 @@ fn probe_csw_validation(logger: &mut ProbeLogger) {
     );
 }
 
+#[cfg(feature = "usb-disc-geometry-probe")]
+fn probe_two_disc_sessions(logger: &mut ProbeLogger) {
+    use ogc_usbstorage as storage;
+
+    logger.section("READ-ONLY USB GEOMETRY WITH TWO DISPOSABLE DRIVES");
+    let interfaces = [
+        &storage::USB_STORAGE_INTERFACE,
+        &storage::USB_STORAGE2_INTERFACE,
+    ];
+    let mut opened = [false; 2];
+    let mut sessions = [None; 2];
+    let mut sector = [0u8; 4096];
+    let mut expected = [0u8; 4096];
+
+    for (slot, interface) in interfaces.iter().enumerate() {
+        // SAFETY: these are the SDK's USB block callbacks. This opt-in probe
+        // needs two disposable media. It never calls a sector-write callback.
+        let started = unsafe { interface.startup.unwrap()() };
+        logger.record("USB slot startup succeeds", started);
+        if !started {
+            break;
+        }
+        opened[slot] = true;
+        let inserted = unsafe { interface.is_inserted.unwrap()() };
+        logger.record("USB slot discovers its device", inserted);
+        if !inserted {
+            break;
+        }
+        let bound = storage::bind_disc_read_session(slot);
+        logger.note_i32(
+            "USB geometry bind result",
+            bound.as_ref().err().copied().unwrap_or(0),
+        );
+        logger.record("USB verified geometry binds to this slot", bound.is_ok());
+        let Ok(session) = bound else {
+            break;
+        };
+        logger.note_u32("USB discovery slot", session.slot() as u32);
+        logger.note_u32("USB LUN", u32::from(session.lun()));
+        let g = session.geometry();
+        logger.note_u32("USB logical sector bytes", g.sector_size());
+        logger.note_u32("USB logical sector count", g.sector_count());
+        sessions[slot] = Some(session);
+        let buffer = &mut sector[..g.sector_size() as usize];
+        let last_lba = g.sector_count() - 1;
+        let last = session.read_sectors(last_lba, 1, buffer);
+        logger.record("USB last valid LBA is readable", last.is_ok());
+        if last.is_ok() {
+            let baseline = &mut expected[..buffer.len()];
+            baseline.copy_from_slice(buffer);
+            for byte in buffer.iter_mut() {
+                *byte = !*byte;
+            }
+            let read_again = session.read_sectors(last_lba, 1, buffer);
+            logger.record(
+                "USB repeated last LBA read returns the same bytes",
+                read_again.is_ok() && buffer == baseline,
+            );
+        }
+        buffer.fill(0xa5);
+        let outside = session.read_sectors(g.sector_count(), 1, buffer);
+        logger.record(
+            "USB first out-of-range LBA fails without changing the buffer",
+            outside == Err(storage::USBSTORAGE_EINVAL) && buffer.iter().all(|&b| b == 0xa5),
+        );
+    }
+
+    if let [Some(first), Some(second)] = sessions {
+        logger.record(
+            "USB fixtures have different geometry",
+            first.geometry() != second.geometry(),
+        );
+        let closed = unsafe { interfaces[0].shutdown.unwrap()() };
+        logger.record("USB slot zero closes", closed);
+        if closed {
+            let reopened = unsafe { interfaces[0].is_inserted.unwrap()() };
+            logger.record("USB slot zero can discover a new session", reopened);
+            // Even a failed rediscovery can retain a live handle after a
+            // transport close error. Let the cleanup loop retry that close.
+            if reopened {
+                logger.record(
+                    "USB reselected slot binds new verified geometry",
+                    storage::bind_disc_read_session(0)
+                        .is_ok_and(|session| session.geometry() == first.geometry()),
+                );
+            }
+            let buffer = &mut sector[..first.geometry().sector_size() as usize];
+            logger.record(
+                "USB stale slot zero session cannot read after close or reselection",
+                first.read_sectors(0, 1, buffer) == Err(storage::USBSTORAGE_ENOINTERFACE),
+            );
+            let other = &mut sector[..second.geometry().sector_size() as usize];
+            logger.record(
+                "USB slot one still reads with its own geometry",
+                second.read_sectors(0, 1, other).is_ok(),
+            );
+        }
+    }
+    for (slot, interface) in interfaces.iter().enumerate().rev() {
+        if opened[slot] {
+            let closed = unsafe { interface.shutdown.unwrap()() };
+            logger.record("USB opened slot shuts down", closed);
+        }
+    }
+}
+
 pub fn run(logger: &mut ProbeLogger) {
+    #[cfg(feature = "usb-disc-geometry-probe")]
+    probe_two_disc_sessions(logger);
+
     logger.section("USB STORAGE OPEN AND READ CAPACITY POLICY");
     probe_public_facade(logger);
     probe_c_abi_without_device(logger);

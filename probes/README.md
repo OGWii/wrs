@@ -363,6 +363,36 @@ The validator writes `pad-coverage.json`. It rejects missing scenarios,
 explicit failures, missing summaries, missing hook evidence, unmatched
 scenario boundaries, missing checkpoints, or dropped PAD trace events.
 
+## Read-only USB disc geometry
+
+Use `bind_disc_read_session(slot)` after startup and insertion have selected
+that USB block-interface slot. The session gets the geometry from the same
+IOS device and LUN. It uses the verified sector count, not the last LBA in the
+legacy diagnostic. Its checked reads reject an invalid buffer, out-of-range
+LBA, failed or incomplete BOT reply, and a stale slot session. The session
+does not own the drive or replace the caller's mount or cleanup policy.
+The compatibility capacity and C ABI are unchanged.
+
+The optional `usb-disc-geometry-probe` feature adds a two-device test to
+`usbstorage_capacity_probe`. Use a local build:
+
+```sh
+cargo xtask build-dol ogc-system-probe --bin usbstorage_capacity_probe \
+  --probe-features usb-disc-geometry-probe --no-dev --output PATH
+```
+
+Run it only with two disposable USB drives of different, independently
+checked geometry, under the approved hardware procedure. Compare the logged
+sector sizes and counts with the expected geometry of each fixture. Check
+the final valid and first invalid LBA, repeat-read bytes, stale-session
+rejection after close and rediscovery, the other slot's continued access,
+and both shutdown results. The probe does not write sectors. A one-device
+Dolphin passthrough result does not qualify these two-drive checks.
+
+This API is a read-only USB transport prerequisite. It does not add a USB
+exFAT mount or qualify exFAT writes. Media changes that are not reported by
+the USB device or transport need separate validation.
+
 ## Physical AESND stream and USB transport coverage
 
 Build the normal DOLs for on-screen use:
