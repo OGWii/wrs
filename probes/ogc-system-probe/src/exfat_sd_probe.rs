@@ -152,7 +152,7 @@ pub(crate) fn run(logger: &mut ProbeLogger) {
         probe_exfat_apis(logger, &fixture);
         if fixture.card_sectors == SMALL_CARD {
             probe_exfat_write_apis(logger, &fixture);
-            probe_newlib_mount(logger);
+            probe_newlib_mount(logger, &fixture);
             probe_mount_errors(logger, &fixture);
         }
     }
@@ -254,8 +254,11 @@ fn probe_exfat_write_apis(logger: &mut ProbeLogger, fixture: &Fixture) {
     );
 }
 
-fn probe_newlib_mount(logger: &mut ProbeLogger) {
-    let mounted = ogc_blockfs::mount_sd();
+fn probe_newlib_mount(logger: &mut ProbeLogger, fixture: &Fixture) {
+    // SAFETY: The guarded runner only uses the private fixture it opened at this exact size.
+    let mount_fixture =
+        || unsafe { ogc_blockfs::mount_sd_writable_with_capacity(fixture.card_sectors) };
+    let mounted = mount_fixture();
     logger.record(
         "blockfs selects and registers the exFAT SD volume",
         mounted == Ok(ogc_blockfs::Format::Exfat),
@@ -343,7 +346,7 @@ fn probe_newlib_mount(logger: &mut ProbeLogger) {
     let closed = file.close().is_ok();
     logger.record("Newlib closes the exFAT file handle", closed);
     let unmounted = ogc_blockfs::unmount_sd().is_ok() && !ogc_blockfs::exfat_is_mounted();
-    let remounted = ogc_blockfs::mount_sd() == Ok(ogc_blockfs::Format::Exfat);
+    let remounted = mount_fixture() == Ok(ogc_blockfs::Format::Exfat);
     let persisted =
         ogc_sysbase::DeviceFile::open_read(c"sd:/newlib-created.txt").is_some_and(|file| {
             let mut bytes = [0; 7];

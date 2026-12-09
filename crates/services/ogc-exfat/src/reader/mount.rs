@@ -7,7 +7,7 @@ use crate::Error;
 use super::{
     directory::{Entry, Record, new_file_set, next_record, valid_name},
     metadata::{MAX_UPCASE_BYTES, Upcase, check_bits},
-    partition::locate,
+    partition::{Mode, locate},
     stream::{Cursor, Data, Stream, WriteSector},
 };
 
@@ -21,12 +21,26 @@ pub(crate) struct Mounted<R, W = WriteSector> {
 }
 
 impl<R: FnMut(u64, &mut [u8]) -> Result<(), Error>> Mounted<R, WriteSector> {
-    pub(crate) fn open(sectors: u64, sector_size: usize, mut read: R) -> Result<Self, Error> {
+    pub(crate) fn open(sectors: u64, sector_size: usize, read: R) -> Result<Self, Error> {
+        Self::open_read(sectors, sector_size, read, false)
+    }
+
+    pub(crate) fn open_read(
+        sectors: u64,
+        sector_size: usize,
+        mut read: R,
+        recovery: bool,
+    ) -> Result<Self, Error> {
         if !matches!(sector_size, 512 | 1024 | 2048 | 4096) {
             return Err(Error::Unsupported);
         }
         let mut scratch = vec![0; sector_size];
-        let (base, geometry) = locate(sectors, &mut scratch, &mut read)?;
+        let (base, geometry) = locate(
+            sectors,
+            &mut scratch,
+            &mut read,
+            if recovery { Mode::Recover } else { Mode::Read },
+        )?;
         let data = Data::new(base, geometry, sector_size, read);
         Self::finish_open(data, geometry)
     }
@@ -47,13 +61,16 @@ where
             return Err(Error::Unsupported);
         }
         let mut scratch = vec![0; sector_size];
-        let (base, geometry) = locate(sectors, &mut scratch, &mut read)?;
+        let (base, geometry) = locate(sectors, &mut scratch, &mut read, Mode::Write)?;
         let mut data = Data::new_writable(base, geometry, sector_size, read, write);
         // The backup boot sector contains stale volume flags.
         let mut flags = [0; 2];
         data.read_raw(0, 106, &mut flags)?;
         if u16::from_le_bytes(flags) & 2 != 0 {
             return Err(Error::Dirty);
+        }
+        if u16::from_le_bytes(flags) & 4 != 0 {
+            return Err(Error::ReadOnly);
         }
         Self::finish_open(data, geometry)
     }
@@ -158,7 +175,7 @@ where
                         return Err(Error::Corrupt);
                     }
                     entry.parent = walk.stream;
-                    let entry_bytes = u64::from(entry.secondary_count + 1) * 32;
+                    let entry_bytes = (u64::from(entry.secondary_count) + 1) * 32;
                     entry.entry_offset =
                         walk.offset.checked_sub(entry_bytes).ok_or(Error::Corrupt)?;
                     return Ok(Some(entry));
@@ -175,7 +192,7 @@ where
     }
 
     pub(crate) fn update_entry(&mut self, entry: &Entry, stream: Stream) -> Result<(), Error> {
-        let size = usize::from(entry.secondary_count + 1) * 32;
+        let size = (usize::from(entry.secondary_count) + 1) * 32;
         let mut record = vec![0; size];
         if self.data.read(
             entry.parent,
@@ -200,7 +217,7 @@ where
     }
 
     pub(crate) fn refresh_entry(&mut self, entry: &mut Entry) -> Result<(), Error> {
-        let size = usize::from(entry.secondary_count + 1) * 32;
+        let size = (usize::from(entry.secondary_count) + 1) * 32;
         let mut bytes = vec![0; size];
         if self.data.read(
             entry.parent,
@@ -398,9 +415,6 @@ where
             stream.valid_length = new_length;
             stream
         } else {
-            if new_count < old_count {
-                self.release_clusters(old, new_count, old_count)?;
-            }
             if new_length == 0 {
                 Stream::new(0, 0, 0, false)
             } else {
@@ -415,8 +429,14 @@ where
         if new_length != 0 {
             stream.valid_length = stream.valid_length.min(new_length);
         }
+        // Publish the shortened file before releasing anything its old entry
+        // referenced. An interrupted operation may leak space, not publish a
+        // live directory entry that already points at free clusters.
         self.update_entry(entry, stream)?;
         entry.stream = stream;
+        if new_count < old_count {
+            self.release_clusters(old, new_count, old_count)?;
+        }
         self.set_volume_dirty(false)?;
         self.write_blocked = false;
         Ok(())
@@ -451,8 +471,9 @@ where
         }
         for index in keep_count..old_count {
             let next = self.data.next_cluster(cluster)?;
+            // Allocation is governed by the bitmap. Stale FAT for unallocated
+            // clusters is ignored; only the retained chain needs its EOC changed.
             self.set_allocated(cluster, false)?;
-            self.data.set_fat_entry(cluster, 0)?;
             if let Some(next) = next {
                 cluster = next;
             } else if index + 1 != old_count {
@@ -510,16 +531,52 @@ where
         };
 
         let mut first = stream.first_cluster;
+        let count = self.data.geometry().cluster_count;
+        let mut next = self.allocation_hint.clamp(2, count + 1);
+        let mut remaining = count;
+        let mut new_head = 0;
+        // Make one cyclic pass. The cursor never revisits an uncommitted
+        // reservation, so we need no RAM proportional to the new file size.
         for _ in 0..additional {
-            let cluster = self.allocate_cluster()?;
+            let cluster = loop {
+                if remaining == 0 {
+                    return Err(Error::NoSpace);
+                }
+                let candidate = next;
+                next = if next == count + 1 { 2 } else { next + 1 };
+                remaining -= 1;
+                if !self.is_allocated(candidate)? {
+                    break candidate;
+                }
+            };
+            if new_head == 0 {
+                new_head = cluster;
+            }
+            self.data.set_fat_entry(cluster, u32::MAX)?;
             if let Some(last) = previous {
                 self.data.set_fat_entry(last, cluster)?;
             } else {
                 first = cluster;
             }
-            self.data.set_fat_entry(cluster, u32::MAX)?;
             previous = Some(cluster);
         }
+        let mut cluster = new_head;
+        let zero = alloc::vec![0; self.data.sector_size()];
+        for index in 0..additional {
+            self.set_allocated(cluster, true)?;
+            let sector = self
+                .data
+                .geometry()
+                .cluster_sector(cluster)
+                .ok_or(Error::Corrupt)?;
+            for offset in 0..self.data.geometry().sectors_per_cluster {
+                self.data.write_raw(sector + u64::from(offset), 0, &zero)?;
+            }
+            if index + 1 < additional {
+                cluster = self.data.next_cluster(cluster)?.ok_or(Error::Corrupt)?;
+            }
+        }
+        self.allocation_hint = next;
         Ok(Stream::new(
             first,
             stream.length,
@@ -620,47 +677,17 @@ where
         Ok(())
     }
 
-    fn find_free_cluster(&mut self) -> Result<u32, Error> {
-        let count = self.data.geometry().cluster_count;
-        let start = self.allocation_hint.max(2).min(count + 1);
-        for cluster in start..count + 2 {
-            if !self.is_allocated(cluster)? {
-                self.set_allocated(cluster, true)?;
-                self.allocation_hint = cluster.saturating_add(1).max(2);
-                return Ok(cluster);
-            }
-        }
-        for cluster in 2..start {
-            if !self.is_allocated(cluster)? {
-                self.set_allocated(cluster, true)?;
-                self.allocation_hint = cluster.saturating_add(1).max(2);
-                return Ok(cluster);
-            }
-        }
-        Err(Error::NoSpace)
-    }
-
-    fn allocate_cluster(&mut self) -> Result<u32, Error> {
-        let cluster = self.find_free_cluster()?;
-        let cluster_sector = self
-            .data
-            .geometry()
-            .cluster_sector(cluster)
-            .ok_or(Error::Corrupt)?;
-        let zero = alloc::vec![0; self.data.sector_size()];
-        for sector in 0..self.data.geometry().sectors_per_cluster {
-            self.data
-                .write_raw(cluster_sector + u64::from(sector), 0, &zero)?;
-        }
-        Ok(cluster)
-    }
-
     fn set_volume_dirty(&mut self, dirty: bool) -> Result<(), Error> {
         let mut flags = [0; 2];
         self.data.read_raw(0, 106, &mut flags)?;
         let value = u16::from_le_bytes(flags);
         let updated = if dirty { value | 2 } else { value & !2 };
-        self.data.write_raw(0, 106, &updated.to_le_bytes())
+        if dirty {
+            self.data.write_raw(0, 106, &updated.to_le_bytes())?;
+            self.data.write_raw(0, 112, &[0xff])
+        } else {
+            self.data.write_raw(0, 106, &updated.to_le_bytes())
+        }
     }
 }
 
@@ -1077,6 +1104,137 @@ mod tests {
             Ok(8)
         );
         assert_eq!(&bytes, b"new file");
+    }
+
+    #[test]
+    fn test_interrupt_each_sector_of_fragmented_growth_and_shrink() {
+        use core::cell::Cell;
+
+        for shrink in [false, true] {
+            for fail_at in 0..64 {
+                let image = writable_image();
+                image.borrow_mut()[57][0] |= 1 << 4;
+                if shrink {
+                    let mut setup = Mounted::open_writable(
+                        4096,
+                        512,
+                        read_fixture(image.clone()),
+                        write_fixture(image.clone(), None),
+                    )
+                    .unwrap();
+                    let mut entry = setup.lookup("a.txt").unwrap();
+                    setup.truncate_file(&mut entry, 1100).unwrap();
+                }
+
+                let writes = Cell::new(0);
+                let mut mounted =
+                    Mounted::open_writable(4096, 512, read_fixture(image.clone()), |lba, data| {
+                        let n = writes.get();
+                        writes.set(n + 1);
+                        if n == fail_at {
+                            return Err(Error::Io);
+                        }
+                        image.borrow_mut()[lba as usize].copy_from_slice(data);
+                        let image = image.borrow();
+                        let length = u64::from_le_bytes(image[56][120..128].try_into().unwrap());
+                        let bits = image[57][0];
+                        if shrink && length != 0 {
+                            assert_eq!(bits & 0b0110_1000, 0b0110_1000, "still-live clusters");
+                        }
+                        if !shrink && bits & 0b0110_0000 != 0 {
+                            let fat = |cluster: usize| {
+                                u32::from_le_bytes(
+                                    image[24][cluster * 4..cluster * 4 + 4].try_into().unwrap(),
+                                )
+                            };
+                            assert_eq!((fat(5), fat(7), fat(8)), (7, 8, u32::MAX));
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                let mut entry = mounted.lookup("a.txt").unwrap();
+                let result = mounted.truncate_file(&mut entry, if shrink { 0 } else { 1100 });
+                drop(mounted);
+                if result == Ok(()) {
+                    assert!(writes.get() > 3);
+                    break;
+                }
+                assert_eq!(result, Err(Error::Io));
+                let reopened = Mounted::open_writable(
+                    4096,
+                    512,
+                    read_fixture(image.clone()),
+                    write_fixture(image.clone(), None),
+                );
+                if fail_at == 0 {
+                    assert!(reopened.is_ok(), "no sector changed");
+                } else {
+                    assert!(matches!(reopened, Err(Error::Dirty)));
+                }
+                assert!(
+                    fail_at < 63,
+                    "operation did not finish within the failure sweep"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the disposable image from scripts/test-exfat-exfatprogs.sh"]
+    fn test_exfatprogs_image_when_supplied() {
+        use std::{
+            env,
+            fs::OpenOptions,
+            io::{Read, Seek, SeekFrom, Write},
+        };
+        let path = env::var_os("OGC_EXFAT_TEST_IMAGE")
+            .expect("run scripts/test-exfat-exfatprogs.sh to supply a disposable fixture");
+        let width: usize = env::var("OGC_EXFAT_TEST_SECTOR").unwrap().parse().unwrap();
+        assert!(matches!(width, 512 | 1024 | 2048 | 4096));
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        let medium = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let count = medium.metadata().unwrap().len() / width as u64;
+        let mut input = medium.try_clone().unwrap();
+        let mut output = medium.try_clone().unwrap();
+        let mut read = |lba, sector: &mut [u8]| {
+            input
+                .seek(SeekFrom::Start(lba * width as u64))
+                .map_err(|_| Error::Io)?;
+            input.read_exact(sector).map_err(|_| Error::Io)
+        };
+        let write = |lba, sector: &[u8]| {
+            output
+                .seek(SeekFrom::Start(lba * width as u64))
+                .map_err(|_| Error::Io)?;
+            output.write_all(sector).map_err(|_| Error::Io)
+        };
+        let mut mounted = Mounted::open_writable(count, width, &mut read, write).unwrap();
+        let mut entry = mounted.create_file("/Fixture.txt").unwrap();
+        mounted
+            .write_file(
+                &mut entry,
+                &mut Cursor::default(),
+                7,
+                b"exfatprogs round trip",
+            )
+            .unwrap();
+        mounted.truncate_file(&mut entry, 26).unwrap();
+        drop(mounted);
+        let mut mounted = Mounted::open(count, width, read).unwrap();
+        let entry = mounted.lookup("/FIXTURE.TXT").unwrap();
+        let mut bytes = [0; 26];
+        assert_eq!(
+            mounted
+                .data
+                .read(entry.stream, &mut Cursor::default(), 0, &mut bytes),
+            Ok(26)
+        );
+        assert_eq!(&bytes[7..], b"exfatprogs round tr");
+        medium.sync_all().unwrap();
     }
 
     #[test]

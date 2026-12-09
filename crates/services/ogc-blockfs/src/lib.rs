@@ -153,6 +153,7 @@ struct ExfatMount {
     open_handles: u32,
     started_device: bool,
     online: bool,
+    read_only: bool,
     devoptab: alloc::boxed::Box<ogc_sysbase::Devoptab>,
     registered: bool,
 }
@@ -224,12 +225,38 @@ fn exfat_extent(disc: &'static DiscInterface) -> Result<Option<u64>, Error> {
 
 /// Start Wii SD and mount either the existing FAT backend or the exFAT backend.
 ///
-/// exFAT uses the validated volume extent as its read bound. If the card CSD
-/// reports a capacity, the extent must also fit inside that capacity.
+/// Legacy exFAT write mode requires a known SD capacity. For browsing or
+/// unvalidated hardware use `mount_sd_exfat_read_only` instead.
 pub fn mount_sd() -> Result<Format, Error> {
+    mount_sd_with_policy(false, None)
+}
+
+/// Mount standard exFAT for browsing and launching files, without exFAT writes.
+/// It never mounts the FAT backend. A caller may separately opt in to FAT.
+pub fn mount_sd_exfat_read_only() -> Result<Format, Error> {
+    mount_sd_with_policy(true, None)
+}
+
+/// Mount using a separately verified device capacity (such as an emulator's
+/// private backing image) when the Wii SD driver cannot report its CSD.
+///
+/// # Safety
+/// The supplied count must be the actual medium capacity in 512-byte sectors.
+/// The same medium must remain connected until it is unmounted.
+pub unsafe fn mount_sd_writable_with_capacity(sectors: u64) -> Result<Format, Error> {
+    if !(24..=u64::from(u32::MAX) + 1).contains(&sectors) {
+        return Err(Error::InvalidGeometry);
+    }
+    mount_sd_with_policy(false, Some(sectors))
+}
+
+fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Result<Format, Error> {
     let mut mount_slot = MOUNT.lock();
     if let Some(mount) = mount_slot.as_mut() {
         ensure_online(mount)?;
+        if mount.read_only != read_only {
+            return Err(Error::Busy);
+        }
         if !mount.registered {
             // SAFETY: the boxed Devoptab remains alive in `MOUNT`.
             if unsafe { ogc_sysbase::add_device(&*mount.devoptab) } < 0 {
@@ -240,7 +267,11 @@ pub fn mount_sd() -> Result<Format, Error> {
         return Ok(Format::Exfat);
     }
     if ogc_fat::is_mounted(c"sd") {
-        return Ok(Format::Fat);
+        return if read_only {
+            Err(Error::AlreadyMounted)
+        } else {
+            Ok(Format::Fat)
+        };
     }
 
     let disc = &ogc_wiisd::WII_SD_INTERFACE;
@@ -258,33 +289,55 @@ pub fn mount_sd() -> Result<Format, Error> {
         return Err(Error::DeviceUnavailable);
     }
 
-    let extent = match exfat_extent(disc) {
-        Ok(extent) => extent,
+    let capacity = ogc_wiisd::sector_count().or(verified_capacity);
+    let mounted = if let Some(sectors) = capacity.filter(|_| read_only) {
+        // SAFETY: Wii SD startup succeeded and the CSD supplies the capacity.
+        unsafe { Volume::mount(disc, sectors, 512) }
+            .map(Some)
+            .or_else(|err| {
+                if err == ExfatError::NotFound {
+                    Ok(None)
+                } else {
+                    Err(Error::Exfat(err))
+                }
+            })
+    } else {
+        (|| match exfat_extent(disc)? {
+            None => Ok(None),
+            Some(extent) => {
+                if capacity.is_some_and(|count| extent > count) {
+                    return Err(Error::InvalidGeometry);
+                }
+                if read_only {
+                    // The recognized boot/partition extent bounds these reads.
+                    // Unknown capacity never authorizes writes.
+                    unsafe { Volume::mount(disc, extent, 512) }
+                        .map(Some)
+                        .map_err(Error::Exfat)
+                } else {
+                    let count = capacity.ok_or(Error::InvalidGeometry)?;
+                    // SAFETY: Wii SD is started, capacity known, and access serialized.
+                    unsafe { Volume::mount_writable(disc, count, 512) }
+                        .map(Some)
+                        .map_err(Error::Exfat)
+                }
+            }
+        })()
+    };
+    let volume = match mounted {
+        Ok(Some(volume)) => volume,
+        Ok(None) => {
+            stop_started_device(disc, started_device)?;
+            if read_only {
+                return Err(Error::Exfat(ExfatError::NotFound));
+            }
+            drop(mount_slot);
+            ogc_fat::mount_sd().map_err(|_| Error::Io)?;
+            return Ok(Format::Fat);
+        }
         Err(error) => {
             stop_started_device(disc, started_device)?;
             return Err(error);
-        }
-    };
-    let Some(sectors) = extent else {
-        stop_started_device(disc, started_device)?;
-        drop(mount_slot);
-        ogc_fat::mount_sd().map_err(|_| Error::Io)?;
-        return Ok(Format::Fat);
-    };
-    if ogc_wiisd::sector_count().is_some_and(|capacity| sectors > capacity) {
-        stop_started_device(disc, started_device)?;
-        return Err(Error::InvalidGeometry);
-    }
-
-    // Use a second MBR read as exFAT::Volume expects whole-device LBA bounds.
-    // The extent includes the partition start and volume length.
-    // SAFETY: this function starts the Wii SD device and the count was bounded
-    // by the CSD when available, otherwise by the validated volume extent.
-    let volume = match unsafe { Volume::mount_writable(disc, sectors, 512) } {
-        Ok(volume) => volume,
-        Err(error) => {
-            stop_started_device(disc, started_device)?;
-            return Err(Error::Exfat(error));
         }
     };
     *mount_slot = Some(ExfatMount {
@@ -293,6 +346,7 @@ pub fn mount_sd() -> Result<Format, Error> {
         open_handles: 0,
         started_device,
         online: true,
+        read_only,
         devoptab: make_devoptab(),
         registered: false,
     });
@@ -398,6 +452,9 @@ pub fn open_with_flags(path: &str, flags: i32) -> Result<File, Error> {
     let mut slot = MOUNT.lock();
     let mount = slot.as_mut().ok_or(Error::NotMounted)?;
     ensure_online(mount)?;
+    if mount.read_only && writable {
+        return Err(Error::ReadOnly);
+    }
     let next_handles = mount.open_handles.checked_add(1).ok_or(Error::Busy)?;
     let mut handle = if exclusive {
         mount.volume.create_file(path)

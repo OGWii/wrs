@@ -15,7 +15,7 @@ pub(crate) fn run(logger: &mut ProbeLogger) {
         "blockfs maps removed media to the device errno",
         ogc_blockfs::errno(&ogc_blockfs::Error::MediaRemoved) == ogc_sysbase::ENODEV,
     );
-    let mounted = ogc_blockfs::mount_sd();
+    let mounted = ogc_blockfs::mount_sd_exfat_read_only();
     logger.record(
         "std exFAT mount selects the exFAT backend",
         mounted == Ok(ogc_blockfs::Format::Exfat),
@@ -49,6 +49,19 @@ pub(crate) fn run(logger: &mut ProbeLogger) {
         "std lists the exFAT root directory",
         list_ok && !names.is_empty(),
     );
+    let sectors = if names.iter().any(|name| name == "Large.dat") {
+        16_777_216
+    } else {
+        131_072
+    };
+    // SAFETY: The guarded fixture runner supplies only the documented image sizes.
+    if ogc_blockfs::unmount_sd().is_err()
+        || unsafe { ogc_blockfs::mount_sd_writable_with_capacity(sectors) }
+            != Ok(ogc_blockfs::Format::Exfat)
+    {
+        logger.record("std opens the private exFAT fixture for writes", false);
+        return;
+    }
     probe_blockfs_api(logger, &names);
 
     if names.iter().any(|name| name == "Large.dat") {

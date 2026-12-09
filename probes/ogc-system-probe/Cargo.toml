@@ -392,3 +392,7 @@ path = "src/dev_wrapper_probe/main.rs"
 [[bin]]
 name = "usb_volumes_probe"
 path = "src/usb_volumes_probe/main.rs"
+
+[[bin]]
+name = "exfat_browse_probe"
+path = "src/exfat_browse_probe/main.rs"

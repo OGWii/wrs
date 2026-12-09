@@ -1,8 +1,10 @@
 # exFAT
 
 The `ogc-exfat` crate reads and writes exFAT volumes on a Wii block device.
-It finds a volume at sector zero or in a primary MBR partition of type
-`0x07`. It validates the main and backup boot regions, the allocation bitmap,
+Read-only mounts find standard exFAT at sector zero, in primary MBR type
+`0x07`, or in a GPT Basic Data or Linux filesystem partition. GPT reads verify
+the primary header and entry-array CRCs and bound partition LBAs to the actual
+device geometry. GPT writes, extended MBR, and dual-FAT TexFAT are unsupported. It validates the main and backup boot regions, the allocation bitmap,
 and the up-case table. File lookup uses the volume's up-case table. File sizes
 and offsets use 64 bits.
 
@@ -13,8 +15,12 @@ this geometry. The Wii SD driver exposes `ogc_wiisd::sector_count()`. It returns
 CSD, so the probe runner uses the bounded image size. Keep the medium connected
 while the volume is open, then shut down the device after dropping the volume.
 
-Use `Volume::mount` for a read-only mount. Use `Volume::mount_writable` to
-write. Writable mounts check the dirty flag in the main boot sector. The
+Use `Volume::mount` for ordinary read-only access. `Volume::mount_recovery`
+is an explicit read-only salvage option when only one exFAT boot copy is valid.
+It never repairs the image. Ordinary mounts still check both copies.
+
+The experimental `Volume::mount_writable` rejects a dirty volume or one marked
+with media failures. It is not a general write-safety guarantee. The
 mount sets this flag before it changes file data or metadata. A successful
 operation clears the flag after all its sector writes complete. If a sector
 write fails, the mount blocks further writes and leaves the dirty flag set
@@ -30,15 +36,22 @@ overwriting and extending files, appending, truncating, bitmap allocation,
 contiguous-to-FAT-chain conversion, fragmented allocation, and freeing
 clusters when a file shrinks. New data and newly exposed gaps are zero-filled.
 Directory entry sets and their checksums are updated. A directory that has no
-free entry slots cannot grow yet. Delete, rename, mkdir, TexFAT, GPT, extended
-MBR partitions, and boot recovery are not supported. This is not a full
-filesystem consistency scan.
+free entry slots cannot grow yet. Delete, rename, safe replace, and mkdir are
+not supported. Fragmented growth writes FAT links before publishing allocation
+bits, and truncate publishes the new entry before releasing clusters. An
+interrupted operation can still leave partial metadata, an orphaned chain,
+a dirty volume, or require repair. The writer does not do a filesystem-wide
+ownership/cross-link check.
 
 The Wii SD integration selects FAT or exFAT and registers exFAT as `sd:` for
 Newlib and `std::fs`. File and directory handles keep the mount busy. Operations
 check media state and propagate write failures. Sector writes are synchronous;
-the Wii SD interface has no separate flush callback. FAT continues to use its
-existing backend.
+the Wii SD interface has no separate flush callback. `mount_sd_exfat_read_only` only mounts exFAT and does not open a FAT volume.
+A caller can separately opt into the existing FAT backend when appropriate. GPT needs the capacity reported by the SD
+driver. The legacy writable blockfs entry point requires known SD capacity;
+the fixture-only override takes a separately verified backing-image size.
+Sector callback completion is not assurance of power-loss durability. Native
+USB and HBC integration are not part of this SDK change.
 
 ## Crate boundary
 
@@ -48,7 +61,21 @@ existing `DiscInterface`. `ogc-blockfs` owns SD format selection, Newlib
 registration, and mount handles. It does not move the IOS `/dev/fs` service or
 FAT format logic.
 
-## Evidence
+## Repeatable checks
+
+- `cargo test --locked -p ogc-exfat` includes primary GPT CRC checks, explicit
+  boot-copy recovery, and failure injection after each sector-write boundary
+  for fragmented growth and shrink on a private synthetic image. It checks
+  ordering and refusal to reopen dirty volumes for writing, not automatic repair.
+- `scripts/test-exfat-exfatprogs.sh` requires Linux `mkfs.exfat` and
+  `fsck.exfat`. It creates disposable 512/1024/2048/4096-byte logical sector
+  images, writes and remounts them with the SDK, and runs `fsck.exfat -n` before
+  and after. The four sector sizes are a parser check; the Wii SD wrapper uses 512.
+- The `exfat_browse_probe` DOL displays the read-only blockfs result, checks access
+  to the root and refusal of a writable handle, and writes no log file. The
+  optional `Fixture.txt` read applies only to the generated host fixture.
+
+## Historical evidence
 
 Dolphin 2609a runs use fresh private image copies. Writable runs require the
 explicit `--allow-sd-image-writes` option. The source fixture remains unchanged;

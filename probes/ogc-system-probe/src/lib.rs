@@ -898,7 +898,49 @@ pub fn run_wiisd_probe_bin() -> i32 {
 }
 
 #[cfg(target_arch = "powerpc")]
-/// Checks the read-only exFAT API through the Wii SD driver.
+/// Report what an SD card presents without opening an exFAT writer or log file.
+pub fn run_exfat_browse_probe_bin() -> i32 {
+    let mut logger =
+        init_probe_logger_with_page_reports(false, probe_support::ProbeLoggerOptions::disabled());
+    logger.section("EXFAT SD READ-ONLY");
+    let format = ogc_blockfs::mount_sd_exfat_read_only();
+    logger.note(&alloc::format!("SD mount: {format:?}"));
+    logger.record(
+        "SDK mounted the card as exFAT",
+        format == Ok(ogc_blockfs::Format::Exfat),
+    );
+    if format == Ok(ogc_blockfs::Format::Exfat) {
+        logger.record(
+            "SDK opens the exFAT root",
+            ogc_blockfs::open_dir("/").is_ok(),
+        );
+        logger.record(
+            "SDK rejects exFAT write opens",
+            matches!(
+                ogc_blockfs::open_write("/Fixture.txt"),
+                Err(ogc_blockfs::Error::ReadOnly)
+            ),
+        );
+        match ogc_blockfs::open("/Fixture.txt") {
+            Ok(mut file) => {
+                let mut bytes = [0; 26];
+                logger.record(
+                    "SDK reads the host fixture through blockfs",
+                    file.read(&mut bytes) == Ok(26)
+                        && bytes[..7] == [0; 7]
+                        && &bytes[7..] == b"exfatprogs round tr",
+                );
+            }
+            Err(_) => logger.note("Optional Fixture.txt not on this card."),
+        }
+        logger.record("SDK unmounts the card", ogc_blockfs::unmount_sd().is_ok());
+    }
+    logger.summary();
+    finish_probe()
+}
+
+#[cfg(target_arch = "powerpc")]
+/// Checks guarded read/write exFAT fixtures through the Wii SD driver.
 pub fn run_exfat_sd_probe_bin() -> i32 {
     configure_probe_app_dir("exfat-sd-probe");
     let mut logger = init_probe_logger();

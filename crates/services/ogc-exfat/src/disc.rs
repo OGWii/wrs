@@ -56,7 +56,7 @@ fn info(entry: &Entry) -> Result<FileInfo, Error> {
 }
 
 impl Volume {
-    /// Open the exFAT volume at sector zero or in a primary MBR partition.
+    /// Open standard exFAT read-only at sector zero, in primary MBR, or in GPT.
     ///
     /// # Safety
     ///
@@ -68,6 +68,31 @@ impl Volume {
         disc: &'static DiscInterface,
         sector_count: u64,
         sector_size: usize,
+    ) -> Result<Self, Error> {
+        // SAFETY: The caller supplies the read contract documented above.
+        unsafe { Self::mount_read(disc, sector_count, sector_size, false) }
+    }
+
+    /// Open a volume read-only, allowing a single valid exFAT boot copy.
+    /// This does not repair the device. Two valid but conflicting boot copies
+    /// are still rejected; this is for recovery, not ordinary mounting.
+    ///
+    /// # Safety
+    /// Same device requirements as [Self::mount].
+    pub unsafe fn mount_recovery(
+        disc: &'static DiscInterface,
+        sector_count: u64,
+        sector_size: usize,
+    ) -> Result<Self, Error> {
+        // SAFETY: The caller supplies the same read contract as mount.
+        unsafe { Self::mount_read(disc, sector_count, sector_size, true) }
+    }
+
+    unsafe fn mount_read(
+        disc: &'static DiscInterface,
+        sector_count: u64,
+        sector_size: usize,
+        recovery: bool,
     ) -> Result<Self, Error> {
         if sector_count > u64::from(u32::MAX) + 1 {
             return Err(Error::Unsupported);
@@ -87,7 +112,12 @@ impl Volume {
             out.copy_from_slice(&scratch.0[..out.len()]);
             Ok(())
         });
-        Mounted::open(sector_count, sector_size, transfer).map(|mounted| Self {
+        let mounted = if recovery {
+            Mounted::open_read(sector_count, sector_size, transfer, true)?
+        } else {
+            Mounted::open(sector_count, sector_size, transfer)?
+        };
+        Ok(Self {
             mounted,
             identity: next_volume_id(),
         })
