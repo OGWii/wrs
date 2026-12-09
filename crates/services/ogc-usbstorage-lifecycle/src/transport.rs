@@ -1,5 +1,13 @@
 //! USB transport state changes shared by the driver and host failure tests.
 
+pub const CLOSED_USB_HANDLE: i32 = -1;
+
+/// A successful USB open returns an opaque token, not a signed status.
+/// USB v5 vendor tokens have the high bit set.
+pub const fn usb_handle_is_open(handle: i32) -> bool {
+    handle != CLOSED_USB_HANDLE
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BotResetStep {
     ClassReset,
@@ -171,5 +179,17 @@ mod tests {
             suspend(&mut suspended, 23, |_| panic!("already suspended")),
             0
         );
+    }
+}
+
+#[cfg(test)]
+mod usb_handle_tests {
+    use super::*;
+
+    #[test]
+    fn vendor_handles_are_open_even_with_the_sign_bit_set() {
+        assert!(usb_handle_is_open(0x8001_0101_u32 as i32));
+        assert!(usb_handle_is_open(17));
+        assert!(!usb_handle_is_open(CLOSED_USB_HANDLE));
     }
 }

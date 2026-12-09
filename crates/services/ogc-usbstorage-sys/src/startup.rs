@@ -20,6 +20,8 @@ pub enum ProbeStage {
     TransferWrite,
     Flush,
     AsyncCleanup,
+    CloseIdentity,
+    CloseTransport,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,6 +82,8 @@ pub fn probe_status() -> UsbProbeStatus {
         12 => ProbeStage::TransferWrite,
         13 => ProbeStage::Flush,
         14 => ProbeStage::AsyncCleanup,
+        15 => ProbeStage::CloseIdentity,
+        16 => ProbeStage::CloseTransport,
         _ => ProbeStage::NotStarted,
     };
     UsbProbeStatus {
@@ -90,16 +94,16 @@ pub fn probe_status() -> UsbProbeStatus {
     }
 }
 
-pub(crate) fn start_storage(host: impl FnOnce() -> i32, storage: impl FnOnce() -> i32) -> bool {
+pub(crate) fn start_storage(host: impl FnOnce() -> i32, storage: impl FnOnce() -> i32) -> i32 {
     record_candidates(0);
     let result = host();
     record(ProbeStage::Host, result);
     if result < 0 {
-        return false;
+        return result;
     }
     let result = storage();
     record(ProbeStage::Initialize, result);
-    result == 0
+    result
 }
 
 #[cfg(test)]
@@ -108,9 +112,9 @@ mod tests {
 
     #[test]
     fn startup_checks_both_operation_results() {
-        assert!(start_storage(|| 0, || 0));
-        assert!(!start_storage(|| -8, || panic!("host startup failed")));
-        assert!(!start_storage(|| 0, || -10009));
+        assert_eq!(start_storage(|| 0, || 0), 0);
+        assert_eq!(start_storage(|| -8, || panic!("host startup failed")), -8);
+        assert_eq!(start_storage(|| 0, || -10009), -10009);
         assert_eq!(
             probe_status(),
             UsbProbeStatus {

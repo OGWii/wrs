@@ -1,6 +1,10 @@
 //! State owned by one USB disc. The caller serializes selection and close.
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
+// IOS encodes USB v5 vendor identities with the sign bit set. Only the
+// explicitly reserved value means that no device identity is present.
+const NO_DEVICE_ID: i32 = -1;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaIdentity {
     pub device_id: i32,
@@ -50,7 +54,7 @@ impl DriveState {
             published: AtomicBool::new(false),
             mounted: AtomicBool::new(false),
             lun: AtomicU32::new(0),
-            device_id: AtomicI32::new(-1),
+            device_id: AtomicI32::new(NO_DEVICE_ID),
             vid: AtomicU32::new(0),
             pid: AtomicU32::new(0),
             last_used: AtomicU32::new(0),
@@ -65,14 +69,14 @@ impl DriveState {
         self.published.store(false, Ordering::Release);
         self.mounted.store(false, Ordering::Release);
         self.lun.store(0, Ordering::Release);
-        self.device_id.store(-1, Ordering::Release);
+        self.device_id.store(NO_DEVICE_ID, Ordering::Release);
         self.vid.store(0, Ordering::Release);
         self.pid.store(0, Ordering::Release);
     }
 
     /// Reserve an identity before opening IOS, with the selection lock held.
     pub fn claim_transport(&self, device_id: i32) -> bool {
-        if device_id < 0 || self.claim_active.load(Ordering::Acquire) {
+        if device_id == NO_DEVICE_ID || self.claim_active.load(Ordering::Acquire) {
             return false;
         }
         let Some(epoch) = self.claim_epoch.load(Ordering::Relaxed).checked_add(1) else {
@@ -106,7 +110,7 @@ impl DriveState {
     }
 
     pub fn can_select(&self, candidate_id: i32) -> bool {
-        candidate_id >= 0 && self.device_id.load(Ordering::Acquire) != candidate_id
+        candidate_id != NO_DEVICE_ID && self.device_id.load(Ordering::Acquire) != candidate_id
     }
 
     /// Snapshot the identity while the caller holds the selection and close lock.
@@ -126,7 +130,7 @@ impl DriveState {
         let generation = self.generation.load(Ordering::Acquire);
         let device_id = self.device_id.load(Ordering::Acquire);
         let lun = u8::try_from(self.lun.load(Ordering::Acquire)).ok()?;
-        (generation != 0 && device_id >= 0).then_some(MediaIdentity {
+        (generation != 0 && device_id != NO_DEVICE_ID).then_some(MediaIdentity {
             device_id,
             lun,
             generation,
@@ -414,5 +418,37 @@ mod tests {
         assert!(!drive.publish());
         assert!(!drive.mounted.load(Ordering::Acquire));
         assert!(!drive.can_select(41));
+    }
+}
+
+#[cfg(test)]
+mod signed_ios_device_tests {
+    use super::*;
+    #[test]
+    fn vendor_id_is_opaque_and_survives_claim_publish_and_checked_cleanup() {
+        let a = DriveState::new();
+        let b = DriveState::new();
+        let vendor = 0x8001_0101_u32 as i32;
+        assert!(a.can_select(vendor));
+        assert!(a.claim_transport(vendor));
+        assert!(!b.claim_transport(-1));
+        assert!(a.publish());
+        let identity = a.media_identity().unwrap();
+        assert_eq!(identity.device_id, vendor);
+        assert!(!a.can_select(vendor));
+        assert!(b.can_select(vendor));
+        a.remove();
+        assert!(a.media_identity().is_none());
+        assert_eq!(a.close_if_current(identity, || 0), Some(0));
+        a.reset();
+        // The discovery path clears a latched removal before the new claim.
+        a.removed.store(false, Ordering::Release);
+        assert!(a.claim_transport(vendor));
+        assert!(a.publish());
+        assert_ne!(a.media_identity(), Some(identity));
+        assert_eq!(
+            a.close_if_current(identity, || panic!("stale close")),
+            None::<()>
+        );
     }
 }

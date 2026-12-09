@@ -2,6 +2,7 @@
 
 //! USB mass-storage close sequencing.
 
+pub mod cache;
 pub mod drives;
 pub mod geometry;
 pub mod session;
@@ -14,7 +15,21 @@ pub trait CloseOperations {
     fn close_transport(&mut self) -> i32;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosePolicy {
+    FlushMounted,
+    /// The owner has forbidden block writes and raw commands throughout the claim.
+    ReadOnly,
+}
+
 pub fn close<O: CloseOperations>(operations: &mut O) -> i32 {
+    close_with_policy(operations, ClosePolicy::FlushMounted)
+}
+
+pub fn close_with_policy<O: CloseOperations>(operations: &mut O, policy: ClosePolicy) -> i32 {
+    if policy == ClosePolicy::ReadOnly {
+        return operations.close_transport();
+    }
     let mut first_error = 0;
     for lun in 0..operations.max_lun() {
         if !operations.lun_is_mounted(lun) {
@@ -80,6 +95,57 @@ mod tests {
             close_result: 0,
             calls: Vec::new(),
         }
+    }
+
+    #[test]
+    fn managed_cache_requires_flush_after_an_attempted_write_until_it_succeeds() {
+        let cache = crate::cache::WriteCache::new();
+        assert_eq!(
+            cache.flush_if_needed(0, || panic!("clean LUN sent a flush")),
+            0
+        );
+        cache.note_write(0);
+        cache.note_write(33);
+        assert_eq!(
+            cache.flush_if_needed(1, || panic!("unrelated LUN flushed")),
+            0
+        );
+        assert_eq!(cache.flush_if_needed(0, || -10008), -10008);
+        assert_eq!(cache.flush_if_needed(0, || -101), -101);
+        assert_eq!(cache.flush_if_needed(0, || 0), 0);
+        assert_eq!(cache.flush_if_needed(0, || panic!("already synced")), 0);
+        assert_eq!(cache.flush_if_needed(33, || -102), -102);
+        cache.reset_after_close();
+        assert_eq!(
+            cache.flush_if_needed(33, || panic!("next claim inherited dirty state")),
+            0
+        );
+    }
+
+    #[test]
+    fn opaque_raw_command_requires_flush_for_any_mounted_lun() {
+        let cache = crate::cache::WriteCache::new();
+        cache.note_opaque_command();
+        assert_eq!(cache.flush_if_needed(254, || -103), -103);
+        assert_eq!(cache.flush_if_needed(2, || 0), 0);
+        assert_eq!(cache.flush_if_needed(2, || panic!("already synced")), 0);
+        assert_eq!(cache.flush_if_needed(254, || 0), 0);
+    }
+
+    #[test]
+    fn read_only_owner_closes_transport_without_issuing_cache_flush() {
+        let mut operations = operations();
+        operations.flush_results[0] = -101;
+        operations.close_result = -303;
+        assert_eq!(
+            close_with_policy(&mut operations, ClosePolicy::ReadOnly),
+            -303
+        );
+        assert_eq!(operations.calls, [Call::Close]);
+        operations.calls.clear();
+        operations.close_result = 0;
+        assert_eq!(close_with_policy(&mut operations, ClosePolicy::ReadOnly), 0);
+        assert_eq!(operations.calls, [Call::Close]);
     }
 
     #[test]

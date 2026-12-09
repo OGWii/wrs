@@ -833,10 +833,18 @@ unsafe extern "C" fn disc_shutdown<const SLOT: usize>() -> bool {
 #[unsafe(export_name = "__io_usbstorage_sector_size")]
 pub static USB_STORAGE_SECTOR_SIZE: u32 = 512;
 
+#[cfg(target_arch = "powerpc")]
+fn start_vendor_storage() -> i32 {
+    // Storage does not depend on the HID host. Use the same vendor watcher
+    // for both the legacy writable interface and owned read sessions.
+    startup::start_storage(ogc_usb_sys::initialize_vendor, initialize)
+}
+
 unsafe extern "C" fn usbstorage_startup() -> bool {
-    // Match C's USB_Initialize startup. Device selection still requests only
-    // mass-storage interfaces, so HID devices never enter storage setup.
-    startup::start_storage(ogc_usb_sys::initialize, initialize)
+    #[cfg(target_arch = "powerpc")]
+    return start_vendor_storage() == USBSTORAGE_OK;
+    #[cfg(not(target_arch = "powerpc"))]
+    false
 }
 
 unsafe extern "C" fn usbstorage_clear_status() -> bool {

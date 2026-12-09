@@ -260,6 +260,8 @@ fn with_transfer_guard<G>(
 struct Drive {
     handle: UnsafeCell<UsbStorageHandle>,
     state: close_policy::drives::DriveState,
+    read_only_owner: AtomicBool,
+    write_cache: close_policy::cache::WriteCache,
 }
 
 // Public raw-handle APIs require an exclusive caller. Disc operations are
@@ -278,7 +280,7 @@ impl Drive {
                 ep_out: 0,
                 max_lun: 0,
                 sector_size: ptr::null_mut(),
-                usb_fd: -1,
+                usb_fd: transport::CLOSED_USB_HANDLE,
                 lock: 0,
                 alarm: 0,
                 retval: 0,
@@ -287,6 +289,8 @@ impl Drive {
                 buffer: ptr::null_mut(),
             }),
             state: close_policy::drives::DriveState::new(),
+            read_only_owner: AtomicBool::new(false),
+            write_cache: close_policy::cache::WriteCache::new(),
         }
     }
 }
@@ -376,7 +380,9 @@ unsafe extern "C" fn storage_device_removed(_result: i32, userdata: *mut c_void)
 
 fn clear_handle_state(dev: *const UsbStorageHandle) {
     if let Some(drive) = drive_for_handle(dev) {
+        drive.write_cache.reset_after_close();
         drive.reset();
+        drive.read_only_owner.store(false, Ordering::Release);
     }
     if core::ptr::eq(dev, DRIVES[0].handle.get()) {
         USBSTORAGE_MOUNTED.store(false, Ordering::Release);
@@ -1119,7 +1125,7 @@ unsafe fn cleanup_closed_handle(dev: *mut UsbStorageHandle) {
     unsafe {
         release_handle_resources(&mut *dev);
         *dev = UsbStorageHandle::default();
-        (*dev).usb_fd = -1;
+        (*dev).usb_fd = transport::CLOSED_USB_HANDLE;
     }
     clear_handle_state(dev);
 }
@@ -1190,7 +1196,7 @@ pub fn deinitialize() -> i32 {
             let mut first_error = USBSTORAGE_OK;
             for drive in &DRIVES {
                 let result = unsafe {
-                    if (*drive.handle.get()).usb_fd >= 0 {
+                    if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
                         close(drive.handle.get())
                     } else {
                         USBSTORAGE_OK
@@ -1798,6 +1804,9 @@ unsafe fn cycle_locked_with_timeout(
 ) -> CycleOutcome {
     unsafe {
         let write = request.direction.is_write();
+        if write && let Some(drive) = drive_for_handle(dev) {
+            drive.write_cache.note_write(request.lun);
+        }
         let endpoint = if write { dev.ep_out } else { dev.ep_in };
         let mut outcome = CycleOutcome {
             result: USBSTORAGE_ESTATUS,
@@ -2094,7 +2103,7 @@ unsafe fn abort_open_with(
     }
     unsafe { release_handle_resources(dev) };
     *dev = UsbStorageHandle::default();
-    dev.usb_fd = -1;
+    dev.usb_fd = transport::CLOSED_USB_HANDLE;
     error
 }
 
@@ -2114,14 +2123,14 @@ pub fn open(dev: *mut UsbStorageHandle, device_id: i32, vid: u16, pid: u16) -> i
             return error;
         }
         unsafe {
-            if (*dev).usb_fd >= 0 {
+            if transport::usb_handle_is_open((*dev).usb_fd) {
                 return USBSTORAGE_EINIT;
             }
         }
     }
     unsafe {
         *dev = UsbStorageHandle::default();
-        (*dev).usb_fd = -1;
+        (*dev).usb_fd = transport::CLOSED_USB_HANDLE;
         (*dev).tag = TAG_START;
 
         if lwp::mutex_init(&mut (*dev).lock, 0) != lwp::LWP_SUCCESSFUL {
@@ -2138,7 +2147,7 @@ pub fn open(dev: *mut UsbStorageHandle, device_id: i32, vid: u16, pid: u16) -> i
         if rc < 0 {
             release_handle_resources(&mut *dev);
             *dev = UsbStorageHandle::default();
-            (*dev).usb_fd = -1;
+            (*dev).usb_fd = transport::CLOSED_USB_HANDLE;
             return rc;
         }
         (*dev).usb_fd = fd;
@@ -2211,15 +2220,7 @@ pub fn open(dev: *mut UsbStorageHandle, device_id: i32, vid: u16, pid: u16) -> i
     }
 }
 
-unsafe fn synchronize_cache_inner(dev: &mut UsbStorageHandle, lun: u8) -> i32 {
-    unsafe { synchronize_cache(dev, lun, false) }
-}
-
 unsafe fn synchronize_cache_locked(dev: &mut UsbStorageHandle, lun: u8) -> i32 {
-    unsafe { synchronize_cache(dev, lun, true) }
-}
-
-unsafe fn synchronize_cache(dev: &mut UsbStorageHandle, lun: u8, lock_held: bool) -> i32 {
     if lun >= dev.max_lun {
         return USBSTORAGE_EINVAL;
     }
@@ -2231,13 +2232,7 @@ unsafe fn synchronize_cache(dev: &mut UsbStorageHandle, lun: u8, lock_held: bool
         command: &cmd,
         direction: ScsiDataDirection::DeviceToHost,
     };
-    let outcome = unsafe {
-        if lock_held {
-            cycle_locked(dev, request)
-        } else {
-            cycle(dev, request)
-        }
-    };
+    let outcome = unsafe { cycle_locked(dev, request) };
     let result = if outcome.result >= 0 && outcome.status != 0 {
         let mut sense = [0u8; SCSI_SENSE_REPLY_SIZE];
         let command = [
@@ -2255,13 +2250,7 @@ unsafe fn synchronize_cache(dev: &mut UsbStorageHandle, lun: u8, lock_held: bool
             command: &command,
             direction: ScsiDataDirection::DeviceToHost,
         };
-        let reply = unsafe {
-            if lock_held {
-                cycle_locked(dev, request)
-            } else {
-                cycle(dev, request)
-            }
-        };
+        let reply = unsafe { cycle_locked(dev, request) };
         if reply.result >= 0
             && reply.status == 0
             && matches!(sense[0] & 0x7f, 0x70 | 0x71)
@@ -2288,11 +2277,36 @@ pub unsafe fn flush(dev: *mut UsbStorageHandle, lun: u8) -> i32 {
     if !is_wii_hardware() || dev.is_null() {
         return USBSTORAGE_ENOINTERFACE;
     }
+    unsafe { flush_with_lock(dev, lun, true) }
+}
+
+unsafe fn flush_with_lock(dev: *mut UsbStorageHandle, lun: u8, force: bool) -> i32 {
     unsafe {
-        if (*dev).buffer.is_null() || (*dev).sector_size.is_null() {
+        let dev = &mut *dev;
+        if dev.buffer.is_null() || dev.sector_size.is_null() {
             return USBSTORAGE_ENOINTERFACE;
         }
-        synchronize_cache_inner(&mut *dev, lun)
+        if lun >= dev.max_lun {
+            return USBSTORAGE_EINVAL;
+        }
+        let _guard = match TransferGuard::acquire(dev.lock) {
+            Ok(guard) => guard,
+            Err(error) => return error,
+        };
+        if let Some(error) = pending_bulk_error(handle_retval_atomic(dev)) {
+            return error;
+        }
+        flush_locked(dev, lun, force)
+    }
+}
+
+fn flush_locked(dev: &mut UsbStorageHandle, lun: u8, force: bool) -> i32 {
+    let drive = drive_for_handle(dev);
+    let mut sync = || unsafe { synchronize_cache_locked(dev, lun) };
+    match drive {
+        None => sync(),
+        Some(drive) if force => drive.write_cache.sync(lun, sync),
+        Some(drive) => drive.write_cache.flush_if_needed(lun, sync),
     }
 }
 
@@ -2312,7 +2326,13 @@ pub(super) fn flush_drive(slot: usize) -> i32 {
     if !drive.mounted.load(Ordering::Acquire) {
         return USBSTORAGE_ENOINTERFACE;
     }
-    unsafe { flush(drive.handle.get(), drive.lun.load(Ordering::Acquire) as u8) }
+    unsafe {
+        flush_with_lock(
+            drive.handle.get(),
+            drive.lun.load(Ordering::Acquire) as u8,
+            false,
+        )
+    }
 }
 
 unsafe fn invalidate_removed_handle(dev: *mut UsbStorageHandle) {
@@ -2320,7 +2340,7 @@ unsafe fn invalidate_removed_handle(dev: *mut UsbStorageHandle) {
         if dev.is_null() {
             return;
         }
-        if (*dev).usb_fd >= 0 {
+        if transport::usb_handle_is_open((*dev).usb_fd) {
             let result = usb::close_device(&mut (*dev).usb_fd);
             if result < 0 {
                 super::startup::record(super::ProbeStage::Reset, result);
@@ -2330,7 +2350,7 @@ unsafe fn invalidate_removed_handle(dev: *mut UsbStorageHandle) {
         }
         release_handle_resources(&mut *dev);
         *dev = UsbStorageHandle::default();
-        (*dev).usb_fd = -1;
+        (*dev).usb_fd = transport::CLOSED_USB_HANDLE;
         clear_handle_state(dev);
     }
 }
@@ -2349,7 +2369,7 @@ pub fn close(dev: *mut UsbStorageHandle) -> i32 {
         // A failed open can retain a live descriptor after close fails. Its
         // transfer buffers may be absent. The close engine already skips
         // unmounted LUNs, so it can retry transport close and release resources.
-        if (*dev).usb_fd < 0 {
+        if !transport::usb_handle_is_open((*dev).usb_fd) {
             return USBSTORAGE_ENOINTERFACE;
         }
         let transfer_guard = match TransferGuard::acquire((*dev).lock) {
@@ -2378,7 +2398,7 @@ pub fn close(dev: *mut UsbStorageHandle) -> i32 {
             }
 
             fn flush_lun(&mut self, lun: u8) -> i32 {
-                unsafe { synchronize_cache_locked(&mut *self.dev, lun) }
+                unsafe { flush_locked(&mut *self.dev, lun, false) }
             }
 
             fn close_transport(&mut self) -> i32 {
@@ -2387,9 +2407,19 @@ pub fn close(dev: *mut UsbStorageHandle) -> i32 {
         }
 
         let mut operations = Operations { dev };
-        let result = close_policy::close(&mut operations);
+        let policy = if drive_for_handle(dev)
+            .is_some_and(|drive| drive.read_only_owner.load(Ordering::Acquire))
+        {
+            close_policy::ClosePolicy::ReadOnly
+        } else {
+            close_policy::ClosePolicy::FlushMounted
+        };
+        let result = close_policy::close_with_policy(&mut operations, policy);
+        if policy == close_policy::ClosePolicy::ReadOnly {
+            super::startup::record(super::ProbeStage::CloseTransport, result);
+        }
         drop(transfer_guard);
-        if (*dev).usb_fd < 0 {
+        if !transport::usb_handle_is_open((*dev).usb_fd) {
             cleanup_closed_handle(dev);
         }
         result
@@ -2587,6 +2617,9 @@ pub fn ioctl(request: i32, rdc: *mut RawDeviceCommand) -> i32 {
     if !is_wii_hardware() {
         return USBSTORAGE_ENOINTERFACE;
     }
+    if DRIVES[0].read_only_owner.load(Ordering::Acquire) {
+        return USBSTORAGE_EINVAL;
+    }
     if request != B_RAW_DEVICE_COMMAND as i32
         || rdc.is_null()
         || !DISC_MOUNTED.load(Ordering::Acquire)
@@ -2603,8 +2636,14 @@ pub fn ioctl(request: i32, rdc: *mut RawDeviceCommand) -> i32 {
         {
             return -1;
         }
-        let outcome = cycle(
-            &mut *DRIVES[0].handle.get(),
+        let dev = &mut *DRIVES[0].handle.get();
+        let _transfer_guard = match TransferGuard::acquire(dev.lock) {
+            Ok(guard) => guard,
+            Err(error) => return error,
+        };
+        DRIVES[0].write_cache.note_opaque_command();
+        let outcome = cycle_locked(
+            dev,
             CycleRequest {
                 lun,
                 data: (*rdc).data.cast(),
@@ -2672,6 +2711,9 @@ pub fn write(
     n_sectors: u16,
     buffer: *const u8,
 ) -> i32 {
+    if drive_for_handle(dev).is_some_and(|drive| drive.read_only_owner.load(Ordering::Acquire)) {
+        return USBSTORAGE_EINVAL;
+    }
     transfer_blocks(
         dev,
         lun,
@@ -2894,13 +2936,14 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
             return false;
         }
 
-        if (*drive.handle.get()).usb_fd >= 0 {
+        if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
             invalidate_removed_handle(drive.handle.get());
-            if (*drive.handle.get()).usb_fd >= 0 {
+            if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
                 return false;
             }
         }
 
+        let read_only = drive.read_only_owner.load(Ordering::Acquire);
         let eligible = |entry: &usb::UsbDeviceEntry| {
             entry.vid != 0
                 && entry.pid != 0
@@ -2924,10 +2967,11 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
             if !drive.claim_transport(entry.device_id) {
                 return false;
             }
+            drive.read_only_owner.store(read_only, Ordering::Release);
             let open_result = open(drive.handle.get(), entry.device_id, entry.vid, entry.pid);
             super::startup::record(super::ProbeStage::Open, open_result);
             if open_result < 0 {
-                if (*drive.handle.get()).usb_fd >= 0 {
+                if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
                     return false;
                 }
                 drive.reset();
@@ -2968,7 +3012,7 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
             }
 
             invalidate_removed_handle(drive.handle.get());
-            if (*drive.handle.get()).usb_fd >= 0 {
+            if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
                 return false;
             }
         }
@@ -3114,7 +3158,7 @@ pub(super) unsafe fn disc_shutdown(slot: usize) -> bool {
         return false;
     }
     unsafe {
-        if (*drive.handle.get()).usb_fd >= 0 {
+        if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
             close(drive.handle.get()) >= 0
         } else {
             drive.reset();
@@ -3143,33 +3187,35 @@ pub(super) fn open_disc_read_session(
         }
     }
     let drive = DRIVES.get(slot).ok_or_else(|| failed(USBSTORAGE_EINVAL))?;
-    let initialized = initialize();
+    let initialized = super::start_vendor_storage();
     if initialized < 0 {
         return Err(failed(initialized));
     }
     let _guard = lock_discs().map_err(failed)?;
     // SAFETY: The disc lock serializes ownership, discovery and cleanup.
     unsafe {
-        if (*drive.handle.get()).usb_fd >= 0 {
+        if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
             return Err(super::DiscSessionOpenError::SlotOccupied);
         }
+        drive.read_only_owner.store(true, Ordering::Release);
         let result = if drive_is_inserted(drive) {
             bind_disc_read_session_locked(slot, drive)
         } else {
             Err(USBSTORAGE_ENOINTERFACE)
         };
         result.map_err(|operation| {
-            let cleanup = if (*drive.handle.get()).usb_fd >= 0 {
+            let cleanup = if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
                 let status = close(drive.handle.get());
                 (status < 0).then_some(status)
             } else {
                 None
             };
-            let pending = if (*drive.handle.get()).usb_fd >= 0 {
+            let pending = if transport::usb_handle_is_open((*drive.handle.get()).usb_fd) {
                 drive
                     .transport_claim()
                     .map(|claim| DiscSessionCleanup { slot, claim })
             } else {
+                drive.read_only_owner.store(false, Ordering::Release);
                 None
             };
             super::DiscSessionOpenError::Transport {
@@ -3202,7 +3248,10 @@ fn bind_disc_read_session_locked(slot: usize, drive: &Drive) -> Result<DiscReadS
     // identity is published only after a LUN has been mounted.
     let geometry = unsafe {
         let dev = &mut *drive.handle.get();
-        if dev.usb_fd < 0 || dev.buffer.is_null() || identity.lun >= dev.max_lun {
+        if !transport::usb_handle_is_open(dev.usb_fd)
+            || dev.buffer.is_null()
+            || identity.lun >= dev.max_lun
+        {
             return Err(USBSTORAGE_ENOINTERFACE);
         }
         let geometry = verified_disc_capacity(dev, identity.lun, USBSTORAGE_CONTROL_TIMEOUT_TICKS)?;
@@ -3227,7 +3276,10 @@ pub(super) fn close_disc_session(session: &DiscReadSession) -> Result<(), i32> {
     let drive = DRIVES.get(session.slot()).ok_or(USBSTORAGE_EINVAL)?;
     let result = drive
         .close_if_current(session.identity(), || close(drive.handle.get()))
-        .ok_or(USBSTORAGE_ENOINTERFACE)?;
+        .ok_or_else(|| {
+            super::startup::record(super::ProbeStage::CloseIdentity, USBSTORAGE_ENOINTERFACE);
+            USBSTORAGE_ENOINTERFACE
+        })?;
     if result < 0 { Err(result) } else { Ok(()) }
 }
 
