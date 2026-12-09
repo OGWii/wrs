@@ -14,7 +14,10 @@ mod stub_evidence;
 const RUNNING: i32 = i32::MIN;
 const DEADLINE: i32 = i32::MIN + 1;
 const STUB_BYTES: usize = 0x1800;
+const REPORT_WRITE_TIMEOUT_MS: u64 = 3_000;
 const FINAL_REPORT_ACK_TIMEOUT_MS: u64 = 1_000;
+const REPORT_FINISH_TIMEOUT_MS: u64 = REPORT_WRITE_TIMEOUT_MS + FINAL_REPORT_ACK_TIMEOUT_MS + 500;
+const REPORT_SEND_CHUNK: usize = 512;
 struct Shared<T>(UnsafeCell<T>);
 // Access is protected by LOG_LOCK, or published once before thread creation.
 unsafe impl<T: Send> Sync for Shared<T> {}
@@ -359,7 +362,9 @@ pub fn finish(status: i32) {
     }
     capture(format_args!("INFO dev main exit status={status}\n"));
     let started = now_ms();
-    while !REPORT_DONE.load(Ordering::Acquire) && now_ms().wrapping_sub(started) < 2000 {
+    while !REPORT_DONE.load(Ordering::Acquire)
+        && now_ms().wrapping_sub(started) < REPORT_FINISH_TIMEOUT_MS
+    {
         pause();
     }
     restore_loader_stub();
@@ -474,6 +479,9 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
 }
 fn write_all(socket: i32, mut bytes: &[u8], started: u64, segment: u32) -> Result<(), i32> {
     while !bytes.is_empty() {
+        if now_ms().wrapping_sub(started) >= REPORT_WRITE_TIMEOUT_MS {
+            return Err(-110);
+        }
         let poll_stage = 20 + segment * 2;
         report_step(poll_stage);
         let mut descriptor = net::PollSd {
@@ -483,36 +491,32 @@ fn write_all(socket: i32, mut bytes: &[u8], started: u64, segment: u32) -> Resul
         };
         let ready = unsafe { net::net_poll(&mut descriptor, 1, 0) };
         OGC_DEV_REPORT_STEP_RESULT.store(ready, Ordering::Release);
+        if ready == -6 {
+            pause();
+            continue;
+        }
         checked(ready)?;
         if descriptor.revents & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
             return Err(-32);
         }
-        if descriptor.revents & POLLOUT as u32 != 0 {
-            report_step(poll_stage + 1);
-            let count = unsafe {
-                net::net_send(
-                    socket,
-                    bytes.as_ptr().cast(),
-                    bytes.len() as i32,
-                    net::MSG_DONTWAIT,
-                )
-            };
-            OGC_DEV_REPORT_STEP_RESULT.store(count, Ordering::Release);
-            if count < 0 {
-                return Err(count);
-            }
-            if count == 0 {
-                return Err(-32);
-            }
-            if count as usize > bytes.len() {
-                return Err(-22);
-            }
-            bytes = &bytes[count as usize..];
-        } else {
+        if descriptor.revents & POLLOUT as u32 == 0 {
             pause();
+            continue;
         }
-        if now_ms().wrapping_sub(started) >= 3000 {
-            return Err(-110);
+        report_step(poll_stage + 1);
+        let offered = bytes.len().min(REPORT_SEND_CHUNK);
+        // SAFETY: the offered prefix is readable for the synchronous send.
+        let count = unsafe {
+            net::net_send(
+                socket,
+                bytes.as_ptr().cast(),
+                offered as i32,
+                net::MSG_DONTWAIT,
+            )
+        };
+        OGC_DEV_REPORT_STEP_RESULT.store(count, Ordering::Release);
+        if !protocol::advance_report_send(&mut bytes, offered, count)? {
+            pause();
         }
     }
     Ok(())
@@ -598,9 +602,11 @@ fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
         };
         let ready = unsafe { net::net_poll(&mut descriptor, 1, 0) };
         OGC_DEV_REPORT_STEP_RESULT.store(ready, Ordering::Release);
-        if ready < 0 {
-            return Err(ready);
+        if ready == -6 {
+            pause();
+            continue;
         }
+        checked(ready)?;
         if descriptor.revents & POLLIN as u32 != 0 {
             let remaining = acknowledgement.len() - received;
             // SAFETY: The destination covers the remaining acknowledgement
@@ -614,6 +620,10 @@ fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
                 )
             };
             OGC_DEV_REPORT_STEP_RESULT.store(count, Ordering::Release);
+            if count == -6 {
+                pause();
+                continue;
+            }
             if count < 0 {
                 return Err(count);
             }

@@ -531,7 +531,7 @@ mod tests {
         assert_eq!(id.run, [b'a'; 64]);
         assert_eq!(id.run_len, 64);
         assert_eq!(id.deadline_ms, i32::MAX as u32);
-        assert_eq!(&id.build, build[11..].as_bytes());
+        assert_eq!(&id.build, &build.as_bytes()[11..]);
         let short = parse(&[endpoint, "--run-id=A-_.9", build, deadline]).unwrap();
         assert_eq!(&short.run[..5], b"A-_.9");
         assert_eq!(short.run[5..], [0; 59]);
@@ -637,5 +637,48 @@ mod tests {
         short.write_str("more").unwrap();
         assert_eq!(short.bytes, [0xc3]);
         assert_eq!((short.len, short.lost), (1, usize::MAX));
+    }
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::advance_report_send;
+
+    #[test]
+    fn backpressure_and_partial_writes_never_duplicate_report_bytes() {
+        let data = *b"WIR2report";
+        let mut remaining = data.as_slice();
+        assert_eq!(
+            advance_report_send(&mut remaining, data.len(), -6),
+            Ok(false)
+        );
+        assert_eq!(remaining, &data);
+        assert_eq!(advance_report_send(&mut remaining, 4, 3), Ok(true));
+        assert_eq!(remaining, b"2report");
+        assert_eq!(advance_report_send(&mut remaining, 4, 5), Err(-22));
+        assert_eq!(remaining, b"2report");
+        assert_eq!(advance_report_send(&mut remaining, 7, -32), Err(-32));
+        assert_eq!(advance_report_send(&mut remaining, 7, 0), Err(-32));
+        assert_eq!(advance_report_send(&mut remaining, 7, 7), Ok(true));
+        assert!(remaining.is_empty());
+    }
+}
+
+/// Interpret one Wii IOS nonblocking send. Advance only by accepted bytes.
+/// An IOS would-block result is not a disconnect and leaves the cursor intact.
+pub fn advance_report_send(
+    remaining: &mut &[u8],
+    offered: usize,
+    result: i32,
+) -> Result<bool, i32> {
+    match result {
+        -6 => Ok(false), // Wii IOS EWOULDBLOCK.
+        0 => Err(-32),
+        error if error < 0 => Err(error),
+        bytes if bytes as usize <= offered && offered <= remaining.len() => {
+            *remaining = &remaining[bytes as usize..];
+            Ok(true)
+        }
+        _ => Err(-22),
     }
 }
