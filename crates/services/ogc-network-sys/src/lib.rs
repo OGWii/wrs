@@ -1006,17 +1006,14 @@ mod wii_backend {
     }
 
     unsafe extern "C" fn net_init_async_worker(arg: *mut c_void) -> *mut c_void {
+        // The worker can preempt its caller before create_thread returns.
+        // Publish its own identity before invoking callbacks, rather than
+        // yielding until a lower-priority submitter can publish the handle.
+        let thread = lwp::current_thread();
+        NET_ASYNC_THREAD.store(thread, Ordering::Release);
         let context = unsafe { Box::from_raw(arg.cast::<AsyncInitContext>()) };
         let result = net_init_locked(context.recover_wc24);
         unsafe { deliver_async_init_callback(context.callback, result, context.usrdata) };
-
-        let thread = loop {
-            let thread = NET_ASYNC_THREAD.load(Ordering::Acquire);
-            if thread != u32::MAX {
-                break thread;
-            }
-            lwp::yield_thread();
-        };
         drop(context);
         let enqueue_result = unsafe {
             lwp::deferred_enqueue(Some(reap_async_init_thread), thread as usize as *mut c_void)
@@ -1024,6 +1021,7 @@ mod wii_backend {
         if enqueue_result != lwp::LWP_SUCCESSFUL {
             NET_ASYNC_REAP_PENDING.store(thread, Ordering::Release);
         }
+        NET_ASYNC_THREAD.store(u32::MAX, Ordering::Release);
         NET_INIT_LOCK.store(false, Ordering::Release);
         core::ptr::null_mut()
     }
@@ -1054,7 +1052,6 @@ mod wii_backend {
             recover_wc24,
         });
         let context_ptr = Box::into_raw(context).cast::<c_void>();
-        NET_ASYNC_THREAD.store(u32::MAX, Ordering::Release);
         let mut thread = lwp::LWP_THREAD_NULL;
         let result = unsafe {
             lwp::create_thread(
@@ -1074,7 +1071,6 @@ mod wii_backend {
             NET_INIT_LOCK.store(false, Ordering::Release);
             return result;
         }
-        NET_ASYNC_THREAD.store(thread, Ordering::Release);
         0
     }
 
