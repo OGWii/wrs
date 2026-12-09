@@ -171,13 +171,8 @@ pub struct Timeval {
     pub tv_usec: i32,
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Default, Debug, Eq, PartialEq)]
-pub struct PollSd {
-    pub socket: i32,
-    pub events: u32,
-    pub revents: u32,
-}
+mod poll_buffer;
+pub use poll_buffer::PollSd;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
@@ -1670,36 +1665,30 @@ mod wii_backend {
         }
         let fd = FileDescriptor::new(raw_fd);
         let count = nsds as usize;
-        let mut backend = Vec::with_capacity(count);
-        unsafe {
-            let slice = core::slice::from_raw_parts_mut(sds, count);
-            backend.extend_from_slice(slice);
+        // IOS encodes the byte length in a signed 32-bit field.
+        if count > i32::MAX as usize / size_of::<PollSd>() {
+            return -22;
         }
-        let mut params = [0u32; 2];
-        params[1] = timeout as u32;
-        let bytes = unsafe {
-            core::slice::from_raw_parts_mut(
-                backend.as_mut_ptr().cast::<u8>(),
-                count * core::mem::size_of::<PollSd>(),
+        // SAFETY: The caller supplies an exclusive, live array of count entries.
+        let descriptors = unsafe { core::slice::from_raw_parts_mut(sds, count) };
+        poll_buffer::poll_descriptors(descriptors, |pending| {
+            let mut params = [0u32, timeout as u32];
+            // SAFETY: Both slices contain initialized, padding-free C fields
+            // and remain live until the synchronous IOS request completes.
+            let (input, output) = unsafe {
+                (
+                    core::slice::from_raw_parts_mut(params.as_mut_ptr().cast::<u8>(), 8),
+                    core::slice::from_raw_parts_mut(
+                        pending.as_mut_ptr().cast::<u8>(),
+                        core::mem::size_of_val(pending),
+                    ),
+                )
+            };
+            fd.ioctl(
+                IOCTL_SO_POLL,
+                IoctlBuffers::from_slices(Some(input), Some(output)),
             )
-        };
-        let ret = fd.ioctl(
-            IOCTL_SO_POLL,
-            IoctlBuffers::from_slices(
-                Some(unsafe {
-                    core::slice::from_raw_parts_mut(params.as_mut_ptr().cast::<u8>(), 8)
-                }),
-                Some(bytes),
-            ),
-        );
-        if ret < 0 {
-            return ret;
-        }
-        unsafe {
-            let slice = core::slice::from_raw_parts_mut(sds, count);
-            slice.copy_from_slice(&backend);
-        }
-        ret
+        })
     }
 
     /// # Safety
