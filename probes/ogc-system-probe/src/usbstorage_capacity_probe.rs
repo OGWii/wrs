@@ -643,7 +643,67 @@ fn probe_two_disc_sessions(logger: &mut ProbeLogger) {
     }
 }
 
+#[cfg(feature = "usb-exfat-read-probe")]
+fn probe_usb_exfat_read(logger: &mut ProbeLogger) {
+    use ogc_usbstorage as storage;
+    logger.section("READ-ONLY USB EXFAT CONFIGURATION");
+    let interface = &storage::USB_STORAGE_INTERFACE;
+    // SAFETY: The explicit opt-in probe uses the SDK callbacks and does not
+    // issue any write. Supply a disposable USB exFAT test medium.
+    let started = unsafe { interface.startup.unwrap()() };
+    logger.record("USB exFAT startup", started);
+    if !started {
+        return;
+    }
+    let inserted = unsafe { interface.is_inserted.unwrap()() };
+    logger.record("USB exFAT device selected", inserted);
+    if !inserted {
+        logger.record("USB exFAT cleanup unavailable without session", false);
+        return;
+    }
+    let session = match storage::bind_disc_read_session(0) {
+        Ok(value) => value,
+        Err(error) => {
+            logger.note_i32("USB exFAT session bind error", error);
+            logger.record("USB exFAT cleanup unavailable without session", false);
+            return;
+        }
+    };
+    logger.note_u32("USB exFAT slot", session.slot() as u32);
+    logger.note_u32("USB exFAT LUN", u32::from(session.lun()));
+    logger.note_u32("USB exFAT sector bytes", session.geometry().sector_size());
+    logger.note_u32("USB exFAT sector count", session.geometry().sector_count());
+    match ogc_exfat::UsbVolume::mount(session) {
+        Ok(mut volume) => {
+            logger.record("USB exFAT mount", true);
+            match volume.open("/nincfg.bin") {
+                Ok(mut handle) => {
+                    let expected = include_bytes!(
+                        "../../../crates/services/ogc-nincfg/tests/fixtures/nintendont-v11.bin"
+                    );
+                    let mut actual = [0u8; 548];
+                    let read = volume.read(&mut handle, &mut actual);
+                    logger.record(
+                        "USB exFAT exact config bytes",
+                        read == Ok(actual.len()) && &actual == expected,
+                    );
+                }
+                Err(_) => logger.record("USB exFAT config open", false),
+            }
+        }
+        Err(_) => logger.record("USB exFAT mount", false),
+    }
+    let cleanup = session.close_if_current();
+    logger.note_i32(
+        "USB exFAT cleanup result",
+        cleanup.as_ref().err().copied().unwrap_or(0),
+    );
+    logger.record("USB exFAT session cleanup", cleanup.is_ok());
+}
+
 pub fn run(logger: &mut ProbeLogger) {
+    #[cfg(feature = "usb-exfat-read-probe")]
+    probe_usb_exfat_read(logger);
     #[cfg(feature = "usb-disc-geometry-probe")]
     probe_two_disc_sessions(logger);
 
