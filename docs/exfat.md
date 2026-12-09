@@ -88,3 +88,20 @@ See the [writable exFAT evidence](dolphin-runs/2026-11-20-exfat-writable/README.
 [Newlib mount evidence](dolphin-runs/2026-11-20-blockfs-newlib/README.md),
 [`std::fs` evidence](dolphin-runs/2026-11-20-blockfs-std/README.md), and the
 [FAT regression](dolphin-runs/2026-11-20-blockfs-fat-regression/suite.json).
+
+## Strict SD writes and guarded child probe
+
+`mount_sd_exfat_writable` is an explicit, exFAT-only opt-in. It never mounts
+FAT and requires capacity supplied by the initialized card's CSD.
+`write_new_file` performs exclusive creation, writes the complete buffer,
+and checks the medium after writes. Existing files are not replaced. A
+failed write can leave a partial file or a dirty volume; there is no unlink,
+atomic replace, or power-loss durability guarantee.
+
+The separate `exfat_write_fixture_probe` tests explicit read-only refusal,
+exclusive-name collision, a 6,200-byte write spanning clusters, and exact
+readback after unmount/remount. Its unsafe capacity override is reserved for
+the host-verified 64 MiB disposable Dolphin image and is never inferred from
+exFAT metadata. HBC's launch harness runs an independent `fsck.exfat -n` on
+the modified clone. This doesn't validate SD identity or reinsertion on
+physical hardware, or enable HBC's own screenshot/settings writes.

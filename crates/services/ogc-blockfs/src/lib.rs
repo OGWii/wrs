@@ -228,13 +228,30 @@ fn exfat_extent(disc: &'static DiscInterface) -> Result<Option<u64>, Error> {
 /// Legacy exFAT write mode requires a known SD capacity. For browsing or
 /// unvalidated hardware use `mount_sd_exfat_read_only` instead.
 pub fn mount_sd() -> Result<Format, Error> {
-    mount_sd_with_policy(false, None)
+    mount_sd_with_policy(false, None, true)
 }
 
 /// Mount standard exFAT for browsing and launching files, without exFAT writes.
 /// It never mounts the FAT backend. A caller may separately opt in to FAT.
 pub fn mount_sd_exfat_read_only() -> Result<Format, Error> {
-    mount_sd_with_policy(true, None)
+    mount_sd_with_policy(true, None, false)
+}
+
+/// Opt into writes on an exFAT SD volume; never opens or registers FAT.
+/// Capacity comes from the initialized card's CSD. Unknown capacity, dirty
+/// media and unsupported writable layouts are rejected. Keep the card in
+/// place through unmount; synchronous sector completion is not a flush barrier.
+pub fn mount_sd_exfat_writable() -> Result<Format, Error> {
+    mount_sd_with_policy(false, None, false)
+}
+
+/// Fixture/test variant of the strict exFAT-only writable mount.
+///
+/// # Safety
+/// `sectors` must come from the actual, separately verified backing device
+/// in 512-byte sectors, not from exFAT or partition metadata. Keep it connected.
+pub unsafe fn mount_sd_exfat_writable_with_capacity(sectors: u64) -> Result<Format, Error> {
+    mount_verified_sd_capacity(sectors, false)
 }
 
 /// Mount using a separately verified device capacity (such as an emulator's
@@ -244,13 +261,21 @@ pub fn mount_sd_exfat_read_only() -> Result<Format, Error> {
 /// The supplied count must be the actual medium capacity in 512-byte sectors.
 /// The same medium must remain connected until it is unmounted.
 pub unsafe fn mount_sd_writable_with_capacity(sectors: u64) -> Result<Format, Error> {
+    mount_verified_sd_capacity(sectors, true)
+}
+
+fn mount_verified_sd_capacity(sectors: u64, allow_fat: bool) -> Result<Format, Error> {
     if !(24..=u64::from(u32::MAX) + 1).contains(&sectors) {
         return Err(Error::InvalidGeometry);
     }
-    mount_sd_with_policy(false, Some(sectors))
+    mount_sd_with_policy(false, Some(sectors), allow_fat)
 }
 
-fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Result<Format, Error> {
+fn mount_sd_with_policy(
+    read_only: bool,
+    verified_capacity: Option<u64>,
+    allow_fat: bool,
+) -> Result<Format, Error> {
     let mut mount_slot = MOUNT.lock();
     if let Some(mount) = mount_slot.as_mut() {
         ensure_online(mount)?;
@@ -267,7 +292,7 @@ fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Resu
         return Ok(Format::Exfat);
     }
     if ogc_fat::is_mounted(c"sd") {
-        return if read_only {
+        return if !allow_fat {
             Err(Error::AlreadyMounted)
         } else {
             Ok(Format::Fat)
@@ -328,7 +353,7 @@ fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Resu
         Ok(Some(volume)) => volume,
         Ok(None) => {
             stop_started_device(disc, started_device)?;
-            if read_only {
+            if !allow_fat {
                 return Err(Error::Exfat(ExfatError::NotFound));
             }
             drop(mount_slot);
@@ -445,6 +470,17 @@ pub fn create_file(path: &str) -> Result<File, Error> {
         path,
         ogc_sysbase::O_RDWR | ogc_sysbase::O_CREAT | ogc_sysbase::O_EXCL,
     )
+}
+
+/// Create a new file exclusively, write the entire payload, and verify that
+/// the medium is still online. Never overwrites an existing name. Like the
+/// underlying writer, this cannot unlink an incomplete file on failure.
+pub fn write_new_file(path: &str, bytes: &[u8]) -> Result<(), Error> {
+    let mut file = create_file(path)?;
+    if !bytes.is_empty() && file.write(bytes)? != bytes.len() {
+        return Err(Error::Io);
+    }
+    file.flush()
 }
 
 /// Open an exFAT file with Newlib access and creation flags.

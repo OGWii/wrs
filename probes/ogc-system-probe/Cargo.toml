@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+exfat-write-fixture-probe = []
 default = ["dep:ogc-ui", "ogc-ui/pad-input", "ogc-ui/wpad-input", "ogc-ui/gx-backend"]
 std-system-allocator = []
 ipc-relaunch-probe = []
@@ -396,3 +397,8 @@ path = "src/usb_volumes_probe/main.rs"
 [[bin]]
 name = "exfat_browse_probe"
 path = "src/exfat_browse_probe/main.rs"
+
+[[bin]]
+name = "exfat_write_fixture_probe"
+path = "src/exfat_write_fixture_probe/main.rs"
+required-features = ["exfat-write-fixture-probe"]
