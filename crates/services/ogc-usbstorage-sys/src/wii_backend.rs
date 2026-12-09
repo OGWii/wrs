@@ -3144,11 +3144,21 @@ pub(super) fn bind_disc_read_session(slot: usize) -> Result<DiscReadSession, i32
     if drive.media_identity() != Some(identity) {
         return Err(USBSTORAGE_ENOINTERFACE);
     }
-    Ok(DiscReadSession {
+    Ok(DiscReadSession::new(
         slot,
         identity,
         geometry,
-    })
+        WiiSessionBackend { private: () },
+    ))
+}
+
+pub(super) fn close_disc_session(session: &DiscReadSession) -> Result<(), i32> {
+    let _guard = lock_discs()?;
+    let drive = DRIVES.get(session.slot()).ok_or(USBSTORAGE_EINVAL)?;
+    let result = drive
+        .close_if_current(session.identity(), || close(drive.handle.get()))
+        .ok_or(USBSTORAGE_ENOINTERFACE)?;
+    if result < 0 { Err(result) } else { Ok(()) }
 }
 
 pub(super) fn read_disc_session(
@@ -3157,30 +3167,34 @@ pub(super) fn read_disc_session(
     count: u16,
     destination: &mut [u8],
 ) -> Result<(), i32> {
-    if session.geometry.transfer_bytes(first, count) != Some(destination.len()) {
-        return Err(USBSTORAGE_EINVAL);
-    }
     let _guard = lock_discs()?;
-    let drive = DRIVES.get(session.slot).ok_or(USBSTORAGE_EINVAL)?;
-    if drive.media_identity() != Some(session.identity) {
-        return Err(USBSTORAGE_ENOINTERFACE);
-    }
-    let result = transfer_blocks(
-        drive.handle.get(),
-        session.identity.lun,
-        first,
-        count,
-        destination.as_mut_ptr(),
-        ScsiDataDirection::DeviceToHost,
-        Some(session.geometry),
-    );
-    if result < 0 {
-        return Err(result);
-    }
-    if drive.media_identity() != Some(session.identity) {
-        return Err(USBSTORAGE_ENOINTERFACE);
-    }
-    Ok(())
+    let drive = DRIVES.get(session.slot()).ok_or(USBSTORAGE_EINVAL)?;
+    use ogc_usbstorage_lifecycle::drives::SessionReadError;
+    drive
+        .read_if_current(
+            session.identity(),
+            session.geometry(),
+            first,
+            count,
+            destination,
+            |buffer| {
+                let result = transfer_blocks(
+                    drive.handle.get(),
+                    session.lun(),
+                    first,
+                    count,
+                    buffer.as_mut_ptr(),
+                    ScsiDataDirection::DeviceToHost,
+                    Some(session.geometry()),
+                );
+                if result < 0 { Err(result) } else { Ok(()) }
+            },
+        )
+        .map_err(|error| match error {
+            SessionReadError::InvalidRange => USBSTORAGE_EINVAL,
+            SessionReadError::Stale => USBSTORAGE_ENOINTERFACE,
+            SessionReadError::Transport(error) => error,
+        })
 }
 
 pub(super) unsafe fn disc_is_inserted(slot: usize) -> bool {

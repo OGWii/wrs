@@ -4,6 +4,7 @@
 
 pub mod drives;
 pub mod geometry;
+pub mod session;
 pub mod transport;
 
 pub trait CloseOperations {

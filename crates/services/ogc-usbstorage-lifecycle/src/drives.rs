@@ -8,8 +8,17 @@ pub struct MediaIdentity {
     generation: u32,
 }
 
+/// Failure of a session-bound sector transfer.
+#[derive(Debug, Eq, PartialEq)]
+pub enum SessionReadError<E> {
+    InvalidRange,
+    Stale,
+    Transport(E),
+}
+
 pub struct DriveState {
     generation: AtomicU32,
+    published: AtomicBool,
     pub mounted: AtomicBool,
     pub lun: AtomicU32,
     pub device_id: AtomicI32,
@@ -30,6 +39,7 @@ impl DriveState {
     pub const fn new() -> Self {
         Self {
             generation: AtomicU32::new(0),
+            published: AtomicBool::new(false),
             mounted: AtomicBool::new(false),
             lun: AtomicU32::new(0),
             device_id: AtomicI32::new(-1),
@@ -43,6 +53,7 @@ impl DriveState {
 
     /// Release identity only after the transport has actually closed.
     pub fn reset(&self) {
+        self.published.store(false, Ordering::Release);
         self.mounted.store(false, Ordering::Release);
         self.lun.store(0, Ordering::Release);
         self.device_id.store(-1, Ordering::Release);
@@ -65,6 +76,15 @@ impl DriveState {
         if !self.mounted.load(Ordering::Acquire) || self.removed.load(Ordering::Acquire) {
             return None;
         }
+        self.cleanup_identity()
+    }
+
+    // A removed medium or a failed close may still own its IOS handle.
+    // Reset clears this identity before a new open can reuse the same slot/ID.
+    fn cleanup_identity(&self) -> Option<MediaIdentity> {
+        if !self.published.load(Ordering::Acquire) {
+            return None;
+        }
         let generation = self.generation.load(Ordering::Acquire);
         let device_id = self.device_id.load(Ordering::Acquire);
         let lun = u8::try_from(self.lun.load(Ordering::Acquire)).ok()?;
@@ -73,6 +93,44 @@ impl DriveState {
             lun,
             generation,
         })
+    }
+
+    /// Run cleanup only for this identity. The caller must hold the lock
+    /// that serializes device selection and transport close.
+    pub fn close_if_current<T>(
+        &self,
+        identity: MediaIdentity,
+        close: impl FnOnce() -> T,
+    ) -> Option<T> {
+        if self.cleanup_identity() == Some(identity) {
+            Some(close())
+        } else {
+            None
+        }
+    }
+
+    /// Validate the bound identity and geometry around one transport read.
+    /// The caller serializes this operation against selection and close.
+    pub fn read_if_current<E>(
+        &self,
+        identity: MediaIdentity,
+        geometry: crate::geometry::DiscGeometry,
+        first: u32,
+        count: u16,
+        destination: &mut [u8],
+        read: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<(), SessionReadError<E>> {
+        if geometry.transfer_bytes(first, count) != Some(destination.len()) {
+            return Err(SessionReadError::InvalidRange);
+        }
+        if self.media_identity() != Some(identity) {
+            return Err(SessionReadError::Stale);
+        }
+        read(destination).map_err(SessionReadError::Transport)?;
+        if self.media_identity() != Some(identity) {
+            return Err(SessionReadError::Stale);
+        }
+        Ok(())
     }
 
     /// Publish only after LUN setup; a callback during setup wins.
@@ -85,6 +143,7 @@ impl DriveState {
             return false;
         };
         self.generation.store(next, Ordering::Release);
+        self.published.store(true, Ordering::Release);
         self.mounted.store(true, Ordering::Release);
         if self.removed.load(Ordering::Acquire) {
             self.mounted.store(false, Ordering::Release);
@@ -98,6 +157,136 @@ impl DriveState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn conditional_close_never_closes_reselected_device() {
+        let drive = DriveState::new();
+        drive.device_id.store(17, Ordering::Release);
+        assert!(drive.publish());
+        let old = drive.media_identity().unwrap();
+        drive.remove();
+        drive.reset();
+        drive.removed.store(false, Ordering::Release);
+        drive.device_id.store(17, Ordering::Release);
+        assert!(drive.publish());
+        let mut calls = 0;
+        assert_eq!(
+            drive.close_if_current(old, || {
+                calls += 1;
+                Ok::<(), i32>(())
+            }),
+            None
+        );
+        assert_eq!(calls, 0);
+        let current = drive.media_identity().unwrap();
+        assert_eq!(
+            drive.close_if_current(current, || {
+                calls += 1;
+                Err::<(), i32>(-7)
+            }),
+            Some(Err(-7))
+        );
+        assert_eq!(calls, 1);
+    }
+    #[test]
+    fn owner_can_retry_failed_close_without_touching_replacement() {
+        let drive = DriveState::new();
+        drive.device_id.store(17, Ordering::Release);
+        assert!(drive.publish());
+        let owner = drive.media_identity().unwrap();
+        assert_eq!(
+            drive.close_if_current(owner, || {
+                drive.mounted.store(false, Ordering::Release);
+                Err::<(), _>(-7)
+            }),
+            Some(Err(-7))
+        );
+        assert_eq!(drive.media_identity(), None);
+        drive.remove();
+        assert_eq!(drive.close_if_current(owner, || drive.reset()), Some(()));
+        drive.removed.store(false, Ordering::Release);
+        drive.device_id.store(17, Ordering::Release);
+        let mut closed = false;
+        assert_eq!(drive.close_if_current(owner, || closed = true), None);
+        assert!(drive.publish());
+        assert_eq!(drive.close_if_current(owner, || closed = true), None);
+        assert!(!closed);
+    }
+
+    #[test]
+    fn session_reads_reject_removal_reselection_and_invalid_ranges() {
+        use crate::geometry::DiscGeometry;
+        let drives = [DriveState::new(), DriveState::new()];
+        let geometries = [
+            DiscGeometry::from_capacity10([0, 0, 0, 1, 0, 0, 2, 0], 0, 0).unwrap(),
+            DiscGeometry::from_capacity10([0, 0, 0, 2, 0, 0, 16, 0], 0, 0).unwrap(),
+        ];
+        for (i, drive) in drives.iter().enumerate() {
+            drive.device_id.store(41 + i as i32, Ordering::Release);
+            assert!(drive.publish());
+        }
+        let old = drives[0].media_identity().unwrap();
+        let second = drives[1].media_identity().unwrap();
+        let mut calls = 0;
+        assert_eq!(
+            drives[0].read_if_current(old, geometries[0], 2, 1, &mut [0; 512], |_| {
+                calls += 1;
+                Ok::<_, ()>(())
+            }),
+            Err(SessionReadError::InvalidRange)
+        );
+        assert_eq!(calls, 0);
+        let mut other = [0; 4096];
+        assert_eq!(
+            drives[1].read_if_current(second, geometries[1], 2, 1, &mut other, |out| {
+                out.fill(0x5a);
+                Ok::<_, ()>(())
+            }),
+            Ok(())
+        );
+        assert_eq!(other, [0x5a; 4096]);
+        assert_eq!(
+            drives[0].read_if_current(old, geometries[0], 0, 1, &mut [0; 512], |_| {
+                drives[0].remove();
+                Ok::<_, ()>(())
+            }),
+            Err(SessionReadError::Stale)
+        );
+        drives[0].reset();
+        drives[0].removed.store(false, Ordering::Release);
+        drives[0].device_id.store(41, Ordering::Release);
+        assert!(drives[0].publish());
+        let replacement = drives[0].media_identity().unwrap();
+        assert_eq!(
+            drives[0].read_if_current(old, geometries[0], 0, 1, &mut [0; 512], |_| {
+                calls += 1;
+                Ok::<_, ()>(())
+            }),
+            Err(SessionReadError::Stale)
+        );
+        assert_eq!(
+            drives[0].close_if_current(old, || {
+                calls += 1;
+            }),
+            None
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(
+            drives[0].read_if_current(replacement, geometries[0], 0, 1, &mut [0; 512], |out| {
+                out.fill(0x23);
+                Ok::<_, ()>(())
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            drives[1].read_if_current(second, geometries[1], 0, 1, &mut other, |out| {
+                out.fill(0x67);
+                Ok::<_, ()>(())
+            }),
+            Ok(())
+        );
+        assert_eq!(other, [0x67; 4096]);
+    }
+
     #[test]
     fn new_drive_starts_unmounted_and_unclaimed() {
         let drive = DriveState::new();
