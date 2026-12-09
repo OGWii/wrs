@@ -701,7 +701,54 @@ fn probe_usb_exfat_read(logger: &mut ProbeLogger) {
     logger.record("USB exFAT session cleanup", cleanup.is_ok());
 }
 
+#[cfg(feature = "usb-read-only-mount-probe")]
+fn probe_usb_read_only_mount(logger: &mut ProbeLogger) {
+    logger.section("SESSION-BOUND READ-ONLY USB MOUNT");
+    let mut owner = ogc_blockfs::usb::UsbMount::new();
+    let mounted = owner.open(0);
+    logger.note(&alloc::format!(
+        "mount={mounted:?}; geometry={:?}",
+        owner.geometry()
+    ));
+    logger.record("USB mounted through a verified session", mounted.is_ok());
+    let expected =
+        include_bytes!("../../../crates/services/ogc-nincfg/tests/fixtures/nintendont-v11.bin");
+    let mut actual = [0u8; 548];
+    let read_matches = match mounted {
+        Ok(ogc_blockfs::Format::Fat) => match ogc_fat::FatFile::open(c"usb:/nincfg.bin") {
+            Ok(mut file) => {
+                let read = file.read(&mut actual);
+                let close = file.close();
+                read == Ok(actual.len()) && close.is_ok() && &actual == expected
+            }
+            Err(error) => {
+                logger.note(&alloc::format!("FAT open failed: {error:?}"));
+                false
+            }
+        },
+        Ok(ogc_blockfs::Format::Exfat) => owner.exfat_mut().is_some_and(|volume| {
+            let Ok(mut file) = volume.open("/nincfg.bin") else {
+                return false;
+            };
+            volume.read(&mut file, &mut actual) == Ok(actual.len()) && &actual == expected
+        }),
+        Err(_) => false,
+    };
+    logger.record(
+        "Verified all configuration bytes from the mounted drive",
+        read_matches,
+    );
+    let close = owner.close();
+    logger.note(&alloc::format!("close={close:?}"));
+    logger.record(
+        "Unmount and release only the owned USB drive",
+        close.is_ok(),
+    );
+}
+
 pub fn run(logger: &mut ProbeLogger) {
+    #[cfg(feature = "usb-read-only-mount-probe")]
+    probe_usb_read_only_mount(logger);
     #[cfg(feature = "usb-exfat-read-probe")]
     probe_usb_exfat_read(logger);
     #[cfg(feature = "usb-disc-geometry-probe")]
