@@ -8,6 +8,8 @@ use core::{
     sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering},
 };
 use ogc_network::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, sys as net};
+#[path = "dev_net_start.rs"]
+mod net_start;
 #[path = "dev_stub.rs"]
 mod stub_evidence;
 
@@ -424,7 +426,22 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
     // The development DOL boots directly, so initialize NWC24 and the IOS
     // socket service instead of assuming an HBC process already started them.
     report_step(1);
-    let initialized = net::net_init();
+    let mut contended = false;
+    let initialized = net_start::wait_for_report_network(
+        || {
+            let result = net::net_init();
+            OGC_DEV_REPORT_STEP_RESULT.store(result, Ordering::Release);
+            result
+        },
+        now_ms,
+        || {
+            if !contended {
+                contended = true;
+                capture(format_args!("INFO dev network admission busy; retrying\n"));
+            }
+            pause();
+        },
+    );
     OGC_DEV_REPORT_STEP_RESULT.store(initialized, Ordering::Release);
     report_step(2);
     checked(initialized)?;
