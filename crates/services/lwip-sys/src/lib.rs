@@ -13,6 +13,8 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 mod ios_socket_flags;
+#[cfg(target_arch = "powerpc")]
+mod recv_address;
 mod socket_option_reply;
 #[cfg(any(target_arch = "powerpc", test))]
 mod socket_send;
@@ -642,48 +644,43 @@ mod wii_backend {
     fn ioctlv_recvfrom_block(
         message: &mut [u8],
         params: &mut [u32; 2],
-        from: Option<&mut SockAddrIn>,
-    ) -> i32 {
+        from: Option<(*mut u8, usize)>,
+    ) -> (i32, Option<SockLenT>) {
         let fd = match top_fd() {
             Ok(fd) => fd,
-            Err(error) => return error,
+            Err(error) => return (error, None),
         };
-        let mut from_tmp = WiiSockAddrIn::default();
-        let from_bytes = unsafe {
-            core::slice::from_raw_parts_mut(
-                (&mut from_tmp as *mut WiiSockAddrIn).cast::<u8>(),
-                size_of::<WiiSockAddrIn>(),
-            )
-        };
-        // C net_recv supplies a null, zero-length address output. Do not
-        // request recvfrom address storage when the caller omitted it.
+        // The IOS vector has the full C sockaddr_in capacity even when IOS
+        // returns its compact eight-byte address. A stream read with no
+        // requested address keeps the null, zero-length output vector.
+        let mut address = crate::recv_address::RecvAddress::new(AF_INET as u8);
         let source_vector = if from.is_some() {
-            IoctlvEntry::Out(from_bytes)
+            IoctlvEntry::Out(&mut address.0)
         } else {
             IoctlvEntry::OutNull
         };
         let argv = [
             IoctlvEntry::In(unsafe {
-                core::slice::from_raw_parts_mut(params.as_mut_ptr().cast::<u8>(), 8)
+                core::slice::from_raw_parts(params.as_ptr().cast::<u8>(), 8)
             }),
             IoctlvEntry::Out(message),
             source_vector,
         ];
         let ret = fd.ioctlv(IOCTLV_SO_RECVFROM, 1, argv);
-        if ret >= 0
-            && let Some(out) = from
-        {
-            *out = SockAddrIn {
-                sin_len: size_of::<SockAddrIn>() as u8,
-                sin_family: from_tmp.sin_family,
-                sin_port: from_tmp.sin_port,
-                sin_addr: InAddr {
-                    s_addr: from_tmp.sin_addr,
-                },
-                sin_zero: [0; 8],
-            };
+        if ret < 0 || ret as usize > message.len() {
+            return (ret, None);
         }
-        ret
+        if let Some((out, capacity)) = from {
+            let Some(reply) = address.reply(AF_INET as u8) else {
+                return (-EINVAL, None);
+            };
+            let copy_len = capacity.min(reply.len());
+            // SAFETY: receive_from validates the raw output contract. The
+            // stack-owned IOS address does not overlap caller storage.
+            unsafe { core::ptr::copy_nonoverlapping(reply.as_ptr(), out, copy_len) };
+            return (ret, Some(reply.len() as SockLenT));
+        }
+        (ret, None)
     }
 
     pub(super) fn recv_result_after_block(
@@ -1110,10 +1107,13 @@ mod wii_backend {
             Err(error) => return error,
         };
         let mut params = [s as u32, crate::ios_socket_flags::to_ios(flags)];
-        let mut from_out = if from.is_null() {
+        let from_out = if from.is_null() || fromlen.is_null() {
             None
         } else {
-            Some(unsafe { &mut *(from as *mut SockAddrIn) })
+            // Use the caller's original capacity for every block, not the
+            // address length that IOS reports for the first block.
+            let capacity = unsafe { *fromlen } as usize;
+            Some((from.cast::<u8>(), capacity))
         };
 
         let mut total = 0usize;
@@ -1121,12 +1121,10 @@ mod wii_backend {
             let block_len = (total_len - total).min(MAX_RECV_BLOCK);
             let block = message.as_mut_slice(block_len);
             block.fill(0);
-            let received = ioctlv_recvfrom_block(block, &mut params, from_out.as_deref_mut());
-
-            if received >= 0 && !fromlen.is_null() && !from.is_null() {
-                unsafe {
-                    *fromlen = (*(from as *const SockAddr)).sa_len as SockLenT;
-                }
+            let (received, address_length) =
+                ioctlv_recvfrom_block(block, &mut params, from_out);
+            if let Some(length) = address_length {
+                unsafe { *fromlen = length };
             }
 
             match recv_result_after_block(total, block_len, received) {
