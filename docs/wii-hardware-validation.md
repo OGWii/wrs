@@ -45,6 +45,15 @@ WIP1 progress record there. Full PNG, XFB, and WIR2 files stay in each local
 report, copy its compact JSON into `hardware-evidence/`, and then update the
 register. Do not reuse an older run ID after changing the DOL.
 
+## AHBPROT status reads
+
+On Wii, `ogc_system::has_ahbprot()` reads the read-only status
+register through the uncached CPU address. An HBC status request in
+Dolphin exposed a fault when the SDK instead used the physical address.
+With the correction, the same HBC status operation replied on the
+physical Wii and the control session remained usable. This validates
+the read path, not a change to protection state or an IOS reload.
+
 ## Capture the physical Wii video output
 
 Build the EasyCap Studio checkout and add its `target/release` directory to

@@ -969,10 +969,16 @@ pub fn get_arena1_size() -> u32 {
 pub fn has_ahbprot() -> bool {
     #[cfg(all(target_arch = "powerpc", not(gamecube)))]
     {
-        // SAFETY: This is the documented Wii IPC AHBPROT status register.
-        unsafe {
-            ahbprot_register_grants_access(core::ptr::read_volatile(0x0D80_0064 as *const u32))
-        }
+        // C libogc's read32 maps the physical register through the uncached
+        // CPU alias before reading it. A direct physical pointer can fault.
+        const AHBPROT_STATUS: u32 = SYS_BASE_UNCACHED | 0x0D80_0064;
+        // SAFETY: The Wii's uncached IPC MMIO mapping exposes this register.
+        let value = unsafe {
+            let value = core::ptr::read_volatile(AHBPROT_STATUS as *const u32);
+            core::arch::asm!("sync", options(nostack, preserves_flags));
+            value
+        };
+        ahbprot_register_grants_access(value)
     }
     #[cfg(any(not(target_arch = "powerpc"), gamecube))]
     {
