@@ -865,7 +865,8 @@ pub fn console_blit_rgba(
                     if screen_x < left || screen_x >= right {
                         continue;
                     }
-                    let source_x = (((screen_x - origin) as i32 - x) as usize) * source_width / width;
+                    let source_x =
+                        (((screen_x - origin) as i32 - x) as usize) * source_width / width;
                     let source = (source_y * source_width + source_x) * 4;
                     let alpha = u32::from(rgba[source + 3]);
                     if alpha == 0 {
@@ -980,8 +981,8 @@ pub unsafe fn console_init_ex(
     con_height: i32,
 ) -> Result<(), i32> {
     unsafe {
-        set_post_retrace_callback(None);
         if rmode.is_null() {
+            set_post_retrace_callback(None);
             if !CONSOLE_BUFFER.is_null() {
                 free_console_buffer(
                     CONSOLE_BUFFER.cast(),
@@ -993,6 +994,7 @@ pub unsafe fn console_init_ex(
         }
         let (width, height) =
             console_dimensions(&*rmode, con_x_origin, con_y_origin, con_width, con_height)?;
+        set_post_retrace_callback(None);
         let size = (width as usize)
             .saturating_mul(height as usize)
             .saturating_mul(VI_DISPLAY_PIX_SZ);
@@ -1052,6 +1054,11 @@ pub unsafe fn console_init_framebuffer(
     con_height: i32,
 ) -> Result<(), i32> {
     unsafe {
+        if rmode.is_null() || framebuffer.is_null() {
+            return Err(-1);
+        }
+        let (width, height) =
+            console_dimensions(&*rmode, con_x_origin, con_y_origin, con_width, con_height)?;
         set_post_retrace_callback(None);
         if !CONSOLE_BUFFER.is_null() {
             free_console_buffer(
@@ -1060,11 +1067,6 @@ pub unsafe fn console_init_framebuffer(
             );
             CONSOLE_BUFFER = null_mut();
         }
-        if rmode.is_null() || framebuffer.is_null() {
-            return Err(-1);
-        }
-        let (width, height) =
-            console_dimensions(&*rmode, con_x_origin, con_y_origin, con_width, con_height)?;
         set_default_console(
             framebuffer,
             con_x_origin,
