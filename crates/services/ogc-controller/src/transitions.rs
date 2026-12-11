@@ -83,22 +83,19 @@ impl<const N: usize> RawButtonTransitions<N> {
             ..crate::ControllerState::empty()
         };
         self.transitions.sample(index, state)?;
-        if let Some(state) = self.transitions.take(index) {
-            return Ok(RawButtonFrame {
-                held: state.buttons.bits(),
-                down: state.buttons_down.bits(),
-                up: state.buttons_up.bits(),
-            });
+        // Replacement produces both a reset for the old source and a live
+        // sample for the new one. Drain both into this slot's single frame.
+        let mut frame = RawButtonFrame::default();
+        if let Some(reset) = self.transitions.take_reset(index) {
+            frame.down = reset.state.buttons_down.bits();
+            frame.up = reset.state.buttons_up.bits();
         }
-        Ok(self
-            .transitions
-            .take_reset(index)
-            .map(|reset| RawButtonFrame {
-                held: 0,
-                down: reset.state.buttons_down.bits(),
-                up: reset.state.buttons_up.bits(),
-            })
-            .unwrap_or_default())
+        if let Some(state) = self.transitions.take(index) {
+            frame.held = state.buttons.bits();
+            frame.down |= state.buttons_down.bits();
+            frame.up |= state.buttons_up.bits();
+        }
+        Ok(frame)
     }
 }
 
@@ -317,6 +314,27 @@ mod tests {
             ..ControllerState::empty()
         }
     }
+
+    #[test]
+    fn raw_slot_replacement_releases_each_source_once() {
+        let mut raw = RawButtonTransitions::<1>::new();
+        let sample = |i, connected, held| RawButtonSample {
+            source: ControllerSource::BluetoothHid(i),
+            connected,
+            held,
+            down: held,
+            up: 0,
+        };
+        raw.sample(0, sample(0, true, 1)).unwrap();
+        let replacement = raw.sample(0, sample(1, true, 2)).unwrap();
+        assert_eq!(
+            raw.sample(0, sample(1, false, 0)),
+            Ok(RawButtonFrame { up: 2, ..RawButtonFrame::default() })
+        );
+        assert_eq!(replacement, RawButtonFrame { held: 2, down: 0, up: 1 });
+        assert_eq!(raw.sample(0, sample(1, false, 0)), Ok(RawButtonFrame::default()));
+    }
+
     #[test]
     fn identity_tracks_disconnect_reconnect_and_invalid_slots() {
         let mut input = InputTransitions::<1>::new();
