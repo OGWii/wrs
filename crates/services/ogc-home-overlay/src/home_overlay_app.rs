@@ -665,7 +665,11 @@ impl AppHomeOverlay {
                         return Ok(FrameAction::None);
                     }
                     self.confirm = None;
-                    return self.control.request(request).map(FrameAction::Perform);
+                    return Ok(match self.control.request(request)? {
+                        // Close completes locally and has no pending host operation.
+                        Request::Close => FrameAction::None,
+                        pending => FrameAction::Perform(pending),
+                    });
                 }
             }
             None => {}

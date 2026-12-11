@@ -251,6 +251,28 @@ mod tests {
     }
 
     #[test]
+    fn resume_slot_closes_locally_without_dispatching_a_host_action() {
+        for (index, direction) in [(0, Key::Left), (1, Key::Right)] {
+            let mut session = HomeOverlaySession::default();
+            let mut host = FakeHost::new();
+            assert!(session.set_slot(
+                index,
+                Some(Slot {
+                    label: "Resume",
+                    request: Request::Close,
+                }),
+            ));
+            session.open_programmatically().unwrap();
+            session.frame(&mut host, &frame_with(&[direction], &[])).unwrap();
+            host.events.clear();
+            assert_eq!(session.frame(&mut host, &frame_with(&[Key::Confirm], &[])), Ok(()));
+            assert!(!session.is_open());
+            assert!(host.events.is_empty());
+            session.open_programmatically().unwrap();
+        }
+    }
+
+    #[test]
     fn screenshot_executes_before_overlay_is_drawn() {
         let mut session = HomeOverlaySession::default();
         let mut host = FakeHost::new();
