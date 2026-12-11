@@ -195,7 +195,7 @@ unsafe extern "C" fn task_request(_task: *mut dsp::DspTask) {
 }
 
 unsafe extern "C" fn audio_dma_callback() {
-    let (ptr, callback, paused, ready) = {
+    let (ptr, callback, session) = {
         let mut state = AESND_STATE.lock();
         if !state.initialized || state.stopping {
             return;
@@ -207,22 +207,25 @@ unsafe extern "C" fn audio_dma_callback() {
         } else {
             state.audio_buffer[index].as_mut_ptr()
         };
-        (
-            ptr,
-            audio_callback_for(&state),
-            state.globalpause,
-            state.process.is_ready(),
-        )
+        (ptr, audio_callback_for(&state), state.session)
     };
     if let Some(callback) = callback {
         unsafe { callback.invoke(ptr.cast(), SND_BUFFERSIZE) };
     }
-    // CPU callback writes must reach RAM before AI DMA. DSP output is already
-    // in RAM; invalidation in task_request prevents stale CPU data overwrites.
-    unsafe { dc_flush_range(ptr.cast(), SND_BUFFERSIZE) };
-    ogc_audio::init_dma(ptr as usize as u32, SND_BUFFERSIZE);
-    if paused || !ready {
-        return;
+    {
+        // The callback can pause, resume or begin teardown. Publish only
+        // this session's buffer and use the post-callback dispatch state.
+        let state = AESND_STATE.lock();
+        if !state.initialized || state.stopping || state.session != session {
+            return;
+        }
+        // CPU callback writes must reach RAM before AI DMA. DSP output is already
+        // in RAM; invalidation in task_request prevents stale CPU data overwrites.
+        unsafe { dc_flush_range(ptr.cast(), SND_BUFFERSIZE) };
+        ogc_audio::init_dma(ptr as usize as u32, SND_BUFFERSIZE);
+        if state.globalpause || !state.process.is_ready() {
+            return;
+        }
     }
     if select_voice(0).is_none() {
         let mut state = AESND_STATE.lock();
