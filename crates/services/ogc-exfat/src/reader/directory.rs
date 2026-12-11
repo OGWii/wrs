@@ -39,6 +39,22 @@ pub(crate) enum Record {
 pub(crate) fn next_record(
     read: &mut impl FnMut() -> Result<Option<Slot>, Error>,
 ) -> Result<Option<Record>, Error> {
+    scan_record(read, false, true)
+}
+
+/// A delete preflight must not silently skip an unknown in-use record.
+pub(crate) fn next_removal_record(
+    read: &mut impl FnMut() -> Result<Option<Slot>, Error>,
+    at_root: bool,
+) -> Result<Option<Record>, Error> {
+    scan_record(read, true, at_root)
+}
+
+fn scan_record(
+    read: &mut impl FnMut() -> Result<Option<Slot>, Error>,
+    strict: bool,
+    at_root: bool,
+) -> Result<Option<Record>, Error> {
     while let Some(entry) = read()? {
         let record = match entry[0] {
             0 => return Ok(None),
@@ -50,8 +66,9 @@ pub(crate) fn next_record(
                 Record::Bitmap(metadata_stream(&entry))
             }
             0x82 => Record::Upcase(metadata_stream(&entry), le32(&entry, 4)),
-            0x83 if entry[1] <= 11 => continue,
+            0x83 if entry[1] <= 11 && at_root => continue,
             0x85 => Record::File(file_entry(entry, read)?),
+            0x83 | 0xa0..=0xbf if strict => return Err(Error::Unsupported),
             0xa0..=0xbf => {
                 for _ in 0..entry[1] {
                     if required(read)?[0] & 0xc0 != 0xc0 {

@@ -298,6 +298,17 @@ impl Volume {
         })
     }
 
+    /// Delete a directory and its descendants on a validated writable volume.
+    /// The root is not removable. A write failure can leave the volume dirty.
+    /// Independent handles are invalidated when the directory tree changes.
+    pub fn remove_directory_tree(&mut self, path: &str) -> Result<(), Error> {
+        let result = self.mounted.remove_directory_tree(path);
+        if result.is_ok() || self.mounted.write_blocked {
+            self.identity = next_volume_id();
+        }
+        result
+    }
+
     /// Move a handle to an absolute byte offset.
     pub fn seek_handle(&self, handle: &mut ReadHandle, position: u64) -> Result<(), Error> {
         self.check_handle(handle.identity)?;

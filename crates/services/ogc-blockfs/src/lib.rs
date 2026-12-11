@@ -499,6 +499,20 @@ pub fn stat(path: &str) -> Result<FileInfo, Error> {
     mount.volume.stat(path).map_err(Error::Exfat)
 }
 
+/// Remove a directory tree while no file or directory cursor is outstanding.
+pub fn remove_directory_tree(path: &str) -> Result<(), Error> {
+    let mut slot = MOUNT.lock();
+    let mount = slot.as_mut().ok_or(Error::NotMounted)?;
+    ensure_online(mount)?;
+    if mount.read_only {
+        return Err(Error::ReadOnly);
+    }
+    if mount.open_handles != 0 {
+        return Err(Error::Busy);
+    }
+    mount.volume.remove_directory_tree(path).map_err(Error::Exfat)
+}
+
 /// Open an exFAT file for reading.
 pub fn open(path: &str) -> Result<File, Error> {
     open_with_flags(path, ogc_sysbase::O_RDONLY)

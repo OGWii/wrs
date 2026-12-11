@@ -5,7 +5,7 @@ use alloc::{vec, vec::Vec};
 use crate::Error;
 
 use super::{
-    directory::{Entry, Record, new_file_set, next_record, valid_name},
+    directory::{Entry, Record, new_file_set, next_record, next_removal_record, valid_name},
     metadata::{MAX_UPCASE_BYTES, Upcase, check_bits},
     partition::{Mode, locate},
     stream::{Cursor, Data, Stream, WriteSector},
@@ -16,6 +16,7 @@ pub(crate) struct Mounted<R, W = WriteSector> {
     pub(crate) root: Stream,
     pub(crate) upcase: Upcase,
     bitmap: Stream,
+    upcase_stream: Stream,
     allocation_hint: u32,
     pub(crate) write_blocked: bool,
 }
@@ -108,12 +109,14 @@ where
         if size != bytes.len() {
             return Err(Error::Corrupt);
         }
+        let upcase_stream = upcase;
         let upcase = Upcase::parse(&bytes, checksum)?;
         Ok(Self {
             data,
             root,
             upcase,
             bitmap,
+            upcase_stream,
             allocation_hint: 2,
             write_blocked: false,
         })
@@ -168,7 +171,16 @@ where
         walk: &mut Directory,
         at_root: bool,
     ) -> Result<Option<Entry>, Error> {
-        while let Some(record) = walk.next(&mut self.data)? {
+        self.next_file_with_policy(walk, at_root, false)
+    }
+
+    fn next_file_with_policy(
+        &mut self,
+        walk: &mut Directory,
+        at_root: bool,
+        removing: bool,
+    ) -> Result<Option<Entry>, Error> {
+        while let Some(record) = walk.next_with_policy(&mut self.data, removing, at_root)? {
             match record {
                 Record::File(mut entry) => {
                     if self.upcase.hash(entry.name.iter().copied()) != entry.name_hash {
@@ -436,6 +448,122 @@ where
         entry.stream = stream;
         if new_count < old_count {
             self.release_clusters(old, new_count, old_count)?;
+        }
+        self.set_volume_dirty(false)?;
+        self.write_blocked = false;
+        Ok(())
+    }
+
+    /// Remove a directory tree only after validating all live allocations.
+    /// Publish inactive directory records before releasing their clusters.
+    pub(crate) fn remove_directory_tree(&mut self, path: &str) -> Result<(), Error> {
+        const MAX_ENTRIES: usize = 16_384;
+        const MAX_RANGES: usize = 65_536;
+        const MAX_DEPTH: usize = 64;
+        if !self.data.is_writable() {
+            return Err(Error::ReadOnly);
+        }
+        if self.write_blocked {
+            return Err(Error::Dirty);
+        }
+        let target = self.lookup(path)?;
+        if target.secondary_count == 0 {
+            return Err(Error::InvalidPath);
+        }
+        if !target.directory() {
+            return Err(Error::NotDirectory);
+        }
+        let cluster_bytes =
+            u64::from(self.data.geometry().sectors_per_cluster) * self.data.sector_size() as u64;
+        let mut ranges = Vec::new();
+        let mut collect_range = |first, count| -> Result<(), Error> {
+            if ranges.len() == MAX_RANGES {
+                return Err(Error::Unsupported);
+            }
+            ranges.try_reserve(1).map_err(|_| Error::NoSpace)?;
+            ranges.push((u64::from(first), u64::from(first) + u64::from(count)));
+            Ok(())
+        };
+        for stream in [self.root, self.bitmap, self.upcase_stream] {
+            validate_allocated_with(&mut self.data, self.bitmap, stream, &mut collect_range)?;
+        }
+
+        let mut seen = 0;
+        let mut plan = Vec::new();
+        let mut walk = vec![(Directory::new(self.root), false)];
+        while !walk.is_empty() {
+            let at_root = walk.len() == 1;
+            let (directory, inside) = walk.last_mut().ok_or(Error::Corrupt)?;
+            let Some(entry) = self.next_file_with_policy(directory, at_root, true)? else {
+                walk.pop();
+                continue;
+            };
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return Err(Error::Unsupported);
+            }
+            // Benign vendor secondaries can own their own allocations.
+            // Their layout must not be modified by this writer.
+            if usize::from(entry.secondary_count) != 1 + entry.name.len().div_ceil(15) {
+                return Err(Error::Unsupported);
+            }
+            validate_allocated_with(
+                &mut self.data,
+                self.bitmap,
+                entry.stream,
+                &mut collect_range,
+            )?;
+            let remove = *inside
+                || (entry.parent == target.parent && entry.entry_offset == target.entry_offset);
+            if remove {
+                if entry.readonly() {
+                    return Err(Error::ReadOnly);
+                }
+                plan.try_reserve(1).map_err(|_| Error::NoSpace)?;
+                plan.push((entry.parent, entry.entry_offset, entry.secondary_count, entry.stream));
+            }
+            if entry.directory() {
+                if entry.stream.length == 0 || !entry.stream.length.is_multiple_of(cluster_bytes) {
+                    return Err(Error::Corrupt);
+                }
+                if walk.len() > MAX_DEPTH {
+                    return Err(Error::Unsupported);
+                }
+                walk.try_reserve(1).map_err(|_| Error::NoSpace)?;
+                walk.push((Directory::new(entry.stream), remove));
+            }
+        }
+        if plan.is_empty() {
+            return Err(Error::NotFound);
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|r| r[0].1 > r[1].0) {
+            return Err(Error::Corrupt);
+        }
+
+        self.write_blocked = true;
+        self.set_volume_dirty(true)?;
+        for (parent, offset, secondaries, stream) in plan.into_iter().rev() {
+            // Maximum supported set: one primary, one stream and 17 names.
+            let mut bytes = [0; 19 * 32];
+            let size = (usize::from(secondaries) + 1) * 32;
+            let record = bytes.get_mut(..size).ok_or(Error::Corrupt)?;
+            let mut cursor = Cursor::default();
+            if self.data.read(parent, &mut cursor, offset, record)? != size
+                || record[0] != 0x85 || record[1] != secondaries
+            {
+                return Err(Error::Corrupt);
+            }
+            for slot in record.chunks_exact_mut(32) {
+                slot[0] &= 0x7f;
+            }
+            if self.data.write(parent, &mut cursor, offset, record)? != size {
+                return Err(Error::Io);
+            }
+            let count = stream.length.div_ceil(cluster_bytes);
+            if count != 0 {
+                self.release_clusters(stream, 0, count)?;
+            }
         }
         self.set_volume_dirty(false)?;
         self.write_blocked = false;
@@ -711,7 +839,20 @@ impl Directory {
         R: FnMut(u64, &mut [u8]) -> Result<(), Error>,
         W: FnMut(u64, &[u8]) -> Result<(), Error>,
     {
-        let record = next_record(&mut || {
+        self.next_with_policy(data, false, true)
+    }
+
+    fn next_with_policy<R, W>(
+        &mut self,
+        data: &mut Data<R, W>,
+        removing: bool,
+        at_root: bool,
+    ) -> Result<Option<Record>, Error>
+    where
+        R: FnMut(u64, &mut [u8]) -> Result<(), Error>,
+        W: FnMut(u64, &[u8]) -> Result<(), Error>,
+    {
+        let mut read_slot = || {
             let mut slot = [0; 32];
             let size = data.read(self.stream, &mut self.cursor, self.offset, &mut slot)?;
             if size == 0 {
@@ -722,7 +863,12 @@ impl Directory {
             }
             self.offset += slot.len() as u64;
             Ok(Some(slot))
-        })?;
+        };
+        let record = if removing {
+            next_removal_record(&mut read_slot, at_root)?
+        } else {
+            next_record(&mut read_slot)?
+        };
         if record.is_none() {
             self.offset = self.stream.length;
         }
@@ -739,8 +885,22 @@ where
     R: FnMut(u64, &mut [u8]) -> Result<(), Error>,
     W: FnMut(u64, &[u8]) -> Result<(), Error>,
 {
+    validate_allocated_with(data, bitmap, stream, &mut |_, _| Ok(()))
+}
+
+fn validate_allocated_with<R, W>(
+    data: &mut Data<R, W>,
+    bitmap: Stream,
+    stream: Stream,
+    record_range: &mut impl FnMut(u32, u32) -> Result<(), Error>,
+) -> Result<(), Error>
+where
+    R: FnMut(u64, &mut [u8]) -> Result<(), Error>,
+    W: FnMut(u64, &[u8]) -> Result<(), Error>,
+{
     let mut cursor = Cursor::default();
     data.validate(stream, |data, first, count| {
+        record_range(first, count)?;
         let mut bit = u64::from(first - 2);
         let end = bit + u64::from(count);
         let mut bytes = [0; 128];
@@ -798,6 +958,167 @@ mod tests {
         image[58][256..260].copy_from_slice(&[0xff, 0xff, 0x80, 0xff]);
         image[59][..12].copy_from_slice(b"hello world!");
         Rc::new(RefCell::new(image))
+    }
+
+    fn add_delete_fixture_entry(
+        image: &mut [[u8; 512]],
+        parent: usize,
+        offset: usize,
+        name: &str,
+        stream: Stream,
+        attrs: u16,
+    ) {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        let upcase = Upcase::parse(&image[58][..260], 0xd88e_3a8c).unwrap();
+        let mut record = new_file_set(&name, upcase.hash(name.iter().copied())).unwrap();
+        record[4..6].copy_from_slice(&attrs.to_le_bytes());
+        super::super::directory::update_file_set(&mut record, stream).unwrap();
+        image[parent][offset..offset + record.len()].copy_from_slice(&record);
+    }
+
+    fn app_delete_fixture(attrs: u16, alias: bool) -> Rc<RefCell<Vec<[u8; 512]>>> {
+        let fixture = writable_image();
+        {
+            let mut image = fixture.borrow_mut();
+            image[57][0] |= 0xf0;
+            image[57][1] |= 1;
+            add_delete_fixture_entry(&mut image, 56, 160, "apps", Stream::new(6, 512, 512, true), 0x10);
+            add_delete_fixture_entry(&mut image, 60, 0, "remove", Stream::new(7, 512, 512, true), 0x10);
+            add_delete_fixture_entry(&mut image, 60, 96, "keep",
+                Stream::new(if alias { 7 } else { 8 }, 512, 512, true), 0x10);
+            add_delete_fixture_entry(&mut image, 61, 0, "nested", Stream::new(9, 512, 512, true), 0x10);
+            add_delete_fixture_entry(&mut image, 63, 0, "data.bin", Stream::new(10, 4, 4, true), attrs);
+            image[64][..4].copy_from_slice(b"gone");
+        }
+        fixture
+    }
+
+    #[test]
+    fn deletion_removes_a_nested_tree_and_releases_only_its_clusters() {
+        let image = app_delete_fixture(0x20, false);
+        let read = read_fixture(image.clone());
+        let write = write_fixture(image.clone(), None);
+        let mut m = Mounted::open_writable(4096, 512, read, write).unwrap();
+        assert_eq!(m.remove_directory_tree("/"), Err(Error::InvalidPath));
+        assert_eq!(m.remove_directory_tree("/a.txt"), Err(Error::NotDirectory));
+        m.remove_directory_tree("APPS/REMOVE").unwrap();
+        let bytes = image.borrow();
+        assert_eq!(bytes[60][0], 0x05);
+        assert_eq!(bytes[60][32], 0x40);
+        assert_eq!(bytes[60][64], 0x41);
+        for cluster in 2..=10 {
+            let index = cluster - 2;
+            assert_eq!(
+                bytes[57][index / 8] & (1 << index % 8) != 0,
+                !matches!(cluster, 7 | 9 | 10),
+            );
+        }
+        drop(bytes);
+        drop(m);
+        let mut m = Mounted::open_writable(
+            4096, 512, read_fixture(image.clone()), write_fixture(image, None),
+        ).unwrap();
+        assert!(matches!(m.lookup("/apps/remove"), Err(Error::NotFound)));
+        assert!(m.lookup("/apps/keep").unwrap().directory());
+        let keep = m.lookup("/a.txt").unwrap();
+        let mut contents = [0; 12];
+        assert_eq!(m.data.read(keep.stream, &mut Cursor::default(), 0, &mut contents), Ok(12));
+        assert_eq!(&contents, b"hello world!");
+        assert_eq!(m.remove_directory_tree("/apps/remove"), Err(Error::NotFound));
+    }
+
+    #[test]
+    fn delete_preflight_does_not_write_on_alias_or_read_only_child() {
+        for (attrs, alias, error) in [(0x21, false, Error::ReadOnly), (0x20, true, Error::Corrupt)] {
+            let image = app_delete_fixture(attrs, alias);
+            let before = image.borrow().clone();
+            let mut m = Mounted::open_writable(
+                4096, 512, read_fixture(image.clone()), write_fixture(image.clone(), None),
+            ).unwrap();
+            assert_eq!(m.remove_directory_tree("apps/remove"), Err(error));
+            assert!(!m.write_blocked);
+            assert!(*image.borrow() == before);
+        }
+    }
+
+    #[test]
+    fn interrupted_tree_delete_leaves_the_mount_dirty_and_blocks_further_writes() {
+        let mut completed = false;
+        for fail_at in 0..32 {
+            let image = app_delete_fixture(0x20, false);
+            let count = Rc::new(core::cell::Cell::new(0));
+            let mut m = Mounted::open_writable(4096, 512, read_fixture(image.clone()), {
+                let image = image.clone();
+                let count = count.clone();
+                move |lba, data: &[u8]| {
+                    let n = count.get();
+                    count.set(n + 1);
+                    if n == fail_at {
+                        return Err(Error::Io);
+                    }
+                    image.borrow_mut()[lba as usize].copy_from_slice(data);
+                    Ok(())
+                }
+            }).unwrap();
+            match m.remove_directory_tree("/apps/remove") {
+                Ok(()) => { completed = true; break; }
+                Err(error) => assert_eq!(error, Error::Io),
+            }
+            assert_eq!(m.remove_directory_tree("/apps/keep"), Err(Error::Dirty));
+            if fail_at != 0 {
+                assert!(matches!(
+                    Mounted::open_writable(
+                        4096, 512, read_fixture(image.clone()), write_fixture(image.clone(), None),
+                    ),
+                    Err(Error::Dirty)
+                ));
+            }
+            assert_eq!(image.borrow()[60][96], 0x85);
+            assert_eq!(image.borrow()[57][0] & (1 << 6), 1 << 6);
+        }
+        assert!(completed);
+    }
+
+    #[test]
+    #[ignore = "requires the independently formatted disposable exFAT deletion image"]
+    fn independently_formatted_image_tree_delete() {
+        use std::{
+            env, fs::OpenOptions, io::{Read, Seek, SeekFrom, Write},
+        };
+        let path = env::var_os("OGC_EXFAT_DELETE_IMAGE").expect("disposable image required");
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        let image = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let count = image.metadata().unwrap().len() / 512;
+        let mut writer = image.try_clone().unwrap();
+        let mut reader = image.try_clone().unwrap();
+        let mut volume = crate::Volume::mount_writable_with_io(
+            count, 512,
+            move |lba, out| {
+                reader.seek(SeekFrom::Start(u64::from(lba) * 512)).map_err(|_| Error::Io)?;
+                reader.read_exact(out).map_err(|_| Error::Io)
+            },
+            move |lba, bytes| {
+                writer.seek(SeekFrom::Start(u64::from(lba) * 512)).map_err(|_| Error::Io)?;
+                writer.write_all(bytes).map_err(|_| Error::Io)
+            },
+        ).unwrap();
+        assert!(volume.stat("/apps/delete/nested/payload.bin").unwrap().size > 4096);
+        assert!(volume.stat("/apps/keep/sentinel.txt").is_ok());
+        let mut old = volume.open_handle("/apps/delete/nested/payload.bin").unwrap();
+        volume.remove_directory_tree("/apps/delete").unwrap();
+        assert_eq!(volume.read_handle(&mut old, &mut [0]), Err(Error::InvalidHandle));
+        drop(volume);
+        image.sync_all().unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let mut volume = crate::Volume::mount_with_reader(count, 512, move |lba, _, out| {
+            reader.seek(SeekFrom::Start(u64::from(lba) * 512)).map_err(|_| Error::Io)?;
+            reader.read_exact(out).map_err(|_| Error::Io)
+        }).unwrap();
+        assert!(matches!(volume.stat("/apps/delete"), Err(Error::NotFound)));
+        let mut kept = volume.open("/apps/keep/sentinel.txt").unwrap();
+        let mut output = [0; 32];
+        let size = kept.read(&mut output).unwrap();
+        assert_eq!(&output[..size], b"keep this file");
     }
 
     fn read_fixture(
