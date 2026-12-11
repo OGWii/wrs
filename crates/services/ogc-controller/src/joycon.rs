@@ -2,7 +2,8 @@
 use crate::{Buttons, ControllerKind, ControllerSource, ControllerState, RosterPlayer};
 
 pub(crate) fn single_chord(state: ControllerState) -> bool {
-    state.connected && state.buttons.contains(Buttons::SL | Buttons::SR)
+    let rails = Buttons::SL | Buttons::SR;
+    state.connected && (state.buttons & rails) == rails
 }
 
 pub(crate) fn join_chord(
@@ -86,6 +87,18 @@ mod tests {
             buttons,
             connected: true,
             ..ControllerState::empty()
+        }
+    }
+
+    #[test]
+    fn single_grip_requires_both_rails_on_one_connected_half() {
+        for kind in [ControllerKind::JoyConLeft, ControllerKind::JoyConRight] {
+            assert!(!single_chord(half(kind, Buttons::empty())));
+            assert!(!single_chord(half(kind, Buttons::SL)));
+            assert!(!single_chord(half(kind, Buttons::SR)));
+            let chord = half(kind, Buttons::SL | Buttons::SR);
+            assert!(single_chord(chord));
+            assert!(!single_chord(ControllerState { connected: false, ..chord }));
         }
     }
 
