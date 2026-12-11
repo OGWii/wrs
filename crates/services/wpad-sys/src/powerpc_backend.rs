@@ -2058,6 +2058,22 @@ fn now_ms() -> u64 {
 pub(crate) fn bluetooth_diagnostics() -> bt::HostDiagnostics {
     with_host(|host| host.diagnostics()).unwrap_or_else(|| bt::HidHost::new().diagnostics())
 }
+pub(crate) fn set_joycon_peer_auth_probe(peer_first: bool) -> bool {
+    with_host(|host| host.set_joycon_peer_auth_probe(peer_first)) == Some(true)
+}
+
+pub(crate) fn set_joycon_peripheral_probe(peripheral: bool) -> bool {
+    with_host(|host| host.set_joycon_peripheral_probe(peripheral)) == Some(true)
+}
+
+pub(crate) fn bluetooth_switch_idle_seconds() -> Option<u32> {
+    with_host(|host| host.switch_idle_seconds())
+}
+
+pub(crate) fn set_bluetooth_switch_idle_seconds(seconds: u32) -> bool {
+    with_host(|host| host.set_switch_idle_seconds(seconds, now_ms())).is_some()
+}
+
 pub(crate) fn bluetooth_switch_calibration(slot: usize) -> Option<bt::switch::SwitchCalibration> {
     with_host(|host| host.switch_calibration(slot)).flatten()
 }
@@ -2081,6 +2097,12 @@ fn with_current_hid_link<T>(
         (state.connected && state.generation == generation && state.handle == handle)
             .then(|| submit(host, state))
     }).flatten()
+}
+pub(crate) fn bluetooth_disconnect_bonded_joycon(
+    slot: usize, generation: u32, handle: u16,
+) -> Result<(), bt::Failure> {
+    with_current_hid_link(slot, generation, handle, |host, _| host.disconnect_bonded_joycon(slot))
+        .ok_or(bt::Failure::Protocol)?
 }
 pub(crate) fn bluetooth_switch_player_lights(slot: usize, generation: u32, handle: u16, mask: u8) -> bool {
     with_current_hid_link(slot, generation, handle, |host, _| host.set_switch_player_lights(slot, handle, mask)).unwrap_or(false)

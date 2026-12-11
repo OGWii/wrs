@@ -85,6 +85,30 @@ pub fn bluetooth_diagnostics() -> ogc_bt_sync::HostDiagnostics {
         ogc_bt_sync::HidHost::new().diagnostics()
     }
 }
+/// Select the optional bonded Joy-Con peer-first authentication diagnostic.
+#[cfg(target_arch = "powerpc")]
+pub fn set_joycon_peer_auth_probe(peer_first: bool) -> bool {
+    powerpc_backend::set_joycon_peer_auth_probe(peer_first)
+}
+
+/// Select the optional bonded Joy-Con reconnect role for this session.
+#[cfg(target_arch = "powerpc")]
+pub fn set_joycon_peripheral_probe(peripheral: bool) -> bool {
+    powerpc_backend::set_joycon_peripheral_probe(peripheral)
+}
+
+/// Read the session's Bluetooth Switch-family idle timeout.
+#[cfg(target_arch = "powerpc")]
+pub fn bluetooth_switch_idle_seconds() -> Option<u32> {
+    powerpc_backend::bluetooth_switch_idle_seconds()
+}
+
+/// Apply a Switch-family idle timeout. Zero disables automatic disconnect.
+#[cfg(target_arch = "powerpc")]
+pub fn set_bluetooth_switch_idle_seconds(seconds: u32) -> bool {
+    powerpc_backend::set_bluetooth_switch_idle_seconds(seconds)
+}
+
 /// Read validated calibration from the active Switch HID connection.
 /// Returns no calibration until setup completes, or after the link closes.
 #[cfg(target_arch = "powerpc")]
@@ -95,6 +119,13 @@ pub fn bluetooth_switch_calibration(slot: usize) -> Option<ogc_bt_sync::switch::
 #[cfg(target_arch = "powerpc")]
 pub fn bluetooth_switch_colors(slot: usize, generation: u32, handle: u16) -> Option<ogc_bt_sync::switch::SwitchColors> {
     powerpc_backend::bluetooth_switch_colors(slot, generation, handle)
+}
+/// Submit a disconnect only for the exact live Joy-Con with a session bond.
+#[cfg(target_arch = "powerpc")]
+pub fn bluetooth_disconnect_bonded_joycon(
+    slot: usize, generation: u32, handle: u16,
+) -> Result<(), ogc_bt_sync::Failure> {
+    powerpc_backend::bluetooth_disconnect_bonded_joycon(slot, generation, handle)
 }
 /// Submit player lights only for the still-current, fully initialized Switch link.
 #[cfg(target_arch = "powerpc")]

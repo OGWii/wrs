@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+joycon-record-readback-probe = ["joycon-scoped-startup-probe", "ogc-controller-protocol/joycon-record-readback-probe"]
+joycon-live-auth-probe = ["joycon-scoped-startup-probe"]
+joycon-scoped-startup-probe = ["joycon-reconnect-probe", "native-radio-diagnostics"]
 joycon-reconnect-probe = []
 native-radio-diagnostics = []
 

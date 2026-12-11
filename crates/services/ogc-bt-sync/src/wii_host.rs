@@ -66,6 +66,22 @@ impl WiiHidHost {
         self.protocol.switch_colors(slot, handle, peer)
     }
 
+    pub fn set_joycon_peer_auth_probe(&mut self, peer_first: bool) -> bool {
+        self.protocol.set_joycon_peer_auth_probe(peer_first)
+    }
+
+    pub fn set_joycon_peripheral_probe(&mut self, peripheral: bool) -> bool {
+        self.protocol.set_joycon_peripheral_probe(peripheral)
+    }
+
+    pub fn set_switch_idle_seconds(&mut self, seconds: u32, now: u64) {
+        self.protocol.set_switch_idle_seconds(seconds, now);
+    }
+
+    pub fn switch_idle_seconds(&self) -> u32 {
+        self.protocol.switch_idle_seconds()
+    }
+
     pub fn switch_calibration(&self, slot: usize) -> Option<switch::SwitchCalibration> {
         self.protocol.switch_calibration(slot)
     }
@@ -138,6 +154,10 @@ impl WiiHidHost {
     pub fn send_report(&mut self, slot: usize, report: &[u8]) -> bool {
         self.protocol.send_report(slot, report)
     }
+    pub fn disconnect_bonded_joycon(&mut self, slot: usize) -> core::result::Result<(), crate::Failure> {
+        self.protocol.disconnect_bonded_joycon(slot)
+    }
+
     pub fn disconnect(&mut self, slot: usize) {
         self.protocol.disconnect(slot);
     }

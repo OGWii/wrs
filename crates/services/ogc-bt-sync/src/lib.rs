@@ -7,6 +7,8 @@ extern crate alloc;
 mod request;
 pub use request::TransferRequest;
 
+#[cfg(feature = "joycon-scoped-startup-probe")]
+mod retention_fixture;
 mod hid_host;
 pub use hid_host::*;
 

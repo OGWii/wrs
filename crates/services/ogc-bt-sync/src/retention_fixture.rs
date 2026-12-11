@@ -1,0 +1,6 @@
+//! Public synthetic value used only by opt-in probes.
+// A synthetic locally administered address and a deliberately public test
+// value. Never derived from, or used to pair with, any physical controller.
+pub const PROBE_ADDRESS: [u8; 6] = [0x4b, 0xc7, 0xa2, 0x91, 0x6d, 0x02];
+pub const PROBE_KEY: [u8; 16] = [0x97, 0x70, 0x2d, 0x48, 0x63, 0xa1, 0x2c, 0x61,
+                       0xba, 0x14, 0x35, 0x95, 0x56, 0x8a, 0xa4, 0xed];
