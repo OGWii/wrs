@@ -80,3 +80,17 @@ mod tests {
 #[cfg(test)]
 #[path = "../../../crates/hardware/ogc-video-sys/src/encoder_plan.rs"]
 mod encoder_plan;
+
+#[cfg(test)]
+#[path = "../../../crates/hardware/ogc-video/src/xfb_color.rs"]
+mod xfb_color;
+
+#[test]
+fn padded_xfb_pitch_matches_field_addresses() {
+    use framebuffer_state::{encode_field_registers, xfb_stride_bytes};
+    assert_eq!(xfb_stride_bytes(2), 32);
+    assert_eq!(xfb_stride_bytes(632), 1280);
+    assert_eq!(xfb_stride_bytes(640), 1280);
+    let fields = encode_field_registers(0x2000, 0, 632, 0, 0, true);
+    assert_eq!(u32::from(fields[1].1 - fields[0].1), xfb_stride_bytes(632));
+}

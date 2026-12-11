@@ -5,6 +5,7 @@ mod framebuffer_state;
 mod platform_timing;
 mod retrace_wait;
 
+pub use framebuffer_state::xfb_stride_bytes;
 use framebuffer_state::{
     adjusted_display_y_origin, can_apply_flushed_mode_change, framebuffer_to_latch,
     framebuffer_to_publish, line_from_half_line, next_field_after_current, ordered_fields,
@@ -273,11 +274,11 @@ unsafe fn apply_horizontal_regs(rmode: &GxrModeObj) {
 #[cfg(target_arch = "powerpc")]
 unsafe fn apply_picture_config(rmode: &GxrModeObj) {
     unsafe {
-        let word_per_line = (rmode.fb_width.wrapping_add(15)) / 16;
+        let word_per_line = xfb_stride_bytes(rmode.fb_width) / 32;
         let pan_size_x = rmode.fb_width as u32;
         let three_d = (rmode.vi_tv_mode & 3) == 3;
         let pan_size_x = if three_d { pan_size_x << 1 } else { pan_size_x };
-        let mut std = word_per_line as u32;
+        let mut std = word_per_line;
         if rmode.xfb_mode == VI_XFBMODE_DF {
             std <<= 1;
         }
@@ -934,9 +935,8 @@ pub unsafe fn get_frame_buffer_size(rmode: *mut GxrModeObj) -> u32 {
         if rmode.is_null() {
             return 0;
         }
-        let width = ((*rmode).fb_width.wrapping_add(15)) & !15;
         let height = (*rmode).xfb_height as u32 + if (*rmode).aa != 0 { 4 } else { 0 };
-        width as u32 * height * 2
+        xfb_stride_bytes((*rmode).fb_width) * height
     }
 }
 

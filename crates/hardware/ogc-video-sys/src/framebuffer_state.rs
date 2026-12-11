@@ -67,6 +67,11 @@ pub(super) fn ordered_fields<T>(odd_origin: bool, top: T, bottom: T) -> [T; 2] {
     }
 }
 
+/// YCbCr XFB rows contain whole 32-byte groups of 16 pixels.
+pub const fn xfb_stride_bytes(width: u16) -> u32 {
+    (width as u32).div_ceil(16) * 32
+}
+
 pub(super) fn encode_field_registers(
     left: u32,
     right: u32,
@@ -75,7 +80,7 @@ pub(super) fn encode_field_registers(
     y_origin: u16,
     double_field: bool,
 ) -> [(u16, u16); 4] {
-    let stride = u32::from(width).div_ceil(16) << 5;
+    let stride = xfb_stride_bytes(width);
     let odd = adjusted_display_y_origin(mode, y_origin) & 1 != 0;
     let fields = |top: u32| {
         ordered_fields(

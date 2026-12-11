@@ -418,9 +418,8 @@ pub unsafe fn get_frame_buffer_size(rmode: *mut GxrModeObj) -> u32 {
                 0
             } else {
                 unsafe {
-                    let width = ((*rmode).fb_width.wrapping_add(15)) & !15;
                     let height = (*rmode).xfb_height as u32 + if (*rmode).aa != 0 { 4 } else { 0 };
-                    width as u32 * height * 2
+                    sys::xfb_stride_bytes((*rmode).fb_width) * height
                 }
             }
         }
@@ -817,7 +816,11 @@ pub fn console_blit_rgba(
             return Err(-1);
         }
         let console = &*CURRENT_CONSOLE_PTR;
-        if console.destbuffer.is_null() || console.con_stride <= 0 || console.tgt_stride <= 0 {
+        if console.destbuffer.is_null()
+            || console.con_stride <= 0
+            || console.tgt_stride <= 0
+            || console.target_y < 0
+        {
             return Err(-1);
         }
         let left = x.max(0) as usize;
@@ -830,28 +833,27 @@ pub fn console_blit_rgba(
 
         // The software console has a compact row stride. Direct consoles use
         // the XFB stride and origin instead.
-        let (framebuffer, stride) = if !CONSOLE_BUFFER.is_null() {
-            (CONSOLE_BUFFER, console.con_stride as usize)
+        let (framebuffer, stride, origin) = if !CONSOLE_BUFFER.is_null() {
+            (CONSOLE_BUFFER, console.con_stride as usize, 0)
         } else {
             (
                 offset_by_pixels(
                     console.destbuffer.cast(),
                     console.target_y,
                     console.tgt_stride,
-                    console.target_x,
+                    0,
                 ),
                 console.tgt_stride as usize,
+                usize::try_from(console.target_x).map_err(|_| -1)?,
             )
         };
-
-        let pair_start = left & !1;
-        let pair_end = (right + 1) & !1;
+        // Y0/Cb and Y1/Cr belong to physical pixel pairs, not local coordinates.
+        let left = origin + left;
+        let right = origin + right;
+        let pairs = xfb_color::physical_pairs(left, right, stride).ok_or(-1)?;
         for py in top..bottom {
             let source_y = ((py as i32 - y) as usize) * source_height / height;
-            for pair_x in (pair_start..pair_end).step_by(2) {
-                if pair_x + 1 >= console.con_xres as usize {
-                    continue;
-                }
+            for pair_x in pairs.clone().step_by(2) {
                 let pixel = framebuffer.add(py * stride + pair_x * 2);
                 let mut rgb = [
                     xfb_color::ycbcr_to_rgb(*pixel, *pixel.add(1), *pixel.add(3)),
@@ -863,7 +865,7 @@ pub fn console_blit_rgba(
                     if screen_x < left || screen_x >= right {
                         continue;
                     }
-                    let source_x = ((screen_x as i32 - x) as usize) * source_width / width;
+                    let source_x = (((screen_x - origin) as i32 - x) as usize) * source_width / width;
                     let source = (source_y * source_width + source_x) * 4;
                     let alpha = u32::from(rgba[source + 3]);
                     if alpha == 0 {
@@ -880,9 +882,7 @@ pub fn console_blit_rgba(
                 if touched[0] || touched[1] {
                     let original = [*pixel, *pixel.add(1), *pixel.add(2), *pixel.add(3)];
                     let packed = xfb_color::pack_ycbcr_pair(original, rgb, touched);
-                    // The console owns both pixels in each complete pair.
-                    // Direct XFB access must preserve all four bytes.
-                    // An odd console origin can place the pair between words.
+                    // Keep the untouched lane's original luma at clipped edges.
                     xfb_color::write_ycbcr_pair(pixel, packed);
                 }
             }
@@ -921,7 +921,7 @@ pub unsafe fn console_init(console: *mut PrintConsole) -> *mut PrintConsole {
                 0,
                 (*rmode).fb_width as i32,
                 (*rmode).xfb_height as i32,
-                (*rmode).fb_width as i32 * VI_DISPLAY_PIX_SZ as i32,
+                sys::xfb_stride_bytes((*rmode).fb_width) as i32,
             );
             configure(rmode);
             set_next_framebuffer(xfb_uncached);
@@ -947,6 +947,28 @@ pub unsafe fn console_init(console: *mut PrintConsole) -> *mut PrintConsole {
     }
 }
 
+fn console_dimensions(
+    mode: &GxrModeObj,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(i32, i32), i32> {
+    // Character drawing and scrolling use whole XFB words; a half-pair
+    // origin would misalign stores or swap chroma during buffered copies.
+    if x < 0 || x % 2 != 0 || y < 0 {
+        return Err(-1);
+    }
+    let cols = width.min(i32::from(mode.fb_width) - x) / FONT_XSIZE as i32;
+    let rows = height.min(i32::from(mode.xfb_height) - y) / FONT_YSIZE as i32;
+    if cols <= 0 || rows <= 0 {
+        return Err(-1);
+    }
+    Ok((cols * FONT_XSIZE as i32, rows * FONT_YSIZE as i32))
+}
+
+/// Origins must be nonnegative and the horizontal origin must be even.
+///
 /// # Safety
 ///
 /// `rmode` must point to a valid render mode structure.
@@ -969,16 +991,8 @@ pub unsafe fn console_init_ex(
             }
             return Err(-1);
         }
-        let mut width = con_width;
-        let mut height = con_height;
-        if ((*rmode).fb_width as i32) < con_x_origin + width {
-            width = (*rmode).fb_width as i32 - con_x_origin;
-        }
-        if ((*rmode).xfb_height as i32) < con_y_origin + height {
-            height = (*rmode).xfb_height as i32 - con_y_origin;
-        }
-        width = (width / FONT_XSIZE as i32) * FONT_XSIZE as i32;
-        height = (height / FONT_YSIZE as i32) * FONT_YSIZE as i32;
+        let (width, height) =
+            console_dimensions(&*rmode, con_x_origin, con_y_origin, con_width, con_height)?;
         let size = (width as usize)
             .saturating_mul(height as usize)
             .saturating_mul(VI_DISPLAY_PIX_SZ);
@@ -1007,7 +1021,7 @@ pub unsafe fn console_init_ex(
             CONSOLE_BUFFER.cast(),
             con_x_origin,
             con_y_origin,
-            (*rmode).fb_width as i32 * VI_DISPLAY_PIX_SZ as i32,
+            sys::xfb_stride_bytes((*rmode).fb_width) as i32,
             width,
             height,
             width * VI_DISPLAY_PIX_SZ as i32,
@@ -1021,6 +1035,8 @@ pub unsafe fn console_init_ex(
 /// This avoids the retrace-callback copy used by [`console_init_ex`] and is
 /// suitable for early boot diagnostics before VI interrupt delivery is known
 /// to work.
+///
+/// Origins must be nonnegative and the horizontal origin must be even.
 ///
 /// # Safety
 ///
@@ -1047,27 +1063,16 @@ pub unsafe fn console_init_framebuffer(
         if rmode.is_null() || framebuffer.is_null() {
             return Err(-1);
         }
-        let width = con_width
-            .min((*rmode).fb_width as i32 - con_x_origin)
-            .max(0)
-            / FONT_XSIZE as i32
-            * FONT_XSIZE as i32;
-        let height = con_height
-            .min((*rmode).xfb_height as i32 - con_y_origin)
-            .max(0)
-            / FONT_YSIZE as i32
-            * FONT_YSIZE as i32;
-        if width == 0 || height == 0 {
-            return Err(-1);
-        }
+        let (width, height) =
+            console_dimensions(&*rmode, con_x_origin, con_y_origin, con_width, con_height)?;
         set_default_console(
             framebuffer,
             con_x_origin,
             con_y_origin,
-            (*rmode).fb_width as i32 * VI_DISPLAY_PIX_SZ as i32,
+            sys::xfb_stride_bytes((*rmode).fb_width) as i32,
             width,
             height,
-            (*rmode).fb_width as i32 * VI_DISPLAY_PIX_SZ as i32,
+            sys::xfb_stride_bytes((*rmode).fb_width) as i32,
         );
         Ok(())
     }
@@ -2140,13 +2145,17 @@ mod tests {
             sample_pattern: [[0; 2]; 12],
             vfilter: [0; 7],
         };
-        let mut framebuffer = [0u32; 2];
+        let bytes = unsafe { get_frame_buffer_size(&mut rmode) } as usize;
+        const WORDS: usize = 16;
+        assert_eq!(bytes, WORDS * core::mem::size_of::<u32>());
+        let mut framebuffer = [0u32; WORDS + 1];
 
         unsafe {
             clear_frame_buffer(&mut rmode, framebuffer.as_mut_ptr().cast(), 0x1122_3344);
         }
 
-        assert_eq!(framebuffer, [0x1122_3344, 0x1122_3344]);
+        assert_eq!(framebuffer[..WORDS], [0x1122_3344; WORDS]);
+        assert_eq!(framebuffer[WORDS], 0);
     }
 
     #[test]
