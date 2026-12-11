@@ -95,6 +95,8 @@ pub fn probe_status() -> UsbProbeStatus {
 }
 
 pub(crate) fn start_storage(host: impl FnOnce() -> i32, storage: impl FnOnce() -> i32) -> i32 {
+    // Do not attribute a previous SCSI sense to an early host failure.
+    record_sense(0, 0, 0);
     record_candidates(0);
     let result = host();
     record(ProbeStage::Host, result);
@@ -113,7 +115,13 @@ mod tests {
     #[test]
     fn startup_checks_both_operation_results() {
         assert_eq!(start_storage(|| 0, || 0), 0);
+        record_sense(2, 0x3a, 0);
+        assert_eq!(probe_status().sense, 0x023a00);
         assert_eq!(start_storage(|| -8, || panic!("host startup failed")), -8);
+        let failed = probe_status();
+        assert_eq!(failed.stage, ProbeStage::Host);
+        assert_eq!(failed.result, -8);
+        assert_eq!(failed.sense, 0);
         assert_eq!(start_storage(|| 0, || -10009), -10009);
         assert_eq!(
             probe_status(),
@@ -135,6 +143,17 @@ mod tests {
                 sense: 0
             }
         );
+
+        // A new sense reported during this retry belongs to it.
+        let retry = start_storage(
+            || 0,
+            || {
+                record_sense(6, 0x28, 0);
+                -10001
+            },
+        );
+        assert_eq!(retry, -10001);
+        assert_eq!(probe_status().sense, 0x062800);
     }
 
     #[test]
