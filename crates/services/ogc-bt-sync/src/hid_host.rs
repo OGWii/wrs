@@ -1645,6 +1645,10 @@ impl HidHost {
             ConnectionStage::Authentication, ConnectionFailureDetail::EndedWithoutStatus,
         ));
         if let Some(link) = self.links[slot].take() {
+            #[cfg(feature = "joycon-reconnect-probe")]
+            if self.joycon_bond_family(link.address).is_some() {
+                self.retire_joycon_key_reply(link.address);
+            }
             if link.handle.is_none() {
                 self.drop_queued_open(link.address);
             }
@@ -1671,6 +1675,23 @@ impl HidHost {
             self.emit(HidEvent::Disconnected { slot, reason });
         }
     }
+    #[cfg(feature = "joycon-reconnect-probe")]
+    fn retire_joycon_key_reply(&mut self, peer: BluetoothAddress) {
+        self.hci.retain(|entry| {
+            !matches!(entry, Outgoing::Hci {
+                opcode: HciOpcode::LINK_KEY_REQUEST_REPLY, params,
+            } if params.starts_with(&peer.bytes))
+        });
+        if let Some(command) = self.command.as_mut()
+            && command.opcode == HciOpcode::LINK_KEY_REQUEST_REPLY
+            && command.peer_address == Some(peer)
+        {
+            // Still consume its eventual Command Complete for HCI flow
+            // control, but never acknowledge it on a replacement ACL.
+            command.peer_address = None;
+        }
+    }
+
     fn is_acl_open(opcode: HciOpcode) -> bool {
         matches!(opcode, HciOpcode::CREATE_CONNECTION | HciOpcode::ACCEPT_CONNECTION_REQUEST)
     }
@@ -5662,6 +5683,55 @@ mod tests {
         assert_eq!(failure.detail, ConnectionFailureDetail::Hci(4));
         host.tick(CONNECT_TIMEOUT_MS);
         assert_eq!(host.diagnostics().last_connection_failure, Some(failure));
+    }
+
+    #[cfg(feature = "joycon-reconnect-probe")]
+    #[test]
+    fn wireless_queued_joycon_key_reply_does_not_outlive_connection() {
+        let mut host = ready();
+        let peer = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        let slot = host.allocate(peer, 0).unwrap();
+        host.remember_joycon_session_bond(JoyConSessionBond {
+            address: peer, family: ControllerFamily::JoyConLeft, key: [0x5a; 16], verified: false,
+        });
+        let link = host.links[slot].as_mut().unwrap();
+        link.handle = Some(1);
+        link.prepare_joycon_reconnect(ControllerFamily::JoyConLeft);
+        host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 1);
+        assert!(matches!(host.hci.front(),
+            Some(Outgoing::Hci { opcode: HciOpcode::LINK_KEY_REQUEST_REPLY, .. })));
+        host.receive_event(&[0x05, 4, 0, 1, 0, 0x13], 2);
+        assert!(host.links[slot].is_none());
+        assert!(!matches!(host.next_outgoing(3),
+            Some(Outgoing::Hci { opcode: HciOpcode::LINK_KEY_REQUEST_REPLY, .. })),
+            "SDK sends the queued key reply after the ACL has disconnected");
+    }
+
+    #[cfg(feature = "joycon-reconnect-probe")]
+    #[test]
+    fn late_key_reply_completion_cannot_acknowledge_a_replacement_acl() {
+        let mut host = ready();
+        let peer = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        host.remember_joycon_session_bond(JoyConSessionBond {
+            address: peer, family: ControllerFamily::JoyConLeft, key: [0x5a; 16], verified: false,
+        });
+        for handle in [1, 2] {
+            let slot = host.allocate(peer, 0).unwrap();
+            let link = host.links[slot].as_mut().unwrap();
+            link.handle = Some(handle);
+            link.prepare_joycon_reconnect(ControllerFamily::JoyConLeft);
+            host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 1);
+            if handle == 1 {
+                assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_REPLY);
+                host.receive_event(&[0x05, 4, 0, 1, 0, 0x13], 2);
+            } else {
+                complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &peer.bytes);
+                assert!(host.links[slot].as_ref().unwrap().joycon_key_reply == JoyConKeyReply::Pending);
+                assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_REPLY);
+                complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &peer.bytes);
+                assert!(host.links[slot].as_ref().unwrap().joycon_key_reply == JoyConKeyReply::Acknowledged);
+            }
+        }
     }
 
     #[test]
