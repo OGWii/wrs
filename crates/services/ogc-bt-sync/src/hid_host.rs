@@ -691,7 +691,7 @@ impl Link {
         Some((pending, channel.remote_cid))
     }
 
-    fn configuration_response_channel(&self, remote_cid: u16, id: u8) -> Option<u16> {
+    fn configuration_response_channel(&self, source_cid: u16, id: u8) -> Option<u16> {
         [
             (&self.channels.control, &self.control_config),
             (&self.channels.interrupt, &self.interrupt_config),
@@ -700,8 +700,10 @@ impl Link {
         .find_map(|(channel, pending)| {
             (channel.active
                 && channel.connected
-                && channel.remote_cid == remote_cid
-                && pending.configuration_request == Some(id))
+                && pending.configuration_request == Some(id)
+                // Core Vol 3, Part A §4.5: SCID identifies our local endpoint.
+                // Keep accepting the paired DCID echo for this request only.
+                && (source_cid == channel.local_cid || source_cid == channel.remote_cid))
             .then_some(channel.local_cid)
         })
     }
@@ -6876,6 +6878,34 @@ mod tests {
         );
         assert!(host.acl.is_empty());
         assert!(host.events.is_empty());
+    }
+
+    #[test]
+    fn configuration_response_matches_the_requesters_cid_and_live_identifier() {
+        let mut host = configured(ControllerFamily::Generic);
+        let link = host.links[0].as_mut().unwrap();
+        link.channels.control.local_configured = false;
+        link.channels.interrupt.local_configured = false;
+        host.request_configuration(0, 0x40);
+        host.request_configuration(0, 0x41);
+        let link = host.links[0].as_ref().unwrap();
+        let control = link.control_config.configuration_request.unwrap();
+        let interrupt = link.interrupt_config.configuration_request.unwrap();
+        let mut packet = [0; 64];
+        for (handle, id, cid) in [(2, control, 0x40), (1, control, 0x41), (1, interrupt, 0x40)] {
+            let n = build_l2cap_configuration_response(&mut packet, handle, id, cid, 0).unwrap();
+            host.receive_acl(&packet[..n]);
+            let link = host.links[0].as_ref().unwrap();
+            assert_eq!(link.control_config.configuration_request, Some(control));
+            assert_eq!(link.interrupt_config.configuration_request, Some(interrupt));
+        }
+        let n = build_l2cap_configuration_response(&mut packet, 1, control, 0x40, 0).unwrap();
+        host.receive_acl(&packet[..n]);
+        let link = host.links[0].as_ref().unwrap();
+        assert!(link.channels.control.local_configured);
+        assert_eq!(link.control_config.configuration_request, None);
+        assert!(!link.channels.interrupt.local_configured);
+        assert_eq!(link.interrupt_config.configuration_request, Some(interrupt));
     }
 
     #[test]
