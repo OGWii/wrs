@@ -15,13 +15,6 @@ use crate::{
 };
 
 type ReadSector = Box<dyn FnMut(u64, &mut [u8]) -> Result<(), Error> + Send>;
-#[cfg(target_arch = "powerpc")]
-type DeviceWriteSector = Box<dyn FnMut(u64, &[u8]) -> Result<(), Error> + Send>;
-
-#[cfg(target_arch = "powerpc")]
-#[repr(align(32))]
-struct AlignedSector([u8; 4096]);
-
 // 4 KiB bounded DMA bounce buffer: eight 512-byte Wii SD sectors.
 const READ_BYTES: usize = 4096;
 
@@ -185,40 +178,52 @@ impl Volume {
         sector_count: u64,
         sector_size: usize,
     ) -> Result<Self, Error> {
-        if sector_count > u64::from(u32::MAX) + 1 {
-            return Err(Error::Unsupported);
-        }
         let read = disc.read_sectors.ok_or(Error::Unsupported)?;
         let write = disc.write_sectors.ok_or(Error::ReadOnly)?;
-        let mut read_scratch = Box::new(AlignedSector([0; 4096]));
+        Self::mount_writable_with_io(
+            sector_count, sector_size,
+            move |sector, out| {
+                // SAFETY: the caller guarantees the DiscInterface contract.
+                unsafe { read(sector, 1, out.as_mut_ptr().cast()) }.then_some(()).ok_or(Error::Io)
+            },
+            move |sector, input| {
+                // SAFETY: the caller guarantees the DiscInterface contract.
+                unsafe { write(sector, 1, input.as_ptr().cast()) }.then_some(()).ok_or(Error::Io)
+            },
+        )
+    }
+
+    /// Mount writable exFAT through synchronous, session-bound callbacks.
+    /// Each callback receives one aligned sector, and must return transfer errors.
+    pub fn mount_writable_with_io(
+        sector_count: u64,
+        sector_size: usize,
+        mut read: impl FnMut(u32, &mut [u8]) -> Result<(), Error> + Send + 'static,
+        mut write: impl FnMut(u32, &[u8]) -> Result<(), Error> + Send + 'static,
+    ) -> Result<Self, Error> {
+        if sector_count > u64::from(u32::MAX) + 1
+            || !matches!(sector_size, 512 | 1024 | 2048 | 4096)
+        {
+            return Err(Error::Unsupported);
+        }
+        let mut scratch = Box::new(crate::context_read::Aligned([0; 4096]));
         let transfer_read: ReadSector = Box::new(move |lba, out| {
-            let sector = u32::try_from(lba).map_err(|_| Error::Io)?;
-            if u64::from(sector) >= sector_count {
-                return Err(Error::Io);
-            }
-            // SAFETY: the scratch buffer is aligned and the caller guarantees the
-            // device callback contract and sector size.
-            if !unsafe { read(sector, 1, read_scratch.0.as_mut_ptr().cast()) } {
-                return Err(Error::Io);
-            }
-            out.copy_from_slice(&read_scratch.0[..out.len()]);
-            Ok(())
+            crate::context_read::read_bounded(
+                lba, out, sector_count, sector_size, &mut scratch,
+                |sector, count, buffer| {
+                    if count != 1 { return Err(Error::Io); }
+                    read(sector, buffer)
+                },
+            )
         });
-        let mut write_scratch = Box::new(AlignedSector([0; 4096]));
-        let transfer_write: DeviceWriteSector = Box::new(move |lba, input| {
+        let mut scratch = Box::new(crate::context_read::Aligned([0; 4096]));
+        let transfer_write: WriteSector = Box::new(move |lba, input| {
             let sector = u32::try_from(lba).map_err(|_| Error::Io)?;
-            if u64::from(sector) >= sector_count || input.len() > write_scratch.0.len() {
-                return Err(Error::Io);
-            }
-            write_scratch.0[..input.len()].copy_from_slice(input);
-            // SAFETY: the scratch buffer is aligned and the caller guarantees the
-            // device callback contract and sector size.
-            if !unsafe { write(sector, 1, write_scratch.0.as_ptr().cast()) } {
-                return Err(Error::Io);
-            }
-            Ok(())
+            if lba >= sector_count || input.len() != sector_size { return Err(Error::Io); }
+            let aligned = &mut scratch.0[..sector_size];
+            aligned.copy_from_slice(input);
+            write(sector, aligned)
         });
-        let transfer_write: WriteSector = transfer_write;
         Mounted::open_writable(sector_count, sector_size, transfer_read, transfer_write).map(
             |mounted| Self {
                 mounted,

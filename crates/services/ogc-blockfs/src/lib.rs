@@ -196,6 +196,14 @@ fn next_generation() -> u32 {
     }
 }
 
+fn sd_transfer_error(sector: u32, writing: bool, error: ogc_wiisd::TransferFailure) -> ExfatError {
+    let (command, status) = match error {
+        ogc_wiisd::TransferFailure::Rejected(status) => (None, status),
+        ogc_wiisd::TransferFailure::Command { command, status } => (Some(command), status),
+    };
+    ExfatError::SdSector { sector, writing, command, status }
+}
+
 fn stop_started_device(disc: &DiscInterface, started: bool) -> Result<(), Error> {
     if !started {
         return Ok(());
@@ -348,10 +356,21 @@ fn mount_sd_with_policy(
                         .map_err(Error::Exfat)
                 } else {
                     let count = capacity.ok_or(Error::InvalidGeometry)?;
-                    // SAFETY: Wii SD is started, capacity known, and access serialized.
-                    unsafe { Volume::mount_writable(disc, count, 512) }
-                        .map(Some)
-                        .map_err(Error::Exfat)
+                    Volume::mount_writable_with_io(
+                        count, 512,
+                        |sector, out| {
+                            let out = out.try_into().map_err(|_| ExfatError::Io)?;
+                            // SAFETY: Wii SD is started and access is serialized by MOUNT.
+                            unsafe { ogc_wiisd::read_sector_checked(sector, out) }
+                                .map_err(|error| sd_transfer_error(sector, false, error))
+                        },
+                        |sector, input| {
+                            let input = input.try_into().map_err(|_| ExfatError::Io)?;
+                            // SAFETY: Wii SD is started and access is serialized by MOUNT.
+                            unsafe { ogc_wiisd::write_sector_checked(sector, input) }
+                                .map_err(|error| sd_transfer_error(sector, true, error))
+                        },
+                    ).map(Some).map_err(Error::Exfat)
                 }
             }
         })()
@@ -777,7 +796,7 @@ pub fn errno(error: &Error) -> i32 {
         Error::PermissionDenied => ogc_sysbase::EACCES,
         Error::InvalidHandle => ogc_sysbase::EBADF,
         Error::Exfat(ExfatError::NotFound) => ogc_sysbase::ENOENT,
-        Error::Exfat(ExfatError::Io) => ogc_sysbase::EIO,
+        Error::Exfat(ExfatError::Io | ExfatError::SdSector { .. }) => ogc_sysbase::EIO,
         Error::Exfat(ExfatError::InvalidHandle) => ogc_sysbase::EBADF,
         Error::Exfat(ExfatError::NotDirectory) => ogc_sysbase::ENOTDIR,
         Error::Exfat(ExfatError::IsDirectory) => ogc_sysbase::EISDIR,
