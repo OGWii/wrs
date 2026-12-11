@@ -1,5 +1,45 @@
 # Development results
 
+## 2026-12-11: Joy-Con reconnect and shared adapter storage
+
+These checks used local diagnostic builds with unpublished changes.
+They did not add automatic Joy-Con reconnect to main.
+
+- The physical first-handshake report in run `1796966757-868281000`
+  recorded an inbound connection after SYNC disconnect. The Wii requested
+  the central role and received a successful Role Change to central. ACL
+  connection, local Authentication Requested, and Link Key Reply each
+  succeeded. Authentication Complete then returned `0x05`. Input did not
+  become ready. This is not a test of natural idle disconnect. Exact DOL:
+  `c489b270a8f0800d723e6a9d823a3f2966f89d0b24c6c1cb3ff7b5ce64a85c3c`.
+- The read-only HBC survey in run `1796967822-963020000` reported 16
+  adapter slots, 10 occupied and readable. It did not modify any pairing.
+  Exact DOL: `104ae63f44ec9e1aca4cc68a7566b0a2378aefd7d3fae13d754bf723b7d15444`.
+- Two standalone read-only probes did not establish a valid baseline.
+  Run `1796968618-492145000` received 10 one-record events but the final
+  reply reported 31,744 records for the 16-slot adapter. Run
+  `1796968739-923517000` timed out through the standalone transport.
+  Neither progressed to a write or deletion.
+- The same record audit in the normal HBC `WiiHidHost` service passed in
+  run `1796968933-116586000`. It checked all 10 records and confirmed the
+  synthetic address was unused. The matching network report and capture
+  agreed. C HBC `1.16.1+3.gb6d3535` returned with Wiiload ready. Exact
+  audit DOL: `2b1dcc0d5c4135bc404abcbe6ab6cd84ed0cc55203c8f88ac9db374af4188123`.
+
+Host: 155 tests passed for the SDK diagnostic features. The guarded
+synthetic retention policy passed three tests covering exact readback
+and cleanup, refusal of unsafe records and full stores, and refusal to
+report a write as safe if an existing entry changed. Dolphin 2609b
+verified the watchdog return for the exact writer and reader builds.
+[Dolphin's emulated HCI dispatcher](https://github.com/dolphin-emu/dolphin/blob/2609/Source/Core/Core/IOS/USB/Bluetooth/BTEmu.cpp#L896-L1052)
+does not implement Write Stored Link Key, so it could not qualify
+physical storage behavior.
+
+No synthetic or real key was added to the Wii in these retention checks.
+Adapter capacity is not proof of a safe write, cold-boot retention,
+access from another app, or successful Joy-Con authentication. See the
+[SDK pairing design notes](docs/joycon-classic-pairing.md#shared-sdk-pairing-goal).
+
 ## 2026-12-04: Physical startup failures and prepared diagnostics
 
 The user reported the aggregate SD probe stopping at `PRE 5/7: configuration`

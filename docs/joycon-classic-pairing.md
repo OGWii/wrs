@@ -33,6 +33,27 @@ wake test, let both controllers disconnect while HBC stays open, then
 press a normal button on each without scanning. Check input before
 selecting single or dual mode again.
 
+## Shared SDK pairing goal
+
+Pair once, then let a compatible SDK app reconnect even if it starts
+independently of HBC. Keep Nintendo's Wii Remote list unchanged. An
+HBC-private NAND file can only support that title; it is not a
+console-wide backend. Do not store raw keys on removable media or pass
+them through app arguments.
+
+The Wii Bluetooth adapter is a candidate, not a selected backend. The
+[physical audit](../DEVELOPMENT_RESULTS.md#2026-12-11-joy-con-reconnect-and-shared-adapter-storage)
+verified ten occupied slots out of sixteen and an unused synthetic
+address. The next test must use the working SDK transport, add at most
+one synthetic record, verify the count and preserve all other records,
+read it from a separate app, test cold power loss, and remove only the
+matching synthetic record. Do not clear or overwrite the system list.
+
+After proving storage, verify an actual Joy-Con reconnect with
+authentication, encryption and HID input. The current failure is
+Authentication Complete `0x05` after the adapter acknowledged a matching
+saved-key reply. More durable storage cannot fix that failure by itself.
+
 ## References and credit
 
 Thanks to Alberto Mardegan (Mardy) for documenting how original Joy-Cons
