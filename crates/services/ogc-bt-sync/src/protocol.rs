@@ -44,6 +44,10 @@ pub const L2CAP_DISCONN_RSP: u8 = 0x07;
 pub const L2CAP_CONN_SUCCESS: u16 = 0x0000;
 pub const L2CAP_CONN_PENDING: u16 = 0x0001;
 pub const L2CAP_CFG_SUCCESS: u16 = 0x0000;
+
+pub(crate) const fn l2cap_configuration_complete(flags: u16, result: u16) -> bool {
+    flags == 0 && result == L2CAP_CFG_SUCCESS
+}
 pub const L2CAP_CFG_UNACCEPT: u16 = 0x0001;
 pub const L2CAP_CFG_REJ: u16 = 0x0002;
 pub const L2CAP_CFG_UNKNOWN: u16 = 0x0003;
@@ -474,9 +478,10 @@ impl HidL2capState {
             }
             L2capSignalPayload::ConfigurationResponse {
                 source_cid,
-                result: L2CAP_CFG_SUCCESS,
+                flags,
+                result,
                 ..
-            } => {
+            } if l2cap_configuration_complete(flags, result) => {
                 // BUG FIX: The Source CID in a peer's Configuration Response
                 // is that peer's CID, stored here as `remote_cid`.
                 if let Some(channel) = self.channel_by_remote_mut(source_cid) {
@@ -1498,7 +1503,10 @@ mod tests {
         assert!(!state.ready());
 
         let ctrl_cfg_req = [L2CAP_CFG_REQ, 2, 4, 0, 0x40, 0x00, 0, 0];
-        let ctrl_cfg_rsp = [L2CAP_CFG_RSP, 3, 6, 0, 0x70, 0x00, 0, 0, 0, 0];
+        let ctrl_cfg_rsp_cont = [L2CAP_CFG_RSP, 3, 6, 0, 0x70, 0x00, 1, 0, 0, 0];
+        state.observe_signal(parse_l2cap_signal(&ctrl_cfg_rsp_cont).unwrap()).unwrap();
+        assert!(!state.control.local_configured);
+        let ctrl_cfg_rsp = [L2CAP_CFG_RSP, 4, 6, 0, 0x70, 0x00, 0, 0, 0, 0];
         let ctrl_cfg_req_cont = [L2CAP_CFG_REQ, 2, 4, 0, 0x40, 0x00, 1, 0];
         state
             .observe_signal(parse_l2cap_signal(&ctrl_cfg_req_cont).unwrap())

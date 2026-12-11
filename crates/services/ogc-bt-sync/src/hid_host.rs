@@ -3989,7 +3989,7 @@ impl HidHost {
                     return;
                 }
 
-                if result == L2CAP_CFG_SUCCESS {
+                if l2cap_configuration_complete(flags, result) {
                     channel.local_configured = true;
                 } else if flags & 1 == 0 && result != L2CAP_CFG_UNACCEPT {
                     self.remember_connection_failure(
@@ -6806,6 +6806,31 @@ mod tests {
     }
 
     #[test]
+    fn hid_waits_for_final_control_configuration_before_interrupt_open() {
+        let mut host = configured(ControllerFamily::Generic);
+        host.acl.clear();
+        let link = host.links[0].as_mut().unwrap();
+        link.ready = false;
+        link.channels.control.local_configured = false;
+        link.channels.interrupt = L2capHidChannelState::new(
+            L2CAP_PSM_HID_INTR, L2CAP_HID_INTR_LOCAL_CID,
+        );
+        host.request_configuration(0, L2CAP_HID_CTRL_LOCAL_CID);
+        let id = host.links[0].as_ref().unwrap().control_config.configuration_request.unwrap();
+        assert!(matches!(host.next_outgoing(0), Some(Outgoing::Acl(_))));
+
+        // The peer still has configuration response options to send.
+        let continuation = [L2CAP_CFG_RSP, id, 6, 0, 0x50, 0, 1, 0, 0, 0];
+        let mut packet = [0; 64];
+        let len = build_l2cap_data(&mut packet, 1, L2CAP_CID_SIGNALING, &continuation).unwrap();
+        host.receive_acl(&packet[..len]);
+
+        let link = host.links[0].as_ref().unwrap();
+        assert!(!link.channels.interrupt.active,
+            "interrupt channel opened while control configuration was still continued");
+    }
+
+    #[test]
     fn continued_configuration_response_sends_empty_request() {
         let mut host = configured(ControllerFamily::WiiRemote);
         host.acl.clear();
@@ -6828,7 +6853,7 @@ mod tests {
         host.signal(0, parse_l2cap_signal(&response).unwrap());
 
         assert!(
-            host.links[0]
+            !host.links[0]
                 .as_ref()
                 .unwrap()
                 .channels
@@ -6850,6 +6875,10 @@ mod tests {
                 options: &[],
             }
         );
+
+        let final_response = [L2CAP_CFG_RSP, signal.identifier, 6, 0, 0x50, 0, 0, 0, 0, 0];
+        host.signal(0, parse_l2cap_signal(&final_response).unwrap());
+        assert!(host.links[0].as_ref().unwrap().channels.control.local_configured);
     }
 
     #[test]
