@@ -524,6 +524,7 @@ struct Link {
     naming: bool,
     incoming: bool,
     guest_pairing: bool,
+    general_scan_pending: bool,
     pairing_candidate: Option<(u8, u16)>,
     registered_name: Option<[u8; 64]>,
     registration_write_requested: bool,
@@ -571,6 +572,7 @@ impl Link {
             naming: true,
             incoming: false,
             guest_pairing: false,
+            general_scan_pending: false,
             pairing_candidate: None,
             registered_name: None,
             registration_write_requested: false,
@@ -2515,6 +2517,18 @@ impl HidHost {
                     }
                     return;
                 }
+                // Command Status and Inquiry Complete can both precede HID setup.
+                // Only one general-scan candidate owns that attempt until ready or removed.
+                if self.search_mode == SearchMode::General
+                    && self
+                        .links
+                        .iter()
+                        .flatten()
+                        .any(|link| link.general_scan_pending)
+                {
+                    return;
+                }
+                let general = self.general_scan_active();
                 for result in results.iter().take(count) {
                     let bonded_joycon = (self.search_mode == SearchMode::General)
                         .then(|| self.joycon_bond_family(result.address))
@@ -2530,6 +2544,7 @@ impl HidHost {
                         break;
                     };
                     let link = self.links[slot].as_mut().unwrap();
+                    link.general_scan_pending = general;
                     link.guest_pairing = self.search_mode == SearchMode::WiiGuest;
                     let repetition = result.page_scan_rep_mode;
                     let clock = result.clock_offset;
@@ -2553,6 +2568,9 @@ impl HidHost {
                         self.begin_joycon_wake(slot, Some(JoyConWakeEvent::OutboundReconnect));
                     }
                     self.connect_discovered(result.address, repetition, clock);
+                    if general {
+                        break;
+                    }
                 }
             }
             HciEvent::ConnectionRequest {
@@ -3616,6 +3634,7 @@ impl HidHost {
             link.switch_last_active_ms = self.now_ms;
         }
         link.ready = true;
+        link.general_scan_pending = false;
         let address = link.address;
         let handle = link.handle.unwrap();
         let family = link.family;
@@ -5326,6 +5345,72 @@ mod tests {
         assert!(host.has_link(0));
         assert!(host.has_link(generic_slot));
         assert!(!host.diagnostics().searching);
+    }
+
+    const OTHER_SCAN_RESULT: &[u8] = &[0x02, 15, 1, 2, 2, 2, 2, 2, 2, 1, 0, 0, 4, 5, 0, 0, 0];
+
+    #[test]
+    fn general_scan_keeps_one_outbound_attempt_until_it_ends() {
+        let mut host = configured(ControllerFamily::Generic);
+        assert!(host.search(0));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        // One ordinary inquiry record containing two distinct peripheral peers.
+        host.receive_event(
+            &[
+                0x02, 29, 2, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 0, 0, 0, 0, 4, 0x25, 0, 4,
+                5, 0, 0, 0, 0, 0,
+            ],
+            1,
+        );
+        let (opcode, params) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
+        assert_eq!(&params[..6], &[1; 6]);
+        command_status(&mut host, opcode, 0);
+        // A command credit is not a completed connection.
+        assert_eq!(
+            host.next_outgoing(2).map(|out| match out {
+                Outgoing::Hci { opcode, .. } => opcode,
+                Outgoing::Acl(_) => panic!("unexpected ACL"),
+            }),
+            None
+        );
+        assert_eq!(host.diagnostics().connection_attempts, 1);
+
+        host.receive_event(OTHER_SCAN_RESULT, 3);
+        assert!(host.slot_address(BluetoothAddress::new([2; 6])).is_none());
+        // A fresh manual inquiry still starts, but does not compete with the first link.
+        host.receive_event(&[0x01, 1, 0], 4);
+        assert!(host.search(5));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        host.receive_event(OTHER_SCAN_RESULT, 6);
+        assert!(host.next_outgoing(6).is_none());
+        host.receive_event(&[0x03, 11, 4, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0], 7);
+        host.receive_event(OTHER_SCAN_RESULT, 8);
+        let (opcode, params) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
+        assert_eq!(&params[..6], &[2; 6]);
+        assert!(host.links[0].as_ref().unwrap().ready);
+    }
+
+    #[test]
+    fn general_scan_releases_on_ready_without_blocking_registered_inbound() {
+        let mut host = trace8_joycon_ready_channels();
+        host.receive_event(OTHER_SCAN_RESULT, 1);
+        assert!(host.slot_address(BluetoothAddress::new([2; 6])).is_none());
+        let remote = BluetoothAddress::new([3; 6]);
+        host.set_saved_wii_remotes(&[remote]);
+        request_inbound(&mut host, remote);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+        command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+
+        host.mark_ready(0);
+        host.receive_event(OTHER_SCAN_RESULT, 2);
+        let (opcode, params) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
+        assert_eq!(&params[..6], &[2; 6]);
+        assert!(host.slot_address(remote).is_some());
     }
 
     #[test]
