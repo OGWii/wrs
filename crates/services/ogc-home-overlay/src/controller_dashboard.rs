@@ -609,12 +609,29 @@ impl ControllerDashboard {
 
     /// Apply against the same snapshot that was used to collect the last chord.
     pub fn finish_player_order(&mut self, apply: bool, snapshot: &ControllerSnapshot) {
-        if let Some(order) = self.pending_order.take()
-            && apply
-        {
-            self.roster.apply_bluetooth_order(order.roster);
-            self.metadata = SlotMetadata::sample(snapshot, self.roster.slots());
+        self.commit_order(apply, snapshot);
+    }
+
+    pub(crate) fn commit_order(&mut self, apply: bool, snapshot: &ControllerSnapshot) -> bool {
+        let Some(order) = self.pending_order.take() else {
+            return false;
+        };
+        if !apply {
+            return false;
         }
+        let committed = self.roster.try_apply_bluetooth_order(order.roster);
+        self.metadata = SlotMetadata::sample(snapshot, self.roster.slots());
+        committed
+    }
+
+    /// Direct editor only. Keep fixed assignments live even while waiting
+    /// for release, but never admit a grip chord during that wait.
+    pub(crate) fn update_direct_order(&mut self, snapshot: &ControllerSnapshot, waiting: bool) {
+        self.roster.reserve_assigned_usb(snapshot);
+        if let Some(order) = &mut self.pending_order {
+            order.roster.reserve_assigned_usb(snapshot);
+        }
+        self.sample_roster(snapshot, false, false, false, waiting);
     }
 
     pub fn display_slots(&self) -> &[Option<RosterPlayer>; 4] {
@@ -822,11 +839,23 @@ impl ControllerDashboard {
         can_open: bool,
         allow_find_shortcuts: bool,
     ) -> (bool, bool) {
-        let connected = snapshot.controllers().iter().filter_map(|state| {
-            snapshot
-                .controller_id(state.source)
-                .filter(|_| state.connected)
-                .map(|id| (id, *state))
+        self.sample_roster(snapshot, sync_pressed, can_open, allow_find_shortcuts, false)
+    }
+
+    fn sample_roster(
+        &mut self,
+        snapshot: &ControllerSnapshot,
+        sync_pressed: bool,
+        can_open: bool,
+        allow_find_shortcuts: bool,
+        suppress_chords: bool,
+    ) -> (bool, bool) {
+        let connected = snapshot.controllers().iter().copied().filter_map(|mut state| {
+            if suppress_chords {
+                state.buttons_down = Buttons::empty();
+            }
+            let id = snapshot.controller_id(state.source)?;
+            state.connected.then_some((id, state))
         });
         let result = self.update_roster(
             connected,
@@ -1329,11 +1358,27 @@ mod tests {
             dashboard.update_roster([first, pressed].into_iter(), false, false, false);
             assert_eq!(dashboard.display_slots()[0].unwrap().id, second.0);
             assert_eq!(dashboard.wii_player(3), Some(0));
-            dashboard.finish_player_order(apply, &ControllerSnapshot::empty());
+            assert_eq!(dashboard.commit_order(apply, &ControllerSnapshot::empty()), apply);
             assert!(!dashboard.is_ordering());
             assert_eq!(dashboard.wii_player(3), Some(u8::from(apply)));
             assert_eq!(dashboard.wii_player(2), Some(u8::from(!apply)));
         }
+    }
+
+    #[test]
+    fn direct_order_does_not_commit_after_the_selected_identity_disconnects() {
+        let mut dashboard = ControllerDashboard::default();
+        let source = ControllerSource::WiiBluetooth(1);
+        let chord = Buttons::X | Buttons::Y;
+        let first = (ControllerId { source, generation: 1 }, controller(source, chord, chord));
+        let next = (ControllerId { source, generation: 2 }, controller(source, Buttons::empty(), Buttons::empty()));
+        dashboard.open_panel();
+        dashboard.start_player_order();
+        dashboard.update_roster([first].into_iter(), false, false, false);
+        assert!(dashboard.display_slots()[0].is_some());
+        dashboard.update_roster([next].into_iter(), false, false, false);
+        assert_eq!(dashboard.display_slots(), &[None; 4]);
+        assert!(!dashboard.commit_order(true, &ControllerSnapshot::empty()));
     }
 
     #[test]

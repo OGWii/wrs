@@ -48,6 +48,31 @@ impl ControllerRoster {
         }
     }
 
+    /// Reserve connected USB pads in their manager-assigned positions. Use this
+    /// before presence or chord collection in both rosters of a direct editor.
+    /// USB slot numbers are transport indices, not logical player numbers.
+    pub fn reserve_assigned_usb(&mut self, snapshot: &crate::ControllerSnapshot) {
+        let mut displaced = [None; 4];
+        for (index, seat) in self.slots.iter_mut().enumerate() {
+            let usb = snapshot.player(index).and_then(|pad| {
+                if !pad.connected || !is_usb(pad.source) {
+                    return None;
+                }
+                let id = snapshot.controller_id(pad.source)?;
+                let kind = snapshot.connected_state(id)?.kind;
+                Some(RosterPlayer { id, kind })
+            });
+            if usb.is_some() || seat.is_some_and(|p| is_usb(p.id.source)) {
+                displaced[index] = seat.filter(|p| is_bluetooth(p.id.source));
+                *seat = usb;
+            }
+        }
+        // A USB hotplug need not erase a previously collected wireless chord.
+        for player in displaced.into_iter().flatten() {
+            self.admit(player.id, player.kind);
+        }
+    }
+
     /// Start a provisional order without changing the active roster.
     pub fn begin_bluetooth_order(&self) -> Self {
         Self {
@@ -75,13 +100,18 @@ impl ControllerRoster {
     /// Apply a freshly sampled order. Controllers not selected by a chord
     /// take the remaining slots in their previous relative order.
     pub fn apply_bluetooth_order(&mut self, order: Self) {
+        self.try_apply_bluetooth_order(order);
+    }
+
+    /// Return true only if at least one Bluetooth selection was committed.
+    pub fn try_apply_bluetooth_order(&mut self, order: Self) -> bool {
         if !order
             .slots
             .iter()
             .flatten()
             .any(|p| is_bluetooth(p.id.source))
         {
-            return;
+            return false;
         }
         let mut next = self.begin_bluetooth_order();
         for p in order.slots.into_iter().chain(self.slots).flatten() {
@@ -90,6 +120,7 @@ impl ControllerRoster {
             }
         }
         self.slots = next.slots;
+        true
     }
 
     pub const fn slots(&self) -> &[Option<RosterPlayer>; 4] {
@@ -116,6 +147,7 @@ impl ControllerRoster {
             if let ControllerSource::GameCube(port) = id.source
                 && state.connected
                 && let Some(slot) = self.slots.get_mut(usize::from(port))
+                && !slot.is_some_and(|p| is_usb(p.id.source))
             {
                 *slot = Some(RosterPlayer {
                     id,
@@ -206,6 +238,10 @@ impl ControllerRoster {
     }
 }
 
+fn is_usb(source: ControllerSource) -> bool {
+    matches!(source, ControllerSource::UsbHid(_) | ControllerSource::UsbGameCube { .. })
+}
+
 fn is_bluetooth(source: ControllerSource) -> bool {
     matches!(
         source,
@@ -270,6 +306,46 @@ mod tests {
                 ..ControllerState::empty()
             },
         )
+    }
+
+    #[test]
+    fn direct_order_reserves_assigned_usb_ports_before_bluetooth_and_drops_unassigned() {
+        let gc = input(ControllerSource::GameCube(1), 1, Buttons::empty(), Buttons::empty());
+        let remote = input(ControllerSource::WiiBluetooth(0), 2, Buttons::empty(), Buttons::empty());
+        let usb = input(ControllerSource::UsbHid(3), 3, Buttons::empty(), Buttons::empty());
+        let adapter = input(ControllerSource::UsbGameCube { adapter_slot: 0, port: 2 }, 4, Buttons::empty(), Buttons::empty());
+        let mut snapshot = crate::ControllerSnapshot::empty();
+        let live = [gc, remote, usb, adapter];
+        for (id, state) in live {
+            snapshot.push_identified(state, id);
+        }
+        snapshot.assign_player(0, usb.1);
+        snapshot.assign_player(2, adapter.1);
+        let mut roster = ControllerRoster::with_automatic_bluetooth();
+        roster.reserve_assigned_usb(&snapshot);
+        roster.sync_presence(live.into_iter());
+        assert_eq!(roster.slots().map(|p| p.map(|p| p.id)), [Some(usb.0), Some(gc.0), Some(adapter.0), Some(remote.0)]);
+        let order = roster.begin_bluetooth_order();
+        assert_eq!(order.slots().map(|p| p.map(|p| p.id)), [Some(usb.0), Some(gc.0), Some(adapter.0), None]);
+        // A source can remain connected while losing its player assignment.
+        roster.reserve_assigned_usb(&crate::ControllerSnapshot::empty());
+        roster.sync_presence(live.into_iter());
+        assert!(roster.slots()[0].is_none() && roster.slots()[2].is_none());
+    }
+
+    #[test]
+    fn direct_order_tracks_usb_replacement_and_does_not_duplicate_a_moved_slot() {
+        let mut roster = ControllerRoster::with_automatic_bluetooth();
+        for (generation, slot) in [(1, 0), (2, 0), (2, 3)] {
+            let usb = input(ControllerSource::UsbHid(1), generation, Buttons::empty(), Buttons::empty());
+            let mut snapshot = crate::ControllerSnapshot::empty();
+            snapshot.push_identified(usb.1, usb.0);
+            snapshot.assign_player(slot, usb.1);
+            roster.reserve_assigned_usb(&snapshot);
+            roster.sync_presence([usb].into_iter());
+            assert_eq!(roster.slots()[slot].unwrap().id, usb.0);
+            assert_eq!(roster.slots().iter().flatten().count(), 1);
+        }
     }
 
     #[test]

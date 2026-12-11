@@ -54,6 +54,7 @@ fn player_order_uses_grip_actions_and_consumes_close_until_release() {
             assert!(menu.is_open());
             assert!(menu.update(&frame(kind, close, close)));
             assert!(!menu.is_open(), "{kind:?}");
+            assert_eq!(menu.applied_order(), None, "no identified selection");
             assert!(menu.update(&frame(kind, close, z)));
             assert!(!menu.update(&frame(kind, z, z)));
             assert!(!menu.update(&frame(kind, yes, yes)));

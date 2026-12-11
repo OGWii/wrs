@@ -78,7 +78,11 @@ This opens the shared editor directly, not a system menu or a pairing screen.
 
 1. Scan once. Call `let pause = menu.update(&snapshot);` before game input.
    Pass `menu.slots()` to `manager.sync_switch_player_lights`. Slots show
-   committed order. The game owns its mapping from players to game actions.
+   committed order. Apps that preserve their own player assignments can copy
+   `menu.applied_order().copied()` immediately after update. Only Apply with a
+   live Bluetooth selection produces this one-frame event, never Back, empty
+   Apply or hotplug. Match full controller IDs, including generation, and keep
+   gameplay mapping in the app.
 2. While `pause` is true, skip game input and simulation. While
    `menu.is_open()`, draw a fresh background and call `menu.draw(&mut canvas)`.
    Continue scanning and presenting on the app's normal frame schedule.
@@ -92,5 +96,6 @@ Use HOME, left Joy-Con Capture, GameCube Start+Z, or Start+Select on generic
 HID and Xbox pads. Release before selecting. Use Confirm to apply, Back or
 HOME to cancel. The normal Joy-Con grip profiles and order chords apply.
 Only devices with the corresponding mapped buttons can issue each command.
-The order editor reorders Bluetooth players; input from USB pads does not
-require a Bluetooth roster entry. It does not discover or reconnect devices.
+The order editor reorders Bluetooth players, keeping GameCube positions
+and assigned USB pads fixed. A manager-assigned USB position takes priority
+over a newly detected GameCube pad at that same occupied position. It does not discover or reconnect devices.
