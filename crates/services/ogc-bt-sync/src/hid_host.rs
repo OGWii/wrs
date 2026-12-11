@@ -1771,7 +1771,15 @@ impl HidHost {
         }
         if let Some(address) = command.peer_address {
             if let Some(slot) = self.slot_address(address) {
-                self.links[slot].as_mut().unwrap().submitted_acl = None;
+                let link = self.links[slot].as_mut().unwrap();
+                let submitted = link.submitted_acl.take();
+                // A duplicate may still produce the original Connection Complete.
+                if submitted == Some(command.opcode)
+                    && status != HCI_CONNECTION_ALREADY_EXISTS
+                    && link.handle.is_none()
+                {
+                    link.general_scan_pending = false;
+                }
             } else if let Some(index) = self.retiring_acl(address)
                 && self.retiring_acls[index].unwrap().handle.is_none()
                 && status != HCI_CONNECTION_ALREADY_EXISTS
@@ -5411,6 +5419,37 @@ mod tests {
         assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
         assert_eq!(&params[..6], &[2; 6]);
         assert!(host.slot_address(remote).is_some());
+    }
+
+    #[test]
+    fn general_scan_releases_rejected_open_but_not_pending_duplicate() {
+        for status in [4, HCI_CONNECTION_ALREADY_EXISTS] {
+            let mut host = ready();
+            assert!(host.search(0));
+            assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+            command_status(&mut host, HciOpcode::INQUIRY, 0);
+            host.receive_event(&[0x02, 15, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 4, 5, 0, 0, 0], 1);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+            command_status(&mut host, HciOpcode::CREATE_CONNECTION, status);
+            host.receive_event(OTHER_SCAN_RESULT, 2);
+            if status == HCI_CONNECTION_ALREADY_EXISTS {
+                assert!(host.next_outgoing(2).is_none());
+            } else {
+                let (opcode, params) = next_hci(&mut host);
+                assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
+                assert_eq!(&params[..6], &[2; 6]);
+            }
+        }
+    }
+
+    #[test]
+    fn general_scan_does_not_release_on_another_peers_rejection() {
+        let mut host = trace8_joycon_ready_channels();
+        request_inbound(&mut host, BluetoothAddress::new([3; 6]));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+        command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 4);
+        host.receive_event(OTHER_SCAN_RESULT, 2);
+        assert!(host.slot_address(BluetoothAddress::new([2; 6])).is_none());
     }
 
     #[test]
