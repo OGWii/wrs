@@ -28,6 +28,27 @@ pub(crate) fn join_chord(
     }
 }
 
+pub(crate) fn pair_for_slot(
+    pair: Option<(usize, usize)>,
+    slot: usize,
+) -> Option<(usize, usize)> {
+    pair.filter(|&(left, right)| slot == left || slot == right)
+}
+
+/// Pick the logical input whose transitions should receive this HID report.
+pub(crate) fn route_sample(
+    slot: usize,
+    state: ControllerState,
+    pair: Option<(usize, usize)>,
+    combine: impl FnOnce(usize, usize) -> ControllerState,
+) -> (usize, ControllerState) {
+    if let Some((left, right)) = pair_for_slot(pair, slot) {
+        (left, combine(left, right))
+    } else {
+        (slot, state)
+    }
+}
+
 /// Switch players 1 through 4 use one through four consecutive lights.
 pub(crate) fn switch_player_light_mask(player: usize) -> u8 {
     [0x01, 0x03, 0x07, 0x0f].get(player).copied().unwrap_or(0)
@@ -66,6 +87,38 @@ mod tests {
             connected: true,
             ..ControllerState::empty()
         }
+    }
+
+    #[test]
+    fn joined_halves_share_one_slot_without_swallowing_another_pads_tap() {
+        let pair = Some((1, 0));
+        let combined = ControllerState {
+            source: ControllerSource::BluetoothHidPair(1, 0),
+            ..half(ControllerKind::JoyConPair, Buttons::B)
+        };
+        for slot in [0, 1] {
+            let routed = route_sample(slot, ControllerState::empty(), pair, |left, right| {
+                assert_eq!((left, right), (1, 0));
+                combined
+            });
+            assert_eq!(routed, (1, combined));
+        }
+
+        let mut input = crate::InputTransitions::<3>::new();
+        for buttons in [Buttons::empty(), Buttons::A, Buttons::empty()] {
+            let pad = ControllerState {
+                source: ControllerSource::BluetoothHid(2),
+                ..half(ControllerKind::SwitchPro, buttons)
+            };
+            let (slot, state) = route_sample(2, pad, pair, |_, _| combined);
+            input.sample(slot, state).unwrap();
+        }
+        let pad = input
+            .take(2)
+            .expect("unrelated controller must keep its own slot");
+        assert_eq!(pad.buttons_down, Buttons::A);
+        assert_eq!(pad.buttons_up, Buttons::A);
+        assert!(pad.buttons.is_empty());
     }
 
     #[test]

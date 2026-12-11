@@ -2131,10 +2131,7 @@ impl ControllerManager {
             None
         };
         for slot in 0..MAX_BLUETOOTH_HID_CONTROLLERS {
-            if active_pair
-                .map(|(left, right)| slot == left || slot == right)
-                .unwrap_or(false)
-            {
+            if crate::joycon::pair_for_slot(active_pair, slot).is_some() {
                 continue;
             }
             let connected = self.bluetooth[slot].connected;
@@ -2477,9 +2474,7 @@ impl ControllerManager {
             self.bluetooth[slot].state.buttons = Buttons::empty();
             self.bluetooth[slot].state.axes = Axes::default();
             // One malformed half invalidates the current logical pair.
-            if let Some((left, right)) = self.joycon_pair()
-                && (slot == left || slot == right)
-            {
+            if crate::joycon::pair_for_slot(self.joycon_pair(), slot).is_some() {
                 self.clear_joycon_pair();
             }
             self.reset_input(BT_SLOT_BASE + slot, ResetReason::InvalidReport);
@@ -2567,28 +2562,24 @@ impl ControllerManager {
             true
         };
         if controls_changed {
-            if let Some((left, right)) = self.active_joycon_pair() {
-                let paired =
-                    combine_joycon_pair(left, right, self.bluetooth[left], self.bluetooth[right]);
-                self.transitions
-                    .sample(BT_SLOT_BASE + left, paired)
-                    .map_err(InputFailure::Transition)?;
-            } else {
-                self.transitions
-                    .sample(BT_SLOT_BASE + slot, self.bluetooth[slot].state)
-                    .map_err(InputFailure::Transition)?;
-            }
+            let (target, state) = crate::joycon::route_sample(
+                slot,
+                self.bluetooth[slot].state,
+                self.active_joycon_pair(),
+                |left, right| {
+                    combine_joycon_pair(left, right, self.bluetooth[left], self.bluetooth[right])
+                },
+            );
+            self.transitions
+                .sample(BT_SLOT_BASE + target, state)
+                .map_err(InputFailure::Transition)?;
         }
         Ok(())
     }
 
     /// Clears a Bluetooth HID slot and its transition history.
     pub fn clear_bluetooth_slot(&mut self, slot: usize) {
-        if self
-            .joycon_pair()
-            .map(|(left, right)| slot == left || slot == right)
-            .unwrap_or(false)
-        {
+        if crate::joycon::pair_for_slot(self.joycon_pair(), slot).is_some() {
             self.clear_joycon_pair();
         }
         if let Some(bt_slot) = self.bluetooth.get_mut(slot) {
