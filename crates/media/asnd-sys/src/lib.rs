@@ -112,6 +112,10 @@ static ASND_DSP_PERCENT: AtomicU32 = AtomicU32::new(0);
 static ASND_DSP_PROCESS_TIME: AtomicU32 = AtomicU32::new(0);
 static ASND_CURRENT_BUFFER: AtomicUsize = AtomicUsize::new(0);
 
+// The initial allocation stays alive for the guard's entire lifetime, even
+// when a queued buffer is promoted. Its address cannot be reused by another
+// owned voice while the old guard exists. Zero denotes no owned guard.
+static VOICE_OWNER: [AtomicUsize; MAX_SND_VOICES] = [const { AtomicUsize::new(0) }; MAX_SND_VOICES];
 static VOICE_FLAGS: [AtomicI32; MAX_SND_VOICES] = [const { AtomicI32::new(0) }; MAX_SND_VOICES];
 static VOICE_FORMAT: [AtomicI32; MAX_SND_VOICES] = [const { AtomicI32::new(0) }; MAX_SND_VOICES];
 static VOICE_PITCH: [AtomicI32; MAX_SND_VOICES] = [const { AtomicI32::new(0) }; MAX_SND_VOICES];
@@ -273,6 +277,8 @@ fn clear_voice_runtime(slot: usize) {
 }
 
 fn deactivate_voice(slot: usize) {
+    let _guard = ogc_sys::InterruptGuard::new();
+    VOICE_OWNER[slot].store(0, Ordering::Release);
     VOICE_FLAGS[slot].store(0, Ordering::Release);
     VOICE_PTR_1[slot].store(0, Ordering::Release);
     VOICE_PTR_2[slot].store(0, Ordering::Release);
@@ -620,12 +626,27 @@ impl OwnedVoice {
         self.voice
     }
 
+    fn owner(&self) -> usize {
+        self.buffers[0].as_bytes().as_ptr() as usize
+    }
+
+    // Check ownership and act under the same guard: an interrupt may
+    // replace this voice even between two operations on the same thread.
+    fn if_current(&self, stale: i32, action: impl FnOnce(i32) -> i32) -> i32 {
+        let _guard = ogc_sys::InterruptGuard::new();
+        if self.active && VOICE_OWNER[self.voice as usize].load(Ordering::Acquire) == self.owner() {
+            action(self.voice)
+        } else {
+            stale
+        }
+    }
+
     pub fn status(&self) -> i32 {
-        status_voice(self.voice)
+        self.if_current(SND_UNUSED, status_voice)
     }
 
     pub fn pause(&self, paused: bool) -> i32 {
-        pause_voice(self.voice, if paused { 1 } else { 0 })
+        self.if_current(SND_INVALID, |voice| pause_voice(voice, i32::from(paused)))
     }
 
     pub fn buffer_count(&self) -> usize {
@@ -641,7 +662,14 @@ impl OwnedVoice {
         // SAFETY: `self.buffers` retains every accepted allocation until the
         // voice is stopped. The new buffer is aligned, padded, non-empty, and
         // remains owned by this call until ASND reports successful retention.
-        let status = unsafe { add_voice(self.voice, buffer.as_mut_ptr(), buffer.len()) };
+        let status = unsafe {
+            add_voice_inner(
+                self.voice,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                Some(self.owner()),
+            )
+        };
         if status == SND_OK {
             self.buffers.push(buffer);
             Ok(())
@@ -657,7 +685,7 @@ impl OwnedVoice {
 
     fn stop_backend(&mut self) {
         if self.active {
-            let _ = stop_voice(self.voice);
+            let _ = self.if_current(SND_UNUSED, stop_voice);
             self.active = false;
         }
     }
@@ -680,6 +708,11 @@ impl Drop for OwnedVoice {
     }
 }
 
+enum VoiceOwner {
+    Raw(AsndVoiceCallback),
+    Owned(OwnedVoiceCallback),
+}
+
 struct VoiceRequest {
     voice: i32,
     format: i32,
@@ -689,7 +722,7 @@ struct VoiceRequest {
     size_snd: i32,
     volume_l: i32,
     volume_r: i32,
-    callback: AsndVoiceCallback,
+    owner: VoiceOwner,
     infinite: bool,
 }
 
@@ -711,6 +744,20 @@ fn set_voice_inner(request: VoiceRequest) -> i32 {
 
     unsafe { dc_flush_range(request.snd.cast_const(), request.size_snd as u32) };
 
+    let (owner, owned_callback, callback) = match request.owner {
+        VoiceOwner::Raw(callback) => (0, None, callback),
+        VoiceOwner::Owned(callback) => (
+            request.snd as usize,
+            callback,
+            callback.map(|_| owned_voice_callback as unsafe extern "C" fn(i32)),
+        ),
+    };
+    let _guard = ogc_sys::InterruptGuard::new();
+    VOICE_OWNER[slot].store(owner, Ordering::Release);
+    OWNED_VOICE_CALLBACK[slot].store(
+        owned_callback.map_or(0, |cb| cb as *const () as usize),
+        Ordering::Release,
+    );
     VOICE_FLAGS[slot].store(
         format | voice_step(format) | VOICE_UPDATE | loop_flag,
         Ordering::Release,
@@ -732,9 +779,9 @@ fn set_voice_inner(request: VoiceRequest) -> i32 {
     }
     VOICE_TICKS[slot].store(0, Ordering::Release);
     VOICE_PHASE[slot].store(0, Ordering::Release);
-    VOICE_HAS_CALLBACK[slot].store(request.callback.is_some(), Ordering::Release);
+    VOICE_HAS_CALLBACK[slot].store(callback.is_some(), Ordering::Release);
     VOICE_CALLBACK[slot].store(
-        request.callback.map_or(0, |cb| cb as *const () as usize),
+        callback.map_or(0, |cb| cb as *const () as usize),
         Ordering::Release,
     );
     VOICE_CALLBACK_ACTIVE[slot].store(false, Ordering::Release);
@@ -1081,7 +1128,7 @@ pub unsafe fn set_voice(config: VoiceConfig) -> i32 {
         size_snd: config.size_snd,
         volume_l: config.volume_l,
         volume_r: config.volume_r,
-        callback: config.callback,
+        owner: VoiceOwner::Raw(config.callback),
         infinite: false,
     })
 }
@@ -1101,7 +1148,7 @@ pub unsafe fn set_infinite_voice(config: InfiniteVoiceConfig) -> i32 {
         size_snd: config.size_snd,
         volume_l: config.volume_l,
         volume_r: config.volume_r,
-        callback: None,
+        owner: VoiceOwner::Raw(None),
         infinite: true,
     })
 }
@@ -1111,12 +1158,26 @@ pub unsafe fn set_infinite_voice(config: InfiniteVoiceConfig) -> i32 {
 /// `snd` must point to a second buffer with the same format as the voice's
 /// first buffer and must satisfy ASND's hardware alignment rules.
 pub unsafe fn add_voice(voice: i32, snd: *mut c_void, size_snd: i32) -> i32 {
+    unsafe { add_voice_inner(voice, snd, size_snd, None) }
+}
+
+unsafe fn add_voice_inner(
+    voice: i32,
+    snd: *mut c_void,
+    size_snd: i32,
+    owner: Option<usize>,
+) -> i32 {
     unsafe {
         let Some(slot) = voice_index(voice) else {
             return SND_INVALID;
         };
+        if !valid_voice_buffer(snd.cast_const(), size_snd) {
+            return SND_INVALID;
+        }
+        dc_flush_range(snd.cast_const(), size_snd as u32);
+        let _guard = ogc_sys::InterruptGuard::new();
         let flags = VOICE_FLAGS[slot].load(Ordering::Acquire);
-        if !valid_voice_buffer(snd.cast_const(), size_snd)
+        if owner.is_some_and(|id| VOICE_OWNER[slot].load(Ordering::Acquire) != id)
             || (flags & (VOICE_UPDATE | VOICE_UPDATEADD)) != 0
             || !voice_active(flags)
         {
@@ -1126,7 +1187,6 @@ pub unsafe fn add_voice(voice: i32, snd: *mut c_void, size_snd: i32) -> i32 {
             return SND_BUSY;
         }
         let start = mem_virtual_to_physical(snd.cast_const()) as usize;
-        dc_flush_range(snd.cast_const(), size_snd as u32);
         VOICE_PTR_2[slot].store(start, Ordering::Release);
         VOICE_END_2[slot].store(start.wrapping_add(size_snd as usize), Ordering::Release);
         VOICE_FLAGS[slot].store(
@@ -1140,76 +1200,48 @@ pub unsafe fn add_voice(voice: i32, snd: *mut c_void, size_snd: i32) -> i32 {
 /// Starts a finite ASND voice while transferring ownership of its sample data.
 pub fn set_voice_owned(
     config: OwnedVoiceConfig,
-    mut buffer: OwnedVoiceBuffer,
+    buffer: OwnedVoiceBuffer,
 ) -> Result<OwnedVoice, OwnedVoiceError> {
-    let (callback, owned_callback) = if let Some(callback) = config.callback {
-        let Some(slot) = voice_index(config.voice) else {
-            return Err(OwnedVoiceError {
-                status: SND_INVALID,
-                buffer,
-            });
-        };
-        let previous =
-            OWNED_VOICE_CALLBACK[slot].swap(callback as *const () as usize, Ordering::AcqRel);
-        (
-            Some(owned_voice_callback as unsafe extern "C" fn(i32)),
-            Some((slot, previous)),
-        )
-    } else {
-        (None, None)
-    };
-    // SAFETY: the returned `OwnedVoice` retains `buffer` until it stops the
-    // voice. On failure ASND does not retain the pointer and the buffer is
-    // returned in `OwnedVoiceError`.
-    let status = unsafe {
-        set_voice(VoiceConfig {
-            voice: config.voice,
-            format: config.format,
-            pitch: config.pitch,
-            delay: config.delay,
-            snd: buffer.as_mut_ptr(),
-            size_snd: buffer.len(),
-            volume_l: config.volume_l,
-            volume_r: config.volume_r,
-            callback,
-        })
-    };
-
-    if status == SND_OK {
-        Ok(OwnedVoice {
-            voice: config.voice,
-            buffers: alloc::vec![buffer],
-            active: true,
-        })
-    } else {
-        if let Some((slot, previous)) = owned_callback {
-            OWNED_VOICE_CALLBACK[slot].store(previous, Ordering::Release);
-        }
-        Err(OwnedVoiceError { status, buffer })
-    }
+    start_owned(config, buffer, false)
 }
 
 /// Starts a looping ASND voice while transferring ownership of its sample data.
 pub fn set_infinite_voice_owned(
     config: OwnedInfiniteVoiceConfig,
-    mut buffer: OwnedVoiceBuffer,
+    buffer: OwnedVoiceBuffer,
 ) -> Result<OwnedVoice, OwnedVoiceError> {
-    // SAFETY: the returned `OwnedVoice` retains `buffer` until it stops the
-    // voice. On failure ASND does not retain the pointer and the buffer is
-    // returned in `OwnedVoiceError`.
-    let status = unsafe {
-        set_infinite_voice(InfiniteVoiceConfig {
+    start_owned(
+        OwnedVoiceConfig {
             voice: config.voice,
             format: config.format,
             pitch: config.pitch,
             delay: config.delay,
-            snd: buffer.as_mut_ptr(),
-            size_snd: buffer.len(),
             volume_l: config.volume_l,
             volume_r: config.volume_r,
-        })
-    };
+            callback: None,
+        },
+        buffer,
+        true,
+    )
+}
 
+fn start_owned(
+    config: OwnedVoiceConfig,
+    mut buffer: OwnedVoiceBuffer,
+    infinite: bool,
+) -> Result<OwnedVoice, OwnedVoiceError> {
+    let status = set_voice_inner(VoiceRequest {
+        voice: config.voice,
+        format: config.format,
+        pitch: config.pitch,
+        delay: config.delay,
+        snd: buffer.as_mut_ptr(),
+        size_snd: buffer.len(),
+        volume_l: config.volume_l,
+        volume_r: config.volume_r,
+        owner: VoiceOwner::Owned(config.callback),
+        infinite,
+    });
     if status == SND_OK {
         Ok(OwnedVoice {
             voice: config.voice,
@@ -1399,6 +1431,30 @@ mod tests {
         end();
         init();
         TestGuard
+    }
+
+    #[test]
+    fn retired_owner_cannot_control_a_reused_slot() {
+        let _guard = test_guard();
+        let config = OwnedInfiniteVoiceConfig {
+            voice: 1,
+            format: VOICE_STEREO_16BIT,
+            pitch: 48_000,
+            delay: 0,
+            volume_l: 192,
+            volume_r: 192,
+        };
+        let buffer = || OwnedVoiceBuffer::copy_from_slice(&[1; 32]).unwrap();
+        let mut old = set_infinite_voice_owned(config, buffer()).unwrap();
+        assert_eq!(stop_voice(1), SND_OK);
+        let new = set_infinite_voice_owned(config, buffer()).unwrap();
+        assert_eq!(old.status(), SND_UNUSED);
+        assert_eq!(old.pause(true), SND_INVALID);
+        assert_eq!(old.add_buffer(buffer()).unwrap_err().status(), SND_INVALID);
+        drop(old);
+        assert_eq!(new.status(), SND_WORKING);
+        new.stop();
+        assert_eq!(status_voice(1), SND_UNUSED);
     }
 
     #[test]
