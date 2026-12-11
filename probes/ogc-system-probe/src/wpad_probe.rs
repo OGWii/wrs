@@ -49,6 +49,12 @@ pub fn run(logger: &mut ProbeLogger) {
         "WPAD starts disabled",
         wpad::get_status() == wpad::WPAD_STATE_DISABLED,
     );
+    #[cfg(feature = "dolphin-automation")]
+    logger.record(
+        "WPAD disabled flush returns not ready for one and ALL",
+        wpad::flush(wpad::WPAD_CHAN_0) == wpad::WPAD_ERR_NOT_READY as i32
+            && wpad::flush(wpad::WPAD_CHAN_ALL) == wpad::WPAD_ERR_NOT_READY as i32,
+    );
     let disabled_dropped = wpad::dropped_events(wpad::WPAD_CHAN_0);
     logger.note_i32("WPAD disabled dropped events result", disabled_dropped);
     logger.record(
@@ -226,7 +232,63 @@ fn probe_event_buffer_queue(logger: &mut ProbeLogger) {
         "WPAD caller event buffer reports one dropped event",
         wpad::dropped_events(channel) == 1,
     );
+    probe_event_flush(logger);
     let _ = wpad::disconnect(channel);
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_event_flush(logger: &mut ProbeLogger) {
+    use wpad::{
+        WPAD_BUTTON_A as A, WPAD_BUTTON_B as B, WPAD_CHAN_0 as CALLER, WPAD_CHAN_3 as RING,
+        WPAD_CHAN_ALL as ALL, dolphin_probe_push_buttons as push,
+    };
+
+    let empty = wpad::WPAD_ERR_QUEUE_EMPTY as i32;
+    let absent = wpad::WPAD_ERR_NO_CONTROLLER as i32;
+    let read = |chan| {
+        let mut event = wpad::WpadData::default();
+        // SAFETY: the output is live for this synchronous read.
+        let rc = unsafe { wpad::read_event(chan, &mut event) };
+        (rc, event.btns_h)
+    };
+
+    // The previous checks drained both queues. Channel 0 retains a one-entry buffer.
+    let queued = push(RING, A) == 0 && push(RING, B) == 0;
+    let count = wpad::flush(RING);
+    logger.record("WPAD default flush drains two", queued && count == 2 && read(RING).0 == empty);
+
+    let queued = push(CALLER, A) == 0;
+    let count = wpad::flush(CALLER);
+    let after = read(CALLER);
+    logger.note_i32("WPAD caller flush count", count);
+    logger.note_i32("WPAD caller read after flush", after.0);
+    logger.record("WPAD caller flush discards one", queued && count == 1 && after.0 == empty);
+
+    let queued = push(CALLER, A) == 0 && push(CALLER, B) == 0;
+    let dropped = wpad::dropped_events(CALLER);
+    logger.record(
+        "WPAD flush retains one-entry caller registration",
+        queued && dropped == 1 && read(CALLER) == (0, B) && read(CALLER).0 == empty,
+    );
+
+    let missing = read(wpad::WPAD_CHAN_1).0;
+    let queued = push(CALLER, A) == 0 && push(RING, B) == 0;
+    let status = wpad::flush(ALL);
+    let first = read(CALLER);
+    let later = read(RING);
+    logger.note_i32("WPAD flush ALL with a gap", status);
+    logger.record(
+        "WPAD ALL stops at the first missing controller",
+        queued && missing == absent && status == absent && first.0 == empty && later == (0, B),
+    );
+
+    // Exercise all API indices through the producer hook, not six physical controllers.
+    let n = wpad::WPAD_MAX_DEVICES as i32;
+    let queued = (0..n).all(|ch| push(ch, B) == 0);
+    let count = wpad::flush(ALL);
+    let drained = (0..n).all(|ch| read(ch).0 == empty);
+    logger.note_i32("WPAD flush ALL count", count);
+    logger.record("WPAD ALL drains every active queue", queued && count == n && drained);
 }
 
 fn probe_active_search(logger: &mut ProbeLogger) {

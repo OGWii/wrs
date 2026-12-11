@@ -1076,65 +1076,47 @@ pub fn dropped_events(chan: i32) -> i32 {
     };
     WPAD_DROPPED[chan].swap(0, Ordering::AcqRel) as i32
 }
+
+/// Discard queued reports without changing the registered buffer or current input.
+/// As in WPAD_Flush, ALL stops at the first channel that cannot be read.
 pub fn flush(chan: i32) -> i32 {
-    if cfg!(target_arch = "powerpc") {
-        if chan == WPAD_CHAN_ALL {
-            let mut total = 0;
-            for idx in 0..WPAD_MAX_DEVICES {
-                let count = unsafe { REPORT_RING_COUNT[idx] as i32 };
-                unsafe {
-                    REPORT_RING_HEAD[idx] = 0;
-                    REPORT_RING_TAIL[idx] = 0;
-                    REPORT_RING_COUNT[idx] = 0;
-                }
-                total += count;
-            }
-            return total;
-        }
-        let Some(chan) = valid_chan(chan) else {
-            return WPAD_ERR_BAD_CHANNEL as i32;
-        };
-        if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED {
-            return WPAD_ERR_NOT_READY as i32;
-        }
-        if !WPAD_CONNECTED[chan].load(Ordering::Acquire) {
-            return WPAD_ERR_NO_CONTROLLER as i32;
-        }
-        let count = unsafe { REPORT_RING_COUNT[chan] as i32 };
-        unsafe {
-            REPORT_RING_HEAD[chan] = 0;
-            REPORT_RING_TAIL[chan] = 0;
-            REPORT_RING_COUNT[chan] = 0;
-        }
-        return count;
-    }
-    if !wpad_host_compatibility_enabled() {
-        return 0;
-    }
-    if chan == WPAD_CHAN_ALL {
-        let mut total = 0;
-        for idx in 0..WPAD_MAX_DEVICES {
-            let count = unsafe { REPORT_RING_COUNT[idx] as i32 };
-            unsafe {
-                REPORT_RING_HEAD[idx] = 0;
-                REPORT_RING_TAIL[idx] = 0;
-                REPORT_RING_COUNT[idx] = 0;
-            }
-            total += count;
-        }
-        return total;
-    }
-    let Some(chan) = valid_chan(chan) else {
+    let channels = if chan == WPAD_CHAN_ALL {
+        0..WPAD_MAX_DEVICES
+    } else if let Some(index) = valid_chan(chan) {
+        index..index + 1
+    } else {
         return WPAD_ERR_BAD_CHANNEL as i32;
     };
-    let count = unsafe { REPORT_RING_COUNT[chan] as i32 };
-    unsafe {
-        REPORT_RING_HEAD[chan] = 0;
-        REPORT_RING_TAIL[chan] = 0;
-        REPORT_RING_COUNT[chan] = 0;
+    if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED {
+        return WPAD_ERR_NOT_READY as i32;
     }
-    count
+
+    let mut total = 0;
+    for index in channels {
+        if !WPAD_CONNECTED[index].load(Ordering::Acquire) {
+            return WPAD_ERR_NO_CONTROLLER as i32;
+        }
+        #[cfg(target_arch = "powerpc")]
+        if powerpc_backend::native_handshake_pending(index) {
+            return WPAD_ERR_NOT_READY as i32;
+        }
+        // Move only the selected queue's read cursor. Do not publish discarded
+        // reports through read_event or reset the producer's drop counter.
+        unsafe {
+            if !EVENT_BUFS[index].is_null() && EVENT_BUF_COUNTS[index] != 0 {
+                total += EVENT_BUF_QUEUED[index] as i32;
+                EVENT_BUF_HEAD[index] = EVENT_BUF_WRITE[index];
+                EVENT_BUF_QUEUED[index] = 0;
+            } else {
+                total += REPORT_RING_COUNT[index] as i32;
+                REPORT_RING_HEAD[index] = REPORT_RING_TAIL[index];
+                REPORT_RING_COUNT[index] = 0;
+            }
+        }
+    }
+    total
 }
+
 pub fn read_pending(chan: i32, datacb: WpadDataCallback) -> i32 {
     if cfg!(target_arch = "powerpc") {
         unsafe {
