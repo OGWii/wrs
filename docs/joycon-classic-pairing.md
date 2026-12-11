@@ -22,16 +22,39 @@ used by the application.
 
 `ogc-bt-sync/joycon-reconnect-probe` is off in normal builds. It attempts
 a session-only bond after an explicit scan and keeps the negotiated key
-in SDK memory. An inbound reconnect using that bond must authenticate and
-encrypt its link before input is accepted. A mismatched, rejected, or
-timed-out exchange cannot create a session bond. The manual setup remains
-the fallback. There is no persistence to NAND or cross-app key handoff.
+in SDK memory. A later general scan that discovers the same Joy-Con
+uses that key instead of starting manual pairing again. For both an
+incoming and a Wii-initiated reconnect, the link must authenticate and
+enable encryption before HID can open. A failed authentication does not
+replace the saved key or fall back to manual pairing on that link.
+There is no persistence to NAND or cross-app key handoff.
 
-HBC uses the feature name `joycon-reconnect-probe` and displays the
-number of recorded session keys, not their contents. For the physical
+HBC uses the feature name `joycon-reconnect-probe`. A key collected from
+the manual pairing exchange remains provisional even if the controller sends
+input. The SDK marks it as a verified session bond only after the radio
+acknowledges the key reply for the same peer and reports successful
+authentication and encryption on that link. A failed wake leaves the
+key provisional. The diagnostic reports both counts, never key bytes.
+Verification does not save the bond to persistent storage. For the physical
 wake test, let both controllers disconnect while HBC stays open, then
 press a normal button on each without scanning. Check input before
 selecting single or dual mode again.
+
+### Controlled disconnect
+
+In HBC, open HOME → Controllers → Wireless Controller Settings → Switch / Joy-Con.
+In a reconnect probe build, select **Probe: Disconnect left Joy-Con** or the
+right-side action. The SDK rejects the request unless exactly one connected
+controller of that side has a session key candidate or a verified bond.
+Wait for the adapter to
+confirm disconnection. Press a normal button without a SYNC press or a scan.
+The same action is available as `hbc-control.py joycon-disconnect left`.
+
+Wireless Settings also has a separate, session-only **Auto-disconnect** timer
+for each Bluetooth Switch Pro or Joy-Con link. It starts at Never. A held
+button or a calibrated stick deflection resets that link's timer; regularly
+sent neutral packets do not. It disconnects the Bluetooth link, does not
+change pairing, and is independent of the Wii Remote timer.
 
 ## Shared SDK pairing goal
 
@@ -41,18 +64,26 @@ HBC-private NAND file can only support that title; it is not a
 console-wide backend. Do not store raw keys on removable media or pass
 them through app arguments.
 
-The Wii Bluetooth adapter is a candidate, not a selected backend. The
-[physical audit](../DEVELOPMENT_RESULTS.md#2026-12-11-joy-con-reconnect-and-shared-adapter-storage)
-verified ten occupied slots out of sixteen and an unused synthetic
-address. The next test must use the working SDK transport, add at most
-one synthetic record, verify the count and preserve all other records,
-read it from a separate app, test cold power loss, and remove only the
-matching synthetic record. Do not clear or overwrite the system list.
+The Wii Bluetooth adapter is a candidate, not a selected backend. A
+single synthetic record survived a relaunch and a 60-second power
+disconnect. The whole-table read stopped after seven records with no
+matching completion. No real Joy-Con key was stored. Keep the synthetic
+record and other pairings unchanged until the unaffected records can
+be verified.
 
-After proving storage, verify an actual Joy-Con reconnect with
-authentication, encryption and HID input. The current failure is
-Authentication Complete `0x05` after the adapter acknowledged a matching
-saved-key reply. More durable storage cannot fix that failure by itself.
+Physical run `1797017215-332184000` returned a matching readback for
+the same live left Joy-Con connection, then acknowledged the key
+reply and returned Authentication Complete `0x05`. It did not reach
+encryption, and the SDK did not verify a bond. A stored-versus-extracted
+key mismatch did not explain that result. The cause of the radio
+authentication failure remains unknown.
+
+The host regression for an outbound connection via general inquiry
+checks reuse of a known Joy-Con's session key, a successful encrypted
+path, and rejection of `0x05` without changing the key. The latest
+physical run, `1797017826-262588000`, did not reach that case: the
+initial scan and one retry did not capture a key. One-button wake
+and cross-app authentication remain unverified.
 
 ## References and credit
 
