@@ -22,6 +22,17 @@ The manifest selects the application's dependencies and features. The std
 command uses the pinned, prepared Wii standard library. Each command writes
 a DOL and a manifest with the artifact hash and build selection.
 
+When you supply `--manifest-path`, the command builds in a new, empty
+directory. This prevents reuse of another checkout's code. The command
+removes its temporary Cargo files when it finishes. Use `elf_path` in the
+output manifest for debugging. The SDK keeps one generated ELF per DOL
+destination and build mode under `target/xtask/<mode>/external-elf/`.
+A new build for that destination replaces the previous symbols. Use
+different output names for simultaneous builds. Save any required evidence
+outside `target` before a rebuild or cleanup. When you discard the DOL,
+you can also remove its generated ELF. Builds without `--manifest-path`
+use the existing workspace locations.
+
 ## Required review
 
 Review the application's actual source and resolved dependency graph. Record

@@ -21,6 +21,7 @@ mod boot_ipc_trace_tests;
 #[cfg(test)]
 #[path = "../../crates/compatibility/ogc-card/src/metadata_submit_error.rs"]
 mod card_metadata_submit_error_tests;
+mod dol_build;
 mod dol_mode;
 mod dolphin;
 #[cfg(test)]
@@ -989,8 +990,6 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         .arg("json-target-spec")
         .arg("--target")
         .arg(&target_spec)
-        .arg("--target-dir")
-        .arg(&target_dir)
         .arg("--release")
         .arg("-p")
         .arg(package)
@@ -1016,17 +1015,16 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         .and_then(|path| path.parent())
         .unwrap_or(&root)
         .to_path_buf();
-    if let Some(path) = manifest_path {
+    if let Some(path) = &manifest_path {
         command.arg("--manifest-path").arg(path);
     }
-    run_command(&mut command)?;
 
-    let release_dir = target_dir.join("powerpc-nintendo-none/release");
-    let elf_path = release_dir.join(if target_kind == "--example" {
-        PathBuf::from("examples").join(target)
-    } else {
-        PathBuf::from(target)
-    });
+    let relative_elf =
+        Path::new("powerpc-nintendo-none/release").join(if target_kind == "--example" {
+            PathBuf::from("examples").join(target)
+        } else {
+            PathBuf::from(target)
+        });
     let output_path = output_path.unwrap_or_else(|| {
         let safe_package = package
             .chars()
@@ -1049,8 +1047,13 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
     {
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
-    gc_elf::convert_elf_file(&elf_path, &output_path, gc_elf::DolProfile::Libogc)
-        .map_err(|error| error.to_string())?;
+    let elf_path = dol_build::convert(
+        &mut command,
+        &target_dir,
+        manifest_path.is_some(),
+        &relative_elf,
+        &output_path,
+    )?;
     let dol =
         fs::read(&output_path).map_err(|error| format!("{}: {error}", output_path.display()))?;
     let digest = Sha256::digest(&dol);
