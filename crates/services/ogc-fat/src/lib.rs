@@ -2558,6 +2558,12 @@ fn parse_fat_mount_at(
             parse_bpb(&sector0)?,
         );
     }
+    // A sector-zero exFAT boot record also ends in 0x55aa. Do not
+    // interpret its executable boot code as MBR partition entries.
+    // This is only a format rejection; exFAT validates the volume separately.
+    if &sector0[3..11] == b"EXFAT   " && sector0[11..64].iter().all(|&byte| byte == 0) {
+        return Err(FatError::UnsupportedVariant);
+    }
     let has_gpt = gpt::protective_sector_count(&sector0).is_some();
     if let Ok(parsed) = parse_bpb(&sector0) {
         // A valid superfloppy always takes precedence; only its failure can
