@@ -215,6 +215,7 @@ pub enum ConnectionFailureDetail {
     DuplicateLink(DuplicateLinkSource),
     L2capOpen(u16),
     L2capConfig(u16),
+    L2capCommandReject(u16),
     Timeout,
     InvalidReply,
     Setup(switch::SwitchSetupError),
@@ -4069,8 +4070,31 @@ impl HidHost {
                     self.queue_acl(&response[..len]);
                 }
             }
-            L2capSignalPayload::Unknown { .. }
-                if !matches!(signal.code, L2CAP_CMD_REJECT | L2CAP_ECHO_RSP) =>
+            L2capSignalPayload::Unknown { payload, .. } if signal.code == L2CAP_CMD_REJECT => {
+                let Some(reason) = payload.get(..2) else {
+                    self.diagnostic.malformed += 1;
+                    return;
+                };
+                let link = self.links[slot].as_ref().unwrap();
+                let id = Some(signal.identifier);
+                if [&link.control_config, &link.interrupt_config].iter().any(|pending| {
+                    pending.connection_request == id || pending.configuration_request == id
+                }) {
+                    self.remember_connection_failure(
+                        slot,
+                        ConnectionStage::InputChannels,
+                        ConnectionFailureDetail::L2capCommandReject(u16::from_le_bytes([
+                            reason[0], reason[1],
+                        ])),
+                    );
+                    self.disconnect(slot);
+                    self.emit(HidEvent::Failed {
+                        slot: Some(slot),
+                        failure: Failure::Channel,
+                    });
+                }
+            }
+            L2capSignalPayload::Unknown { .. } if signal.code != L2CAP_ECHO_RSP =>
             {
                 // Information and other unsupported commands reach C's default
                 // case; Command Reject and Echo Response need no reply.
@@ -5728,6 +5752,31 @@ mod tests {
             parse_l2cap_signal_payload(parse_l2cap_signal(payload).unwrap()).unwrap(),
             L2capSignalPayload::ConnectionRequest { psm: L2CAP_PSM_HID_INTR, .. }
         ));
+    }
+
+    #[test]
+    fn wireless_matched_l2cap_command_reject_is_not_just_a_timeout() {
+        let mut host = ready();
+        let slot = host.allocate(BluetoothAddress::new([6, 5, 4, 3, 2, 1]), 0).unwrap();
+        let link = host.links[slot].as_mut().unwrap();
+        link.handle = Some(1);
+        link.authenticated = true;
+        host.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+        let id = host.links[slot].as_ref().unwrap().control_config.connection_request.unwrap();
+        assert!(matches!(host.next_outgoing(0), Some(Outgoing::Acl(_))));
+        let mut packet = [0; 128];
+        let len = build_l2cap_command_reject(
+            &mut packet, 1, id.wrapping_add(1), L2CAP_CMD_NOT_UNDERSTOOD,
+        ).unwrap();
+        host.receive_acl(&packet[..len]);
+        assert!(host.diagnostics().last_connection_failure.is_none());
+
+        let len = build_l2cap_command_reject(&mut packet, 1, id, L2CAP_CMD_NOT_UNDERSTOOD).unwrap();
+        host.receive_acl(&packet[..len]);
+        let failure = host.diagnostics().last_connection_failure.unwrap();
+        assert_eq!(failure.stage, ConnectionStage::InputChannels);
+        assert_eq!(failure.detail, ConnectionFailureDetail::L2capCommandReject(L2CAP_CMD_NOT_UNDERSTOOD));
+        assert!(host.links[slot].is_none());
     }
 
     #[cfg(feature = "joycon-reconnect-probe")]

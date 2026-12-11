@@ -953,6 +953,7 @@ fn connection_failure_label(failure: ConnectionFailure) -> alloc::string::String
         }
         ConnectionFailureDetail::L2capOpen(code) => alloc::format!("L2CAP open 0x{code:04X}"),
         ConnectionFailureDetail::L2capConfig(code) => alloc::format!("L2CAP config 0x{code:04X}"),
+        ConnectionFailureDetail::L2capCommandReject(code) => alloc::format!("L2CAP reject 0x{code:04X}"),
         ConnectionFailureDetail::Timeout => "no reply".into(),
         ConnectionFailureDetail::InvalidReply => "invalid reply".into(),
         ConnectionFailureDetail::EndedWithoutStatus => unreachable!(),
