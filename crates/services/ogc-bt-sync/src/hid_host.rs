@@ -3304,6 +3304,25 @@ impl HidHost {
         }
         Ok(())
     }
+
+    fn retire_channel_output(&mut self, handle: u16, remote_cid: u16) {
+        // Only a first fragment contains the L2CAP header. Keep leading
+        // continuations: their first fragment already went to the adapter.
+        let mut retiring = false;
+        self.acl.retain(|packet| {
+            let Ok(acl) = parse_acl_packet(packet) else {
+                return true;
+            };
+            if acl.handle != handle {
+                return true;
+            }
+            if acl.packet_boundary == L2CAP_ACL_START {
+                retiring = acl.payload.get(2..4) == Some(&remote_cid.to_le_bytes());
+            }
+            !retiring
+        });
+    }
+
     /// Queue a steady Nintendo player light update for the specified ready link.
     /// A successful submission does not mean the controller acknowledged it.
     pub fn set_switch_player_lights(&mut self, slot: usize, handle: u16, mask: u8) -> bool {
@@ -3384,13 +3403,14 @@ impl HidHost {
 
     /// Signal only a ready Nintendo link; stop sends an explicit neutral report.
     pub fn set_switch_locator(&mut self, slot: usize, handle: u16, mask: u8, active: bool) -> bool {
-        let Some(link) = self.links.get_mut(slot).and_then(Option::as_mut) else {
+        let Some(link) = self.links.get(slot).and_then(Option::as_ref) else {
             return false;
         };
         if !link.ready || link.handle != Some(handle) || !link.family.is_switch() {
             return false;
         }
-        let Some(setup) = link.switch_setup.as_mut() else {
+        // Commit the packet counter only when the complete request fits.
+        let Some(mut setup) = link.switch_setup else {
             return false;
         };
         let enable = if active {
@@ -3401,16 +3421,21 @@ impl HidHost {
         let Some(signal) = setup.locator_packet(mask, active) else {
             return false;
         };
+        let queued = self.acl.len();
         if let Some(enable) = enable
-            && !self.send_report(slot, enable.bytes())
+            && !self.send_hid_output(slot, enable.bytes(), false)
         {
             return false;
         }
-        if !self.send_report(slot, signal.bytes()) {
+        if !self.send_hid_output(slot, signal.bytes(), false) {
+            // Neither output has left this queue. Undo the enable fragments.
+            self.acl.truncate(queued);
             return false;
         }
         // The locator overrides the steady update; don't retry the old pattern.
-        self.links[slot].as_mut().unwrap().switch_lights_pending = None;
+        let link = self.links[slot].as_mut().unwrap();
+        link.switch_setup = Some(setup);
+        link.switch_lights_pending = None;
         true
     }
 
@@ -4085,6 +4110,7 @@ impl HidHost {
                         dest_cid,
                         source_cid,
                     ) {
+                        self.retire_channel_output(handle, source_cid);
                         match self.try_queue_acl(&response[..len]) {
                             // C closes and reports the channel after it has
                             // allocated the response, even if transmission
@@ -6296,6 +6322,41 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_close_retires_only_unsent_reports_on_that_channel() {
+        let mut host = configured(ControllerFamily::Generic);
+        host.acl.clear();
+        host.hci.clear();
+
+        // Preserve the rest of a frame already started on the wire.
+        host.acl_size = 8;
+        assert!(host.send_report(0, &[1; 8]));
+        assert!(matches!(host.next_outgoing(0), Some(Outgoing::Acl(_))));
+        assert_eq!(host.acl.len(), 1);
+        let mut kept = host.acl.clone();
+        let local = L2CAP_HID_INTR_LOCAL_CID;
+        let remote = local + 0x10;
+        assert!(host.send_report(0, &[2; 16]));
+        host.acl_size = 64;
+        for (handle, cid) in [(1, L2CAP_HID_CTRL_LOCAL_CID + 0x10), (2, remote)] {
+            let mut packet = [0; 32];
+            let len = build_l2cap_data(&mut packet, handle, cid, &[3]).unwrap();
+            host.try_queue_acl(&packet[..len]).unwrap();
+            kept.push_back(host.acl.back().unwrap().clone());
+        }
+        assert!(host.send_report(0, &[4]));
+
+        let req = [L2CAP_DISCONN_REQ, 0x2a, 4, 0, local as u8, 0, remote as u8, 0];
+        host.signal(0, parse_l2cap_signal(&req).unwrap());
+        assert!(!host.links[0].as_ref().unwrap().channels.interrupt.ready());
+        let response = host.acl.pop_back().unwrap();
+        let acl = parse_acl_packet(&response).unwrap();
+        let l2cap = parse_l2cap_packet(acl.payload).unwrap();
+        assert_eq!(l2cap.channel_id, L2CAP_CID_SIGNALING);
+        assert_eq!(parse_l2cap_signal(l2cap.payload).unwrap().code, L2CAP_DISCONN_RSP);
+        assert_eq!(host.acl, kept);
+    }
+
+    #[test]
     fn peer_channel_disconnect_queues_response_and_keeps_acl_link() {
         let mut host = configured(ControllerFamily::Generic);
         host.acl.clear();
@@ -8144,6 +8205,40 @@ mod tests {
         assert!(host.links[0].as_ref().unwrap().hid_security_satisfied());
         assert_eq!(host.diagnostics().joycon_session_bonds, 0);
         assert_eq!(host.diagnostics().joycon_provisional_keys, 1);
+    }
+
+    #[test]
+    fn switch_locator_backpressure_is_atomic_and_nonfatal() {
+        let mut host = configured(ControllerFamily::JoyConLeft);
+        switch_ack(&mut host, switch::SWITCH_SUBCMD_LOW_POWER_MODE, true, &[]);
+        switch_ack(&mut host, switch::SWITCH_SUBCMD_SET_REPORT_MODE, true, &[]);
+        let echo = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
+        switch_ack(&mut host, switch::SWITCH_SUBCMD_SPI_FLASH_READ, true, &echo);
+        assert!(matches!(host.next_event(), Some(HidEvent::Connected { .. })));
+        assert!(host.set_switch_player_lights(0, 1, 0x03));
+
+        // Leave room for enable alone, including when it needs three fragments.
+        for (mtu, free, active) in [(64, 1, true), (8, 3, true), (64, 0, false)] {
+            host.acl.clear();
+            host.acl_size = mtu;
+            for _ in 0..QUEUE_LIMIT - free {
+                assert!(host.send_report(0, &[1]));
+            }
+            let queued = host.acl.clone();
+            let setup = host.links[0].as_ref().unwrap().switch_setup;
+            assert!(!host.set_switch_locator(0, 1, 0x30, active));
+            assert_eq!(host.diagnostics().stage, HostStage::Ready);
+            assert_eq!(host.acl, queued);
+            let link = host.links[0].as_ref().unwrap();
+            assert!(link.ready && link.switch_setup == setup);
+            assert!(link.switch_lights_pending.is_some());
+        }
+        host.acl.clear();
+        assert!(host.set_switch_locator(0, 1, 0x30, true));
+        assert_eq!(host.acl.len(), 2);
     }
 
     #[test]
