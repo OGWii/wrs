@@ -70,3 +70,27 @@ player assignment, or saved Bluetooth pairings.
 This import does not add a console-wide HOME hook. A second app must opt in.
 A physical Wii test of graphics-state and input restoration in that app is
 pending; a host test or PowerPC build does not prove it.
+
+### Direct Change Player Order shortcut
+
+Keep a `PlayerOrderMenu::default()` in a game that only needs Change Order.
+This opens the shared editor directly, not a system menu or a pairing screen.
+
+1. Scan once. Call `let pause = menu.update(&snapshot);` before game input.
+   Pass `menu.slots()` to `manager.sync_switch_player_lights`. Slots show
+   committed order. The game owns its mapping from players to game actions.
+2. While `pause` is true, skip game input and simulation. While
+   `menu.is_open()`, draw a fresh background and call `menu.draw(&mut canvas)`.
+   Continue scanning and presenting on the app's normal frame schedule.
+   Release buttons and center sticks (within 8192) before gameplay resumes.
+3. For software display, `XfbMenuCanvas::new(words, width, height, stride_words)`
+   borrows a writable back buffer of packed Y0 Cb Y1 Cr words. Pass physical
+   dimensions and the actual row pitch in u32 words. Invalid layouts return
+   `None`. The app owns synchronization, cache maintenance and presentation.
+
+Use HOME, left Joy-Con Capture, GameCube Start+Z, or Start+Select on generic
+HID and Xbox pads. Release before selecting. Use Confirm to apply, Back or
+HOME to cancel. The normal Joy-Con grip profiles and order chords apply.
+Only devices with the corresponding mapped buttons can issue each command.
+The order editor reorders Bluetooth players; input from USB pads does not
+require a Bluetooth roster entry. It does not discover or reconnect devices.

@@ -21,14 +21,9 @@ pub(crate) fn ycbcr_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
     ]
 }
 
-pub(crate) fn rgb_to_ycbcr(rgb: [u8; 3]) -> [u8; 3] {
-    let [r, g, b] = rgb.map(i32::from);
-    [
-        (16 + ((66 * r + 129 * g + 25 * b + 128) >> 8)).clamp(16, 235) as u8,
-        (128 + ((-38 * r - 74 * g + 112 * b + 128) >> 8)).clamp(16, 240) as u8,
-        (128 + ((112 * r - 94 * g - 18 * b + 128) >> 8)).clamp(16, 240) as u8,
-    ]
-}
+#[path = "xfb_rgb.rs"]
+mod xfb_rgb;
+use xfb_rgb::rgb_to_ycbcr;
 
 pub(crate) fn pack_ycbcr_pair(
     original: [u8; 4],

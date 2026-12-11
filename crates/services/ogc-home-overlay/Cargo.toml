@@ -12,6 +12,7 @@ joycon-reconnect-probe = ["ogc-bt-sync/joycon-reconnect-probe"]
 native-radio-diagnostics = ["ogc-bt-sync/native-radio-diagnostics"]
 
 [dependencies]
+ogc-ui = { path = "../ogc-ui", default-features = false }
 libm = { version = "0.2", default-features = false }
 ogc-bt-sync = { path = "../ogc-bt-sync" }
 ogc-controller = { path = "../ogc-controller" }

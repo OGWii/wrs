@@ -23,3 +23,8 @@ pub use home_overlay_app::{
     OverlayText, Page, PointerPosition, RectSpec, SCAN_BLUETOOTH_LABEL, Slot,
 };
 pub use home_overlay_host::{HomeOverlaySession, HostFrameError, OverlayHost, OverlayLoopHost};
+
+mod player_order_menu;
+mod xfb_canvas;
+pub use player_order_menu::PlayerOrderMenu;
+pub use xfb_canvas::XfbMenuCanvas;
