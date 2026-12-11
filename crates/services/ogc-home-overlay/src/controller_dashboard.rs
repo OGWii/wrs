@@ -863,7 +863,16 @@ impl ControllerDashboard {
             return (true, false);
         }
 
-        match self.roster.update(connected) {
+        // The generic roster treats SL/SR as Ready/Back. Reserve the rails
+        // for Change Order above, without changing the application's input.
+        let menu = connected.map(|(id, mut state)| {
+            if crate::joycon_menu::JoyConMenuProfile::for_kind(state.kind).is_some() {
+                let rails = Buttons::SL | Buttons::SR;
+                state.buttons_down = Buttons::from_bits(state.buttons_down.bits() & !rails.bits());
+            }
+            (id, state)
+        });
+        match self.roster.update(menu) {
             RosterAction::Ready | RosterAction::Back => {
                 self.open = false;
                 (true, false)
@@ -1001,6 +1010,26 @@ fn opens_dashboard(snapshot: &ControllerSnapshot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_joycon_rails_do_not_close_the_dashboard() {
+        let id = ControllerId {
+            source: ControllerSource::BluetoothHid(0),
+            generation: 1,
+        };
+        for kind in [ControllerKind::JoyConLeft, ControllerKind::JoyConRight] {
+            let mut dashboard = ControllerDashboard::default();
+            dashboard.open_panel();
+            for button in [Buttons::SL, Buttons::SR, Buttons::SL | Buttons::SR] {
+                let state = ControllerState {
+                    kind,
+                    ..controller(id.source, button, button)
+                };
+                dashboard.update_roster([(id, state)].into_iter(), false, false, false);
+                assert!(dashboard.is_open());
+            }
+        }
+    }
 
     #[test]
     fn remote_preferences_follow_identity_and_calibration_is_bounded() {
