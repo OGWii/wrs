@@ -17,6 +17,44 @@ pub(super) fn inserted_status(status: i32) -> Result<bool, i32> {
     }
 }
 
+/// Failure to acquire a usable SD card.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartupError {
+    Unavailable,
+    CardStatus(i32),
+    Shutdown,
+}
+
+// True means this call acquired the transport, not that media is present.
+pub(super) fn start_transport(
+    initialized: bool,
+    initialize: impl FnOnce() -> bool,
+) -> Result<bool, StartupError> {
+    if initialized {
+        Ok(false)
+    } else if initialize() {
+        Ok(true)
+    } else {
+        Err(StartupError::Unavailable)
+    }
+}
+
+pub(super) fn require_card(
+    started: bool,
+    presence: Result<bool, i32>,
+    shutdown: impl FnOnce() -> bool,
+) -> Result<bool, StartupError> {
+    let error = match presence {
+        Ok(true) => return Ok(started),
+        Ok(false) => StartupError::Unavailable,
+        Err(status) => StartupError::CardStatus(status),
+    };
+    if started && !shutdown() {
+        return Err(StartupError::Shutdown);
+    }
+    Err(error)
+}
+
 /// IOS's transfer command type is shared by read and write commands.
 pub(crate) fn dma_writes_buffer(command: u32, command_type: u32) -> bool {
     command_type == SDIOCMD_TYPE_READ
@@ -124,6 +162,49 @@ mod tests {
     const READ: u32 = super::SDIOCMD_TYPE_READ;
     const WRITE: u32 = 2;
     const TRANSFER: u32 = super::SDIOCMD_TYPE_TRANSFER;
+
+    #[test]
+    fn borrowed_transport_survives_absence_and_status_errors() {
+        let started = super::start_transport(true, || panic!("restarted")).unwrap();
+        assert!(!started);
+        for (status, expected) in [
+            (1, Ok(false)),
+            (0, Err(super::StartupError::Unavailable)),
+            (-37, Err(super::StartupError::CardStatus(-37))),
+        ] {
+            assert_eq!(
+                super::require_card(started, super::inserted_status(status), || panic!("closed")),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn new_transport_is_released_only_on_failed_presence() {
+        let started = super::start_transport(false, || true).unwrap();
+        assert!(started);
+        for (status, expected) in [
+            (1, Ok(true)),
+            (0, Err(super::StartupError::Unavailable)),
+            (-37, Err(super::StartupError::CardStatus(-37))),
+        ] {
+            let mut closed = false;
+            let result = super::require_card(started, super::inserted_status(status), || {
+                closed = true;
+                true
+            });
+            assert_eq!(closed, expected.is_err());
+            assert_eq!(result, expected);
+        }
+        assert_eq!(
+            super::require_card(started, Ok(false), || false),
+            Err(super::StartupError::Shutdown)
+        );
+        assert_eq!(
+            super::start_transport(false, || false),
+            Err(super::StartupError::Unavailable)
+        );
+    }
 
     #[test]
     fn status_error_is_not_card_removal() {

@@ -29,6 +29,7 @@ impl TransferFailure {
 }
 
 mod sdio_rules;
+pub use sdio_rules::StartupError;
 
 #[cfg(target_arch = "powerpc")]
 mod imp {
@@ -822,19 +823,18 @@ mod imp {
         false
     }
 
-    pub fn startup() -> bool {
-        if INITIALIZED.load(Ordering::Acquire) {
-            return true;
-        }
-        if !open_slot() {
-            return false;
-        }
-        if !init_io() {
-            deinitialize();
-            return false;
-        }
-        INITIALIZED.store(true, Ordering::Release);
-        true
+    pub fn startup() -> Result<bool, StartupError> {
+        sdio_rules::start_transport(INITIALIZED.load(Ordering::Acquire), || {
+            if !open_slot() {
+                return false;
+            }
+            if !init_io() {
+                deinitialize();
+                return false;
+            }
+            INITIALIZED.store(true, Ordering::Release);
+            true
+        })
     }
 
     fn deinitialize() -> bool {
@@ -1054,7 +1054,7 @@ mod imp {
 
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn startup() -> bool {
-    imp::startup()
+    imp::startup().is_ok()
 }
 
 #[cfg(not(target_arch = "powerpc"))]
@@ -1148,6 +1148,18 @@ pub static WII_SD_INTERFACE: DiscInterface = DiscInterface {
     clear_status: Some(clear_status),
     shutdown: Some(shutdown),
 };
+
+/// Start the front SD transport if necessary and check card presence.
+/// On success, only `true` requires the caller to shut down the transport.
+/// A failed presence check releases only a transport started by this call.
+///
+/// # Safety
+/// Serialize access to the front SD interface, including startup and shutdown.
+#[cfg(target_arch = "powerpc")]
+pub unsafe fn startup_with_card() -> Result<bool, StartupError> {
+    let started = imp::startup()?;
+    sdio_rules::require_card(started, card_inserted(), imp::shutdown)
+}
 
 /// Query an initialized SD card without treating a failed IOS status call as removal.
 #[cfg(target_arch = "powerpc")]

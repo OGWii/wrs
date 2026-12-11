@@ -323,19 +323,12 @@ fn mount_sd_with_policy(
     }
 
     let disc = &ogc_wiisd::WII_SD_INTERFACE;
-    let startup = disc.startup.ok_or(Error::DeviceUnavailable)?;
-    let inserted = disc.is_inserted.ok_or(Error::DeviceUnavailable)?;
-    // Detect whether another caller already owns the initialized transport.
-    // `is_inserted` is false until startup has initialized the card.
-    let was_inserted = unsafe { inserted() };
-    if !unsafe { startup() } {
-        return Err(Error::DeviceUnavailable);
-    }
-    let started_device = !was_inserted;
-    if !unsafe { inserted() } {
-        stop_started_device(disc, started_device)?;
-        return Err(Error::DeviceUnavailable);
-    }
+    // SAFETY: MOUNT serializes SD access. No FAT mount owns the transport.
+    let started_device = unsafe { ogc_wiisd::startup_with_card() }.map_err(|error| match error {
+        ogc_wiisd::StartupError::Unavailable => Error::DeviceUnavailable,
+        ogc_wiisd::StartupError::CardStatus(status) => Error::CardStatus(status),
+        ogc_wiisd::StartupError::Shutdown => Error::Io,
+    })?;
 
     let capacity = ogc_wiisd::sector_count().or(verified_capacity);
     let mounted = if let Some(sectors) = capacity.filter(|_| read_only) {
