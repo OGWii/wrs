@@ -1871,7 +1871,7 @@ fn mount_disc(
 }
 
 /// Mount an already selected USB session as read-only FAT32. The caller owns
-/// the session and must unmount this name before closing it. The mount never
+/// the session and must call [`unmount_usb_session`] before closing it. It never
 /// discovers media, flushes a drive, or closes the caller's transport.
 pub fn mount_usb_session_read_only(
     session: ogc_usbstorage_sys::DiscReadSession,
@@ -2040,7 +2040,7 @@ fn mount_transport(
     drop(mounts);
     // Session-bound reads and cache hits check identity without rediscovery.
     if disc.legacy().is_some() && !ensure_media_monitor() {
-        return match unmount_inner(dev_name_cstr) {
+        return match unmount_inner(dev_name_cstr, None) {
             Ok(()) => Err(FatError::Io),
             Err(error) => Err(error),
         };
@@ -2271,15 +2271,40 @@ fn mount_name(source: MountSource) -> &'static CStr {
 
 pub fn unmount(name: &CStr) -> Result<(), FatError> {
     let _transition = MEDIA_GATE.try_enter().ok_or(FatError::Busy)?;
-    unmount_inner(name)
+    unmount_inner(name, None)
 }
 
-fn unmount_inner(name: &CStr) -> Result<(), FatError> {
+/// Detach only the read-only FAT registration borrowing this USB session.
+/// An absent name or a different registration no longer belongs to the caller.
+/// The caller still owns the USB session and must close it separately.
+pub fn unmount_usb_session(
+    session: &ogc_usbstorage_sys::DiscReadSession,
+    name: &CStr,
+) -> Result<(), FatError> {
+    let _transition = MEDIA_GATE.try_enter().ok_or(FatError::Busy)?;
+    unmount_inner(name, Some(session))
+}
+
+fn unmount_inner(
+    name: &CStr,
+    expected: Option<&ogc_usbstorage_sys::DiscReadSession>,
+) -> Result<(), FatError> {
     let key = normalize_lookup_name(name).ok_or(FatError::PathError)?;
     let mut mounts = MOUNTS.lock();
-    let registered = mounts.get_mut(&key).ok_or(FatError::NotFound)?;
+    let Some(registered) = mounts.get_mut(&key) else {
+        return if expected.is_some() {
+            Ok(())
+        } else {
+            Err(FatError::NotFound)
+        };
+    };
     let (disc, manage_transport) = {
         let mut mount = registered.mount.lock();
+        if let Some(expected) = expected
+            && !matches!(&mount.disc, FatTransport::Usb(current) if current == expected)
+        {
+            return Ok(());
+        }
         if mount.has_open_handles() {
             return Err(FatError::Busy);
         }

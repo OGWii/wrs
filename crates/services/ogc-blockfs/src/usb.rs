@@ -121,8 +121,8 @@ impl UsbMount {
 
     pub fn close(&mut self) -> Result<(), OperationError> {
         // FAT must unregister before the USB session is retired.
-        if let Some(Mounted::Fat(name)) = &self.mounted {
-            ogc_fat::unmount(name).map_err(OperationError::Fat)?;
+        if let (Some(Mounted::Fat(name)), Some(session)) = (&self.mounted, &self.session) {
+            ogc_fat::unmount_usb_session(session, name).map_err(OperationError::Fat)?;
         }
         self.mounted = None;
         self.close_session().map_err(OperationError::Session)?;
