@@ -30,9 +30,19 @@ or implement WBFS or compressed image formats.
 
 On PowerPC, `FatImage` (feature `fat`) and `BlockFsImage` (feature
 `blockfs`) use the SDK's existing mounted FAT and exFAT readers. The
-application decides what to mount and how to order parts. For a host
-file-backed probe, run the example with one raw ISO or the ordered paths
-to its parts:
+application decides what to mount and how to order parts.
+
+For USB exFAT, use `UsbExfatImage::open(volume, "/games/demo.iso")`
+with the same `blockfs` feature. Pass a mutable borrow of the active
+`ogc_exfat::UsbVolume` or a scoped mutable guard. Do not open a second
+volume or use the SD mount. The length is a snapshot taken at open.
+Each `read_at` uses a checked seek and read, including at EOF. A lost
+session must not look like a short file. Discard output on error.
+Dropping the image releases the borrow, not the USB slot. The launcher
+still owns checked mount cleanup.
+
+For a host file-backed probe, run the example with one raw ISO or the
+ordered paths to its parts:
 
 ```sh
 cargo run -p ogc-game-image --example inspect_gamecube_image -- part-0 part-1
@@ -52,6 +62,10 @@ cargo run -p ogc-game-image --example inspect_gamecube_image -- part-0 part-1
   order and publication calls, not physical cache coherency or in-game
   latency. The [Nintendont pilot](https://github.com/WeeToolz/Nintendont/tree/starlet-rust-controller-pilot)
   remains separate.
+
+The USB image range tests cover clipping, invalid counts, early EOF
+and source errors on empty reads. They are not physical USB evidence.
+Review and real storage tests remain open.
 
 App menus, title policy, cIOS reload, game patches, and hardware acceptance
 remain outside these foundations. Exercise the SDK with a disposable fixture

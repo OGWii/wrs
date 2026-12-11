@@ -22,24 +22,28 @@ video::wait_vsync();
 
 ## USB and storage
 
+For files, use the [read-only SD and USB examples](exfat.md#read-only-examples).
+`ogc_blockfs::usb::UsbMount` owns one USB storage slot. It selects the
+filesystem and handles transport setup; don't open a second raw handle or
+shut down the global USB service to release that slot.
+
+For non-storage devices, enumerate the required interface before opening a
+device. This example borrows an already initialized USB service and the
+caller's output buffer. For `Ok(n)`, use only `&entries[..n]`.
+
 ```rust
 use ogc_usb as usb;
 
-usb::try_initialize()?;
-let mut fd = usb::open_device_handle(0, 0x057e, 0x0306)?;
-usb::close_device_handle(&mut fd)?;
-```
-
-```rust
-use ogc_usbstorage as storage;
-
-storage::try_initialize()?;
-let mut handle = storage::sys::UsbStorageHandle::default();
-unsafe {
-    storage::try_open(&mut handle, 0, 0, 0)?;
-    storage::try_mount_lun(&mut handle, 0)?;
+pub fn hid_devices(entries: &mut [usb::UsbDeviceEntry]) -> usb::Result<usize> {
+    usb::device_list(entries, usb::USB_CLASS_HID)
 }
 ```
+
+The service owner checks `usb::try_initialize()` at startup. If you open
+a selected entry, pass its `device_id`, `vid` and `pid` to
+`usb::open_device_handle`. Check `usb::close_device_handle(&mut fd)` even if
+the device operation fails. Only the service owner should call and check
+`usb::try_deinitialize()`, after all clients have finished.
 
 ## Networking
 

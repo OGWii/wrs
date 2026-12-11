@@ -8,8 +8,8 @@ device geometry. GPT writes, extended MBR, and dual-FAT TexFAT are unsupported. 
 and the up-case table. File lookup uses the volume's up-case table. File sizes
 and offsets use 64 bits.
 
-The application starts the device before it mounts the volume. Give the mount
-the device's sector count and sector size. `DiscInterface` does not provide
+For a raw `Volume`, start the device first. Give the mount the device's
+sector count and sector size. `DiscInterface` does not provide
 this geometry. The Wii SD driver exposes `ogc_wiisd::sector_count()`. It returns
 `None` when the CSD format is unsupported. Dolphin does not provide a usable
 CSD, so the probe runner uses the bounded image size. Keep the medium connected
@@ -60,6 +60,115 @@ USB write integration is not provided. Applications can opt in with
 `exfat_is_writable` checks the active mount mode and media state. It does
 not guarantee that later I/O will succeed. Use the separate fixture mount
 only when the backing image's exact sector count is known.
+
+## Read-only examples
+
+These Wii PowerPC snippets use `ogc-blockfs` and `ogc-exfat`. The first
+reads one root entry without collecting a whole directory. A successful
+`None` means an empty root, not an I/O failure. Keep the first error if
+cleanup also fails.
+
+```rust
+use ogc_blockfs as blockfs;
+use ogc_exfat::FileInfo;
+
+#[derive(Debug)]
+pub enum Failure<E, C> {
+    Operation(E),
+    Cleanup { error: C, prior: Option<E> },
+}
+
+fn finish<T, E, C>(result: Result<T, E>, close: Result<(), C>) -> Result<T, Failure<E, C>> {
+    match close {
+        Ok(()) => result.map_err(Failure::Operation),
+        Err(error) => Err(Failure::Cleanup {
+            error,
+            prior: result.err(),
+        }),
+    }
+}
+
+pub fn first_sd_entry() -> Result<Option<FileInfo>, Failure<blockfs::Error, blockfs::Error>> {
+    blockfs::mount_sd_exfat_read_only().map_err(Failure::Operation)?;
+    let entry = blockfs::open_dir("/").and_then(|mut dir| dir.next_entry());
+    // The directory has dropped, even when next_entry failed.
+    finish(entry, blockfs::unmount_sd())
+}
+```
+
+Use this SD function only when you own the entire mount lifecycle and no
+SD mount exists. A matching mount can be reused, not reference-counted.
+When another component owns it, borrow its mounted filesystem and leave
+unmounting to that owner. A failed unmount can leave the mount live.
+
+For USB, keep one `UsbMount::new()` in application state per slot (0 or 1).
+The next snippet reuses the helper and imports above. Read-only FAT
+is a distinct result. Only absence of exFAT permits FAT fallback; never
+retry a corrupt or disconnected volume as FAT yourself.
+
+```rust
+use blockfs::Format;
+use blockfs::usb::{MountError, OperationError, UsbMount};
+
+#[derive(Debug)]
+pub enum BrowseError {
+    Mount(MountError),
+    MissingVolume,
+    Read(ogc_exfat::Error),
+}
+
+pub enum Root {
+    Fat,
+    Exfat(Option<FileInfo>),
+}
+
+pub fn first_usb_entry(
+    owner: &mut UsbMount,
+    slot: usize,
+) -> Result<Root, Failure<BrowseError, OperationError>> {
+    let result = match owner.open(slot) {
+        Ok(Format::Fat) => Ok(Root::Fat),
+        Ok(Format::Exfat) => match owner.exfat_mut() {
+            Some(volume) => volume
+                .open_dir_handle("/")
+                .and_then(|mut dir| volume.next_dir_handle(&mut dir))
+                .map(Root::Exfat)
+                .map_err(BrowseError::Read),
+            None => Err(BrowseError::MissingVolume),
+        },
+        Err(e) if e.operation == OperationError::Busy => {
+            // This attempt did not acquire the owner's existing session.
+            return Err(Failure::Operation(BrowseError::Mount(e)));
+        }
+        Err(e) => Err(BrowseError::Mount(e)),
+    };
+    // Even failed opens can leave transport cleanup pending.
+    finish(result, owner.close())
+}
+```
+
+On `Failure::Cleanup`, retain that owner and resolve the close failure
+before reusing it. Retry `owner.close()` on the same owner, not a replacement.
+Dropping `UsbMount` does not unregister FAT or close USB. Report the complete
+`MountError` on open failure: it may contain an earlier cleanup error.
+
+To preview the end of a selected file, call this while the exFAT volume is
+borrowed, before closing the owner. Use volume-relative paths such as
+`/notes.txt`, not a FAT device prefix. Use only the returned byte count;
+discard the buffer on error. Do not carry handles across mounts.
+
+```rust
+pub fn read_tail(
+    volume: &mut ogc_exfat::UsbVolume,
+    path: &str,
+    out: &mut [u8],
+) -> Result<usize, ogc_exfat::Error> {
+    let mut file = volume.open(path)?;
+    let length = volume.handle_len(&mut file)?;
+    volume.seek_handle(&mut file, length.saturating_sub(out.len() as u64))?;
+    volume.read(&mut file, out)
+}
+```
 
 ## Crate boundary
 
