@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+bluetooth-explicit-discovery-probe = []
 usb-hotplug-probe = []
 
 [dependencies]

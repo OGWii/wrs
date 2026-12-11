@@ -1319,7 +1319,8 @@ impl ControllerManager {
             self.bluetooth_next_search_frame = self
                 .bluetooth_scan_frames
                 .wrapping_add(BLUETOOTH_SEARCH_RETRY_FRAMES);
-        } else if diagnostic.stage == bt::HostStage::Ready
+        } else if crate::automatic_bluetooth_discovery()
+            && diagnostic.stage == bt::HostStage::Ready
             && !diagnostic.searching
             && (!self.bluetooth_search_started
                 || frame_deadline_reached(
@@ -2278,7 +2279,7 @@ impl ControllerManager {
         let Some(device) = self.bluetooth.get(slot).filter(|device| device.connected) else {
             return false;
         };
-        let player_light = 1 << (player - 1);
+        let player_light = crate::joycon::switch_player_light_mask(usize::from(player - 1));
         let mask = if active {
             player_light << 4
         } else {

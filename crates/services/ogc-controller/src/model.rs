@@ -422,6 +422,16 @@ impl ControllerSnapshot {
             .and_then(|index| self.identities[index])
     }
 
+    /// Connected state for this exact device generation, not a replacement at the same source.
+    pub fn connected_state(&self, id: ControllerId) -> Option<&ControllerState> {
+        let index = self
+            .controllers()
+            .iter()
+            .position(|state| state.source == id.source)?;
+        let state = &self.controllers[index];
+        (self.identities[index] == Some(id) && state.connected).then_some(state)
+    }
+
     /// Assigns a controller to a player index when capacity remains.
     pub fn assign_player(&mut self, index: usize, controller: ControllerState) {
         if index < self.players.len() {
@@ -563,6 +573,28 @@ mod tests {
         assert!(!buttons.contains(Buttons::A));
         buttons.remove(Buttons::from_bits(0x8000_0002));
         assert!(buttons.is_empty());
+    }
+
+    #[test]
+    fn connected_state_rejects_replaced_disconnected_and_unidentified_devices() {
+        let source = ControllerSource::WiiBluetooth(1);
+        let current = ControllerId { source, generation: 2 };
+        let previous = ControllerId { source, generation: 1 };
+        let state = ControllerState { source, connected: true, ..ControllerState::empty() };
+
+        let mut snapshot = ControllerSnapshot::empty();
+        assert_eq!(snapshot.connected_state(current), None);
+        snapshot.push_identified(state, current);
+        assert_eq!(snapshot.connected_state(current), Some(&state));
+        assert_eq!(snapshot.connected_state(previous), None);
+
+        let mut disconnected = ControllerSnapshot::empty();
+        disconnected.push_identified(ControllerState { connected: false, ..state }, current);
+        assert_eq!(disconnected.connected_state(current), None);
+
+        let mut unidentified = ControllerSnapshot::empty();
+        unidentified.push(state);
+        assert_eq!(unidentified.connected_state(current), None);
     }
 
     #[test]

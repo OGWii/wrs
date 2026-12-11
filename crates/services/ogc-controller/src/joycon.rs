@@ -28,13 +28,18 @@ pub(crate) fn join_chord(
     }
 }
 
+/// Switch players 1 through 4 use one through four consecutive lights.
+pub(crate) fn switch_player_light_mask(player: usize) -> u8 {
+    [0x01, 0x03, 0x07, 0x0f].get(player).copied().unwrap_or(0)
+}
+
 pub(crate) fn roster_light_masks<const N: usize>(roster: &[Option<RosterPlayer>; 4]) -> [u8; N] {
     let mut masks = [0; N];
     for (index, player) in roster.iter().enumerate() {
         let Some(player) = player else { continue };
         let mut set = |slot: u8| {
             if let Some(mask) = masks.get_mut(usize::from(slot)) {
-                *mask = 1 << index;
+                *mask = switch_player_light_mask(index);
             }
         };
         match player.id.source {
@@ -99,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn both_halves_share_one_player_bit_and_unassigned_lights_are_off() {
+    fn both_halves_share_a_player_pattern_and_unassigned_lights_are_off() {
         let entry = |source| {
             Some(RosterPlayer {
                 id: ControllerId {
@@ -115,13 +120,13 @@ mod tests {
             entry(ControllerSource::BluetoothHidPair(1, 4)),
             None,
         ];
-        assert_eq!(roster_light_masks::<6>(&roster), [0, 4, 0, 0, 4, 0]);
+        assert_eq!(roster_light_masks::<6>(&roster), [0, 7, 0, 0, 7, 0]);
         let roster = [
             None,
             entry(ControllerSource::BluetoothHid(1)),
             None,
             entry(ControllerSource::BluetoothHid(4)),
         ];
-        assert_eq!(roster_light_masks::<6>(&roster), [0, 2, 0, 0, 8, 0]);
+        assert_eq!(roster_light_masks::<6>(&roster), [0, 3, 0, 0, 15, 0]);
     }
 }

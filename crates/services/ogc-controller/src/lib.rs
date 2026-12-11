@@ -30,3 +30,21 @@ use ogc_controller_protocol::usb_switch;
 mod hardware;
 #[cfg(target_arch = "powerpc")]
 pub use hardware::*;
+
+
+// The controlled Joy-Con wake test must not discover or page the device.
+#[cfg(any(test, target_arch = "powerpc"))]
+const fn automatic_bluetooth_discovery() -> bool {
+    !cfg!(feature = "bluetooth-explicit-discovery-probe")
+}
+
+#[cfg(test)]
+mod discovery_policy_tests {
+    #[test]
+    fn automatic_search_is_disabled_only_in_the_explicit_discovery_probe() {
+        assert_eq!(
+            super::automatic_bluetooth_discovery(),
+            !cfg!(feature = "bluetooth-explicit-discovery-probe")
+        );
+    }
+}

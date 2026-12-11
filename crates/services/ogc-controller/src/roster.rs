@@ -20,6 +20,7 @@ pub struct ControllerRoster {
     slots: [Option<RosterPlayer>; 4],
     automatic_wii_remotes: bool,
     automatic_joycons: bool,
+    automatic_bluetooth: bool,
 }
 
 impl ControllerRoster {
@@ -29,6 +30,7 @@ impl ControllerRoster {
             slots: [None; 4],
             automatic_wii_remotes: true,
             automatic_joycons: false,
+            automatic_bluetooth: false,
         }
     }
 
@@ -36,6 +38,58 @@ impl ControllerRoster {
     pub const fn with_automatic_joycons(mut self) -> Self {
         self.automatic_joycons = true;
         self
+    }
+
+    /// Seat any ready Bluetooth controller without requiring a join chord.
+    pub fn with_automatic_bluetooth() -> Self {
+        Self {
+            automatic_bluetooth: true,
+            ..Self::default()
+        }
+    }
+
+    /// Start a provisional order without changing the active roster.
+    pub fn begin_bluetooth_order(&self) -> Self {
+        Self {
+            slots: self
+                .slots
+                .map(|slot| slot.filter(|p| !is_bluetooth(p.id.source))),
+            ..Self::default()
+        }
+    }
+
+    /// Add Bluetooth players in chord order. A held chord without a new edge
+    /// cannot claim a slot. A disconnected identity cannot keep its claim.
+    pub fn collect_bluetooth_order(
+        &mut self,
+        controllers: impl Iterator<Item = (ControllerId, ControllerState)> + Clone,
+    ) {
+        self.sync_presence(controllers.clone());
+        for (id, state) in controllers {
+            if state.connected && is_bluetooth(id.source) && joins(state) {
+                self.admit(id, state.kind);
+            }
+        }
+    }
+
+    /// Apply a freshly sampled order. Controllers not selected by a chord
+    /// take the remaining slots in their previous relative order.
+    pub fn apply_bluetooth_order(&mut self, order: Self) {
+        if !order
+            .slots
+            .iter()
+            .flatten()
+            .any(|p| is_bluetooth(p.id.source))
+        {
+            return;
+        }
+        let mut next = self.begin_bluetooth_order();
+        for p in order.slots.into_iter().chain(self.slots).flatten() {
+            if is_bluetooth(p.id.source) {
+                next.admit(p.id, p.kind);
+            }
+        }
+        self.slots = next.slots;
     }
 
     pub const fn slots(&self) -> &[Option<RosterPlayer>; 4] {
@@ -48,12 +102,14 @@ impl ControllerRoster {
         controllers: impl Iterator<Item = (ControllerId, ControllerState)> + Clone,
     ) {
         for slot in &mut self.slots {
-            if let Some(player) = slot
-                && !controllers
+            if let Some(player) = slot {
+                *slot = controllers
                     .clone()
-                    .any(|(id, state)| id == player.id && state.connected)
-            {
-                *slot = None;
+                    .find(|(id, state)| *id == player.id && state.connected)
+                    .map(|(id, state)| RosterPlayer {
+                        id,
+                        kind: state.kind,
+                    });
             }
         }
         for (id, state) in controllers.clone() {
@@ -67,20 +123,24 @@ impl ControllerRoster {
                 });
             }
         }
-        if self.automatic_wii_remotes {
+        if self.automatic_wii_remotes && self.automatic_joycons && !self.automatic_bluetooth {
             for (id, state) in controllers.clone() {
                 if state.connected && is_native_remote(id, state) {
                     self.admit(id, state.kind);
                 }
             }
         }
-        if self.automatic_joycons {
-            for (id, state) in controllers {
-                if state.connected && is_joycon(id, state) {
-                    self.admit(id, state.kind);
-                }
+        for (id, state) in controllers {
+            if state.connected && self.auto_seats(id, state) {
+                self.admit(id, state.kind);
             }
         }
+    }
+
+    fn auto_seats(&self, id: ControllerId, state: ControllerState) -> bool {
+        (self.automatic_bluetooth && is_bluetooth(id.source))
+            || (self.automatic_wii_remotes && is_native_remote(id, state))
+            || (self.automatic_joycons && is_joycon(id, state))
     }
 
     fn admit(&mut self, id: ControllerId, kind: ControllerKind) {
@@ -102,6 +162,7 @@ impl ControllerRoster {
             if state.buttons_down.contains(Buttons::HOME) {
                 return RosterAction::Back;
             }
+            let auto_seated = self.auto_seats(id, state);
             if let Some(slot) = self
                 .slots
                 .iter_mut()
@@ -114,10 +175,7 @@ impl ControllerRoster {
                     _ => (Buttons::START, Buttons::B),
                 };
                 if state.buttons_down.contains(leave) && !joins(state) {
-                    if matches!(id.source, ControllerSource::GameCube(_))
-                        || (self.automatic_wii_remotes && is_native_remote(id, state))
-                        || (self.automatic_joycons && is_joycon(id, state))
-                    {
+                    if matches!(id.source, ControllerSource::GameCube(_)) || auto_seated {
                         return RosterAction::Back;
                     }
                     *slot = None;
@@ -148,6 +206,15 @@ impl ControllerRoster {
     }
 }
 
+fn is_bluetooth(source: ControllerSource) -> bool {
+    matches!(
+        source,
+        ControllerSource::WiiBluetooth(_)
+            | ControllerSource::BluetoothHid(_)
+            | ControllerSource::BluetoothHidPair(_, _)
+    )
+}
+
 fn is_native_remote(id: ControllerId, state: ControllerState) -> bool {
     matches!(id.source, ControllerSource::WiiBluetooth(0..=3))
         && matches!(
@@ -159,8 +226,13 @@ fn is_native_remote(id: ControllerId, state: ControllerState) -> bool {
 fn is_joycon(id: ControllerId, state: ControllerState) -> bool {
     matches!(
         (id.source, state.kind),
-        (ControllerSource::BluetoothHid(_), ControllerKind::JoyConLeft | ControllerKind::JoyConRight)
-        | (ControllerSource::BluetoothHidPair(_, _), ControllerKind::JoyConPair)
+        (
+            ControllerSource::BluetoothHid(_),
+            ControllerKind::JoyConLeft | ControllerKind::JoyConRight
+        ) | (
+            ControllerSource::BluetoothHidPair(_, _),
+            ControllerKind::JoyConPair
+        )
     )
 }
 
@@ -296,20 +368,114 @@ mod tests {
             let (id, state) = input(source, 1, no, no);
             (id, ControllerState { kind, ..state })
         };
-        let left = joy(ControllerSource::BluetoothHid(0), ControllerKind::JoyConLeft);
-        let right = joy(ControllerSource::BluetoothHid(1), ControllerKind::JoyConRight);
+        let left = joy(
+            ControllerSource::BluetoothHid(0),
+            ControllerKind::JoyConLeft,
+        );
+        let right = joy(
+            ControllerSource::BluetoothHid(1),
+            ControllerKind::JoyConRight,
+        );
         roster.sync_presence([wired, left, right].into_iter());
-        assert_eq!(roster.slots().map(|s| s.map(|p| p.id)),
-            [Some(wired.0), Some(left.0), Some(right.0), None]);
-        let pair = joy(ControllerSource::BluetoothHidPair(0, 1), ControllerKind::JoyConPair);
+        assert_eq!(
+            roster.slots().map(|s| s.map(|p| p.id)),
+            [Some(wired.0), Some(left.0), Some(right.0), None]
+        );
+        let pair = joy(
+            ControllerSource::BluetoothHidPair(0, 1),
+            ControllerKind::JoyConPair,
+        );
         roster.sync_presence([wired, pair].into_iter());
-        assert_eq!(roster.slots().map(|s| s.map(|p| p.id)),
-            [Some(wired.0), Some(pair.0), None, None]);
+        assert_eq!(
+            roster.slots().map(|s| s.map(|p| p.id)),
+            [Some(wired.0), Some(pair.0), None, None]
+        );
         let full = (0..4).map(|port| input(ControllerSource::GameCube(port), 1, no, no));
         roster.sync_presence(full.chain([pair]));
         for (port, slot) in roster.slots().iter().enumerate() {
-            assert_eq!(slot.unwrap().id.source, ControllerSource::GameCube(port as u8));
+            assert_eq!(
+                slot.unwrap().id.source,
+                ControllerSource::GameCube(port as u8)
+            );
         }
+    }
+
+    #[test]
+    fn bluetooth_order_uses_new_chords_and_preserves_unselected_players() {
+        let mut roster = ControllerRoster::with_automatic_bluetooth();
+        let no = Buttons::empty();
+        let remote_chord = Buttons::X | Buttons::Y;
+        let pad_chord = Buttons::L | Buttons::R;
+        let wired = input(ControllerSource::GameCube(1), 1, no, no);
+        let remote = input(
+            ControllerSource::WiiBluetooth(3),
+            1,
+            remote_chord,
+            Buttons::Y,
+        );
+        let pad = |generation, down| {
+            let (id, state) = input(
+                ControllerSource::BluetoothHid(2),
+                generation,
+                pad_chord,
+                down,
+            );
+            (
+                id,
+                ControllerState {
+                    kind: ControllerKind::SwitchPro,
+                    ..state
+                },
+            )
+        };
+        let idle_pad = pad(1, no);
+        let third = input(ControllerSource::WiiBluetooth(0), 1, no, no);
+        let ids = |roster: &ControllerRoster| roster.slots().map(|p| p.map(|p| p.id));
+        roster.sync_presence([remote, wired, idle_pad, third].into_iter());
+        let mut order = roster.begin_bluetooth_order();
+        order.collect_bluetooth_order([wired, idle_pad, third].into_iter());
+        assert_eq!(ids(&order), [None, Some(wired.0), None, None]);
+
+        let pressed = pad(1, Buttons::R);
+        order.collect_bluetooth_order([wired, pressed, third].into_iter());
+        order.collect_bluetooth_order([remote, wired, idle_pad, third].into_iter());
+        assert_eq!(
+            ids(&order),
+            [Some(pressed.0), Some(wired.0), Some(remote.0), None]
+        );
+        assert_eq!(
+            ids(&roster),
+            [
+                Some(remote.0),
+                Some(wired.0),
+                Some(pressed.0),
+                Some(third.0)
+            ]
+        );
+
+        let replacement = pad(2, no);
+        let live = [remote, wired, replacement, third];
+        roster.sync_presence(live.into_iter());
+        order.collect_bluetooth_order(
+            live.map(|(id, mut state)| {
+                state.buttons_down = no;
+                (id, state)
+            })
+            .into_iter(),
+        );
+        assert_eq!(ids(&order), [None, Some(wired.0), Some(remote.0), None]);
+        let selected = pad(2, Buttons::R);
+        order.collect_bluetooth_order([remote, wired, selected, third].into_iter());
+        roster.apply_bluetooth_order(order);
+        assert_eq!(
+            ids(&roster),
+            [
+                Some(selected.0),
+                Some(wired.0),
+                Some(remote.0),
+                Some(third.0)
+            ]
+        );
     }
 
     #[test]
