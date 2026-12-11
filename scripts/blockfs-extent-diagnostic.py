@@ -53,7 +53,7 @@ pub extern "C" fn run() {
     partition(&mut mbr, 2, 7, 64, 128);
     let mut reads = [0; 3];
     let mut count = 0;
-    let result = exfat_extent(|lba, out| {
+    let result = exfat_extent(None, |lba, out| {
         if count == reads.len() { return Err(ExtentError::Io); }
         reads[count] = lba;
         count += 1;
@@ -68,34 +68,43 @@ pub extern "C" fn run() {
     partition(&mut mbr, 0, 7, 32, 16);
     let mut candidate = [0; 512];
     partition(&mut candidate, 1, 7, 100, 20);
-    let result = exfat_extent(|lba, out| {
+    let result = exfat_extent(None, |lba, out| {
         out.0 = match lba {
             0 => mbr, 32 => candidate, _ => return Err(ExtentError::Io),
         };
         Ok(())
     });
     flags |= u32::from(result == Ok(None)) << 1;
-    let result = exfat_extent(|lba, out| {
+    let result = exfat_extent(None, |lba, out| {
         if lba != 0 { return Err(ExtentError::Io); }
         out.0 = exfat_boot(123);
         Ok(())
     });
     flags |= u32::from(result == Ok(Some(123))) << 2;
-    let result = exfat_extent(|lba, out| {
+    let result = exfat_extent(None, |lba, out| {
         if lba != 0 { return Err(ExtentError::Io); }
         out.0 = mbr;
         Ok(())
     });
     flags |= u32::from(result == Err(ExtentError::Io)) << 3;
-    let result = exfat_extent(|lba, out| {
+    let result = exfat_extent(None, |lba, out| {
         out.0 = if lba == 0 { mbr } else { exfat_boot(17) };
         Ok(())
     });
     flags |= u32::from(result == Err(ExtentError::InvalidGeometry)) << 4;
+    // The first candidate sector still exists, but the cloned partition no longer fits.
+    let mut attempts = 0;
+    let result = exfat_extent(Some(47), |lba, out| {
+        attempts += 1;
+        if lba != 0 { return Err(ExtentError::Io); }
+        out.0 = mbr;
+        Ok(())
+    });
+    flags |= u32::from(result == Err(ExtentError::InvalidGeometry) && attempts == 1) << 5;
     let out = core::ptr::addr_of_mut!(RESULTS).cast::<u32>();
     unsafe {
         out.add(1).write_volatile(flags);
-        out.add(2).write_volatile(5);
+        out.add(2).write_volatile(6);
         out.write_volatile(0x42465331);
     }
 }
@@ -202,7 +211,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--source", type=Path, default=ROOT / "crates/services/ogc-blockfs/src/extent.rs")
-    parser.add_argument("--expect", type=lambda n: int(n, 0), default=31)
+    parser.add_argument("--expect", type=lambda n: int(n, 0), default=63)
     options = parser.parse_args()
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -232,7 +241,7 @@ def main():
         (output / "results.bin").write_bytes(data)
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report, indent=2))
-        assert count == 5 and flags == options.expect
+        assert count == 6 and flags == options.expect
 
 
 if __name__ == "__main__":

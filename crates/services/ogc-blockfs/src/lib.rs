@@ -158,6 +158,8 @@ struct ExfatMount {
     started_device: bool,
     online: bool,
     read_only: bool,
+    #[cfg(feature = "sd-geometry-trace")]
+    capacity: Option<u64>,
     devoptab: alloc::boxed::Box<ogc_sysbase::Devoptab>,
     registered: bool,
 }
@@ -217,9 +219,9 @@ fn stop_started_device(disc: &DiscInterface, started: bool) -> Result<(), Error>
     }
 }
 
-fn exfat_extent(disc: &'static DiscInterface) -> Result<Option<u64>, Error> {
+fn exfat_extent(disc: &'static DiscInterface, capacity: Option<u64>) -> Result<Option<u64>, Error> {
     let read = disc.read_sectors.ok_or(Error::Io)?;
-    extent::exfat_extent(|lba, out| {
+    extent::exfat_extent(capacity, |lba, out| {
         // SAFETY: The output sector is aligned and holds one Wii SD sector.
         if unsafe { read(lba, 1, out.0.as_mut_ptr().cast()) } {
             Ok(())
@@ -348,12 +350,9 @@ fn mount_sd_with_policy(
                 }
             })
     } else {
-        (|| match exfat_extent(disc)? {
+        (|| match exfat_extent(disc, capacity)? {
             None => Ok(None),
             Some(extent) => {
-                if capacity.is_some_and(|count| extent > count) {
-                    return Err(Error::InvalidGeometry);
-                }
                 if read_only {
                     // The recognized boot/partition extent bounds these reads.
                     // Unknown capacity never authorizes writes.
@@ -404,6 +403,8 @@ fn mount_sd_with_policy(
         started_device,
         online: true,
         read_only,
+        #[cfg(feature = "sd-geometry-trace")]
+        capacity,
         devoptab: make_devoptab(),
         registered: false,
     });
@@ -436,7 +437,7 @@ pub fn trace_exfat_sd_geometry() -> Result<SdGeometryTrace, Error> {
     Ok(SdGeometryTrace {
         csd: ogc_wiisd::trace_csd(),
         capacity_sectors: ogc_wiisd::sector_count(),
-        extent_end: exfat_extent(&ogc_wiisd::WII_SD_INTERFACE),
+        extent_end: exfat_extent(&ogc_wiisd::WII_SD_INTERFACE, mount.capacity),
     })
 }
 

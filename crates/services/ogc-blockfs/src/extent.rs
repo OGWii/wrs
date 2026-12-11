@@ -10,13 +10,20 @@ pub(crate) enum ExtentError {
 }
 
 pub(crate) fn exfat_extent(
+    capacity: Option<u64>,
     mut read_sector: impl FnMut(u32, &mut Sector) -> Result<(), ExtentError>,
 ) -> Result<Option<u64>, ExtentError> {
+    // If the card size is unknown, only the sector address width bounds this probe.
+    let address_limit = u64::from(u32::MAX) + 1;
+    let limit = capacity.unwrap_or(address_limit).min(address_limit);
+    if limit == 0 {
+        return Err(ExtentError::InvalidGeometry);
+    }
     let mut boot = Sector([0; 512]);
     read_sector(0, &mut boot)?;
     if boot.0[3..11] == *b"EXFAT   " {
         let sectors = u64::from_le_bytes(boot.0[72..80].try_into().expect("8-byte field"));
-        if sectors == 0 || sectors > u64::from(u32::MAX) + 1 {
+        if sectors == 0 || sectors > limit {
             return Err(ExtentError::InvalidGeometry);
         }
         return Ok(Some(sectors));
@@ -41,7 +48,7 @@ pub(crate) fn exfat_extent(
         let end = start
             .checked_add(length)
             .ok_or(ExtentError::InvalidGeometry)?;
-        if start == 0 || length == 0 || end > u64::from(u32::MAX) + 1 {
+        if start == 0 || length == 0 || end > limit {
             return Err(ExtentError::InvalidGeometry);
         }
         let start_lba = u32::try_from(start).map_err(|_| ExtentError::InvalidGeometry)?;
@@ -78,13 +85,51 @@ mod tests {
     }
 
     #[test]
+    fn stale_partition_must_fit_before_reading_its_boot_sector() {
+        // A cloned card can still describe a partition on the larger source.
+        let mut mbr = [0; 512];
+        partition(&mut mbr, 0, 0x07, 2048, 4096);
+        for capacity in [2048, 6143, 6144] {
+            let mut reads = [u32::MAX; 2];
+            let mut count = 0;
+            let extent = exfat_extent(Some(capacity), |lba, out| {
+                reads[count] = lba;
+                count += 1;
+                out.0 = match lba {
+                    0 => mbr,
+                    2048 => exfat_boot(4096),
+                    _ => return Err(ExtentError::Io),
+                };
+                Ok(())
+            });
+            if capacity < 6144 {
+                assert_eq!(&reads[..count], &[0]);
+                assert_eq!(extent, Err(ExtentError::InvalidGeometry));
+            } else {
+                assert_eq!(reads, [0, 2048]);
+                assert_eq!(extent, Ok(Some(6144)));
+            }
+        }
+    }
+
+    #[test]
+    fn known_capacity_bounds_the_sector_zero_volume() {
+        let result = exfat_extent(Some(4095), |lba, out| {
+            assert_eq!(lba, 0);
+            out.0 = exfat_boot(4096);
+            Ok(())
+        });
+        assert_eq!(result, Err(ExtentError::InvalidGeometry));
+    }
+
+    #[test]
     fn later_exfat_partition_is_found_after_non_exfat_candidate() {
         let mut mbr = [0; 512];
         partition(&mut mbr, 0, 0x07, 32, 16);
         partition(&mut mbr, 2, 0x07, 64, 128);
         let mut reads = [u32::MAX; 3];
         let mut count = 0;
-        let extent = exfat_extent(|lba, out| {
+        let extent = exfat_extent(Some(192), |lba, out| {
             reads[count] = lba;
             count += 1;
             out.0 = match lba {
@@ -105,7 +150,7 @@ mod tests {
         partition(&mut mbr, 0, 0x07, 32, 16);
         let mut candidate = [0; 512];
         partition(&mut candidate, 1, 0x07, 100, 20);
-        let extent = exfat_extent(|lba, out| {
+        let extent = exfat_extent(None, |lba, out| {
             out.0 = match lba {
                 0 => mbr,
                 32 => candidate,
@@ -126,7 +171,7 @@ mod tests {
             (limit + 1, Err(ExtentError::InvalidGeometry)),
         ] {
             assert_eq!(
-                exfat_extent(|lba, out| {
+                exfat_extent(None, |lba, out| {
                     assert_eq!(lba, 0);
                     out.0 = exfat_boot(length);
                     Ok(())
@@ -137,7 +182,7 @@ mod tests {
         let mut mbr = [0; 512];
         partition(&mut mbr, 0, 0x0c, 32, 16);
         assert_eq!(
-            exfat_extent(|lba, out| {
+            exfat_extent(None, |lba, out| {
                 assert_eq!(lba, 0);
                 out.0 = mbr;
                 Ok(())
@@ -152,7 +197,7 @@ mod tests {
             let mut mbr = [0; 512];
             partition(&mut mbr, 0, 0x07, start, length);
             assert_eq!(
-                exfat_extent(|lba, out| {
+                exfat_extent(None, |lba, out| {
                     assert_eq!(lba, 0);
                     out.0 = mbr;
                     Ok(())
@@ -163,7 +208,7 @@ mod tests {
         let mut mbr = [0; 512];
         partition(&mut mbr, 0, 0x07, 32, 16);
         assert_eq!(
-            exfat_extent(|lba, out| {
+            exfat_extent(Some(48), |lba, out| {
                 if lba != 0 {
                     return Err(ExtentError::Io);
                 }
@@ -174,7 +219,7 @@ mod tests {
         );
         for volume_length in [0, 17] {
             assert_eq!(
-                exfat_extent(|lba, out| {
+                exfat_extent(None, |lba, out| {
                     out.0 = if lba == 0 {
                         mbr
                     } else {
