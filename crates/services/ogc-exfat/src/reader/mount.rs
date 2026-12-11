@@ -253,6 +253,18 @@ where
         Ok(())
     }
 
+    // Reject unsupported mutations before latching the dirty barrier.
+    // Once a real write starts, failures must still leave the barrier set.
+    fn require_writable(&self) -> Result<(), Error> {
+        if !self.data.is_writable() {
+            return Err(Error::ReadOnly);
+        }
+        if self.write_blocked {
+            return Err(Error::Dirty);
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_file(&mut self, path: &str) -> Result<Entry, Error> {
         if path.ends_with('/') || path.is_empty() {
             return Err(Error::InvalidPath);
@@ -280,9 +292,7 @@ where
         let mut record = new_file_set(&name, name_hash)?;
         super::directory::update_file_set(&mut record, Stream::new(0, 0, 0, false))?;
         let offset = self.find_end_slot(parent.stream, record.len())?;
-        if self.write_blocked {
-            return Err(Error::Dirty);
-        }
+        self.require_writable()?;
         self.write_blocked = true;
         self.set_volume_dirty(true)?;
         if self
@@ -346,9 +356,7 @@ where
         if input.is_empty() {
             return Ok(0);
         }
-        if self.write_blocked {
-            return Err(Error::Dirty);
-        }
+        self.require_writable()?;
         let end = offset
             .checked_add(input.len() as u64)
             .ok_or(Error::NoSpace)?;
@@ -403,9 +411,7 @@ where
         if new_length == old.length {
             return Ok(());
         }
-        if self.write_blocked {
-            return Err(Error::Dirty);
-        }
+        self.require_writable()?;
         let cluster_bytes =
             u64::from(self.data.geometry().sectors_per_cluster) * self.data.sector_size() as u64;
         let old_count = old.length.div_ceil(cluster_bytes);
@@ -460,12 +466,7 @@ where
         const MAX_ENTRIES: usize = 16_384;
         const MAX_RANGES: usize = 65_536;
         const MAX_DEPTH: usize = 64;
-        if !self.data.is_writable() {
-            return Err(Error::ReadOnly);
-        }
-        if self.write_blocked {
-            return Err(Error::Dirty);
-        }
+        self.require_writable()?;
         let target = self.lookup(path)?;
         if target.secondary_count == 0 {
             return Err(Error::InvalidPath);
@@ -991,6 +992,30 @@ mod tests {
             image[64][..4].copy_from_slice(b"gone");
         }
         fixture
+    }
+
+    #[test]
+    fn reader_only_mutations_never_latch_a_dirty_volume() {
+        let sectors = writable_image().take();
+        let mut volume = crate::Volume::mount_with_reader(4096, 512, move |lba, n, out| {
+            let sectors = &sectors[lba as usize..][..usize::from(n)];
+            for (sector, dst) in sectors.iter().zip(out.chunks_exact_mut(512)) {
+                dst.copy_from_slice(sector);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut file = volume.open_handle("/a.txt").unwrap();
+        assert_eq!(volume.write_handle(&mut file, b"x"), Err(Error::ReadOnly));
+        assert_eq!(volume.sync_handle(&file), Ok(()));
+        assert_eq!(volume.truncate_handle(&mut file, 1), Err(Error::ReadOnly));
+        assert_eq!(volume.sync_handle(&file), Ok(()));
+        assert!(matches!(volume.create_file("/new"), Err(Error::ReadOnly)));
+        assert_eq!(volume.sync_handle(&file), Ok(()));
+        assert_eq!(volume.write_handle(&mut file, b"x"), Err(Error::ReadOnly));
+        let mut bytes = [0; 12];
+        assert_eq!(volume.read_handle(&mut file, &mut bytes), Ok(12));
+        assert_eq!(&bytes, b"hello world!");
     }
 
     #[test]
