@@ -19,6 +19,20 @@ pub struct StickDirectionSample {
     pub threshold: i16,
 }
 
+impl StickDirectionSample {
+    /// Use the right stick only for a single right Joy-Con; otherwise use the
+    /// primary left stick. This does not rotate axes or change gameplay bindings.
+    pub fn primary(id: ControllerId, controller: &ControllerState, threshold: i16) -> Self {
+        let axes = controller.axes;
+        let (x, y) = if controller.kind == crate::ControllerKind::JoyConRight {
+            (axes.right_x, axes.right_y)
+        } else {
+            (axes.left_x, axes.left_y)
+        };
+        Self { id, x, y, threshold }
+    }
+}
+
 /// Direction flags for a projected stick sample.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StickDirections(u8);
@@ -384,6 +398,28 @@ const fn valid_source(source: ControllerSource) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn primary_stick_samples_preserve_app_selected_threshold_and_controller_axes() {
+        use crate::{Axes, ControllerId, ControllerKind, ControllerSource, ControllerState};
+        for (kind, expected) in [
+            (ControllerKind::GameCube, (18000, -19000)),
+            (ControllerKind::JoyConLeft, (18000, -19000)),
+            (ControllerKind::JoyConRight, (-24000, 13000)),
+            (ControllerKind::JoyConPair, (18000, -19000)),
+            (ControllerKind::SwitchPro, (18000, -19000)),
+            (ControllerKind::XboxOne, (18000, -19000)),
+        ] {
+            let id = ControllerId { source: ControllerSource::BluetoothHid(2), generation: 4 };
+            let state = ControllerState { source: id.source, kind, connected: true,
+                axes: Axes { left_x: 18000, left_y: -19000, right_x: -24000, right_y: 13000,
+                    ..Axes::default() }, ..ControllerState::empty() };
+            let sample = super::StickDirectionSample::primary(id, &state, 8192);
+            assert_eq!((sample.x, sample.y), expected, "{kind:?}");
+            assert_eq!(sample.id, id);
+            assert_eq!(sample.threshold, 8192);
+        }
+    }
+
     use super::*;
 
     fn sample(source: ControllerSource, generation: u32, x: i16, y: i16) -> StickDirectionSample {

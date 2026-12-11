@@ -498,6 +498,20 @@ impl ControllerSnapshot {
             .then(|| &self.players[index])
     }
 
+    /// Live device identities for the manager's current P1–P4 assignments.
+    /// Apps with custom player order should supply their own roster instead.
+    pub fn player_roster(&self) -> [Option<crate::RosterPlayer>; MAX_GAMECUBE_CONTROLLERS] {
+        core::array::from_fn(|index| {
+            let player = self.player(index)?;
+            if !player.connected {
+                return None;
+            }
+            let id = self.controller_id(player.source)?;
+            self.connected_state(id)?;
+            Some(crate::RosterPlayer { id, kind: player.kind })
+        })
+    }
+
     /// Held buttons for one assigned player.
     pub fn player_buttons(&self, index: usize) -> Buttons {
         self.player(index)
@@ -544,6 +558,40 @@ impl Default for ControllerSnapshot {
 mod tests {
     use super::*;
     use crate::ResetReason;
+    #[test]
+    fn player_roster_keeps_slots_and_device_generations() {
+        let mut snapshot = ControllerSnapshot::empty();
+        let wired = ControllerId { source: ControllerSource::GameCube(0), generation: 7 };
+        let wireless = ControllerId { source: ControllerSource::BluetoothHid(4), generation: 19 };
+        let wired_state = ControllerState {
+            source: wired.source, kind: ControllerKind::GameCube, connected: true,
+            ..ControllerState::empty()
+        };
+        let wireless_state = ControllerState {
+            source: wireless.source, kind: ControllerKind::JoyConRight, connected: true,
+            ..ControllerState::empty()
+        };
+        let unidentified = ControllerState {
+            source: ControllerSource::BluetoothHid(1), connected: true,
+            ..ControllerState::empty()
+        };
+        snapshot.push_identified(wireless_state, wireless);
+        snapshot.push_identified(wired_state, wired);
+        snapshot.push(unidentified);
+        snapshot.assign_player(0, wired_state);
+        snapshot.assign_player(2, wireless_state);
+        snapshot.assign_player(3, unidentified);
+        assert_eq!(
+            snapshot.player_roster(),
+            [
+                Some(crate::RosterPlayer { id: wired, kind: ControllerKind::GameCube }),
+                None,
+                Some(crate::RosterPlayer { id: wireless, kind: ControllerKind::JoyConRight }),
+                None,
+            ],
+        );
+    }
+
     #[test]
     fn empty_controller_and_metadata_have_no_input_or_capabilities() {
         let state = ControllerState::empty();
