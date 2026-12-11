@@ -740,7 +740,7 @@ impl ControllerDashboard {
         self.joycon_provisional_keys = observed.joycon_provisional_keys;
         #[cfg(feature = "native-radio-diagnostics")]
         { self.radio_trace = observed; }
-        let Discovery::Pending { initial, .. } = self.discovery else {
+        let Discovery::Pending { mut initial, .. } = self.discovery else {
             return;
         };
         if let (Some(name), Some(stage)) = (observed.connecting_name, observed.connecting_stage) {
@@ -782,8 +782,13 @@ impl ControllerDashboard {
             } else {
                 ScanPhase::Connecting
             };
+            // A radio reset lowers cumulative counts. Use the lower baseline
+            // for later events, but never count the drop itself as progress.
+            initial.ready_connections = initial.ready_connections.min(observed.ready_connections);
+            initial.connection_attempts =
+                initial.connection_attempts.min(observed.connection_attempts);
             Discovery::Pending { initial, phase }
-        } else if observed.ready_connections != initial.ready_connections {
+        } else if observed.ready_connections > initial.ready_connections {
             Discovery::Connected
         } else if let Some(failure) = new_failure {
             Discovery::Diagnostic(connection_failure_label(failure))
@@ -791,8 +796,7 @@ impl ControllerDashboard {
             // The adapter may have reset between samples. Preserve the last
             // observed stage, without claiming it was a reported failure.
             Discovery::Diagnostic(uncoded_end_label(name.as_str(), stage))
-        } else if observed.connection_attempts != initial.connection_attempts || initial.connecting
-        {
+        } else if observed.connection_attempts > initial.connection_attempts || initial.connecting {
             Discovery::NotConnected
         } else {
             Discovery::Empty
@@ -1539,6 +1543,36 @@ mod tests {
             dashboard.status(),
             Some("Bluetooth connection did not complete.")
         );
+    }
+
+    #[test]
+    fn discovery_needs_a_new_ready_event_after_a_radio_reset() {
+        let mut dashboard = ControllerDashboard::default();
+        let initial = BluetoothScan {
+            searching: true,
+            ready_connections: 4,
+            connection_attempts: 4,
+            ..BluetoothScan::default()
+        };
+        for (reset_during_scan, attempts, ready, expected) in [
+            (false, 0, 0, "Scan ended. No new controller connected."),
+            (true, 1, 0, "Bluetooth connection did not complete."),
+            (true, 1, 1, "Bluetooth controller connected."),
+        ] {
+            dashboard.discovery_requested(true, initial);
+            if reset_during_scan {
+                dashboard.observe_discovery(BluetoothScan {
+                    searching: true,
+                    ..BluetoothScan::default()
+                });
+            }
+            dashboard.observe_discovery(BluetoothScan {
+                connection_attempts: attempts,
+                ready_connections: ready,
+                ..BluetoothScan::default()
+            });
+            assert_eq!(dashboard.status(), Some(expected));
+        }
     }
 
     #[test]
