@@ -1,0 +1,20 @@
+[package]
+name = "ogc-home-overlay"
+version.workspace = true
+edition.workspace = true
+license-file = "COPYING"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+joycon-reconnect-probe = ["ogc-bt-sync/joycon-reconnect-probe"]
+native-radio-diagnostics = ["ogc-bt-sync/native-radio-diagnostics"]
+
+[dependencies]
+libm = { version = "0.2", default-features = false }
+ogc-bt-sync = { path = "../ogc-bt-sync" }
+ogc-controller = { path = "../ogc-controller" }
+
+[lints]
+workspace = true

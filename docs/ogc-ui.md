@@ -9,6 +9,15 @@ The core crate does not select a controller or own the video loop. This keeps
 apps in control of polling, frame timing, and presentation. It also makes the
 same widget tree usable with another input source or drawing backend.
 
+## Application HOME overlay
+
+The independent [ogc-home-overlay](../crates/services/ogc-home-overlay/README.md)
+crate provides the portable HOME model and host contract. Apps opt in; it
+does not require the retained UI toolkit or take control of the GX loop.
+Use its shared Controllers renderer and menu state with a `MenuCanvas`
+backend. The app supplies the drawing and input adapters and handles system
+actions. The SDK owns the layout, hit tests, and player roster.
+
 ## First screen
 
 ```rust,ignore

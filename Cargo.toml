@@ -35,6 +35,7 @@ members = [
     "crates/services/ogc-network-sys",
     "crates/services/ogc-network",
     "crates/services/ogc-ui",
+    "crates/services/ogc-home-overlay",
     "crates/core/ogc-wiilaunch-state",
     "crates/core/ogc-wiilaunch",
     "crates/core/ogc-system-sys",
@@ -130,7 +131,7 @@ core = ["ogc", "ogc-aes-sys", "ogc-cache", "ogc-conf", "ogc-conf-sys", "ogc-core
 storage = ["iso9660", "ogc-blockfs", "ogc-card", "ogc-card-metadata", "ogc-card-sys", "ogc-di", "ogc-dvd", "ogc-dvd-sys", "ogc-exfat", "ogc-fat", "ogc-filesystem", "ogc-filesystem-sys", "ogc-game-image", "ogc-gcsd", "ogc-nincfg", "ogc-usbstorage", "ogc-usbstorage-lifecycle", "ogc-usbstorage-sys", "ogc-wiisd"]
 input = ["ogc-controller", "lwbt-sys", "ogc-bt-sync", "ogc-input", "ogc-input-sys", "ogc-si", "ogc-si-sys", "ogc-usb", "ogc-usb-events", "ogc-usb-sys", "wiiuse-rs", "wiikeyboard-sys", "wpad-sys"]
 network = ["lwip-sys", "ogc-network", "ogc-network-sys", "ogc-wd", "tinysmb-sys"]
-ui = ["ogc-ui"]
+ui = ["ogc-ui", "ogc-home-overlay"]
 audio = ["aesnd", "aesnd-sys", "asnd-sys", "mad-sys", "modplay", "modplay-capi", "mp3player-sys", "ogc-aram", "ogc-audio", "ogc-audio-sys", "ogc-dsp", "ogc-dsp-sys"]
 debug = ["libdb-sys", "ogc-system", "ogc-system-sys", "ogc-usbgecko", "ogc-video", "ogc-video-sys"]
 hardware = ["ogc-exi", "ogc-exi-sys", "ogc-gu", "ogc-gu-sys", "ogc-gx", "ogc-gx-sys"]
