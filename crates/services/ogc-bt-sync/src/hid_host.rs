@@ -2618,7 +2618,9 @@ impl HidHost {
                         link.name_after_acl.get_or_insert((1, 0));
                     }
                     link.incoming = true;
-                    link.legacy_joycon = LegacyJoyCon::None;
+                    // A new inbound link starts in None. If this is the same
+                    // peer taking over an explicitly scanned candidate, keep
+                    // its pending name check; direction is independent.
                     link.guest_pairing = guest_pairing;
                     if let Some(family) = bonded_joycon {
                         link.prepare_joycon_reconnect(family);
@@ -2662,7 +2664,7 @@ impl HidHost {
                     }
                     link.naming = false;
                     if link.legacy_joycon == LegacyJoyCon::AwaitName {
-                        if status == 0 && !link.incoming && !link.is_native_wii_pairing()
+                        if status == 0 && !link.is_native_wii_pairing()
                             && link.handle.is_some()
                             && matches!(link.family, ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight)
                         {
@@ -3468,10 +3470,12 @@ impl HidHost {
     }
     fn check_ready(&mut self, slot: usize) {
         // bte_connectasync_step2 starts only after control configuration has
-        // completed. For inbound links, bte_listenasync_step2 keeps listening.
+        // completed. Ordinary inbound links keep listening. The explicit
+        // legacy Joy-Con setup owns both HID opens even if the peer won the ACL race.
         if self.links[slot].as_ref().is_some_and(|link| {
             link.hid_security_satisfied()
-                && !link.incoming && link.channels.control.ready() && !link.channels.interrupt.active
+                && (!link.incoming || link.legacy_joycon == LegacyJoyCon::Setup)
+                && link.channels.control.ready() && !link.channels.interrupt.active
         }) {
             self.connect_channel(slot, L2CAP_PSM_HID_INTR, L2CAP_HID_INTR_LOCAL_CID);
         }
@@ -5683,6 +5687,47 @@ mod tests {
         assert_eq!(failure.detail, ConnectionFailureDetail::Hci(4));
         host.tick(CONNECT_TIMEOUT_MS);
         assert_eq!(host.diagnostics().last_connection_failure, Some(failure));
+    }
+
+    #[test]
+    fn wireless_pair_candidate_survives_same_peer_inbound_takeover() {
+        let mut host = ready();
+        let peer = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        assert!(host.search(0));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        host.receive_event(&[0x02, 15, 1, 6, 5, 4, 3, 2, 1, 1, 0, 0, 4, 5, 0, 0, 0], 0);
+        assert!(host.links[0].as_ref().unwrap().legacy_joycon == LegacyJoyCon::AwaitName);
+        request_inbound(&mut host, peer);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+        command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 1);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+        command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
+        let label = b"Joy-Con (L)";
+        let mut response = alloc::vec![0x07, (7 + label.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
+        response.extend_from_slice(label);
+        host.receive_event(&response, 2);
+        let queued_normal_auth = host.hci.iter().any(|x| matches!(x,
+            Outgoing::Hci { opcode: HciOpcode::AUTH_REQUESTED, .. }));
+        assert_eq!(host.links[0].as_ref().unwrap().family, ControllerFamily::JoyConLeft);
+        assert!(!queued_normal_auth);
+        assert!(host.links[0].as_ref().unwrap().legacy_joycon == LegacyJoyCon::Setup);
+        assert!(matches!(host.next_outgoing(2), Some(Outgoing::Acl(_))));
+        let link = host.links[0].as_mut().unwrap();
+        link.channels.control.connected = true;
+        link.channels.control.remote_cid = 0x0050;
+        link.channels.control.local_configured = true;
+        link.channels.control.remote_configured = true;
+        host.check_ready(0);
+        let Some(Outgoing::Acl(packet)) = host.next_outgoing(3) else {
+            panic!("expected HID interrupt channel open after the control channel");
+        };
+        let payload = parse_l2cap_packet(parse_acl_packet(&packet).unwrap().payload).unwrap().payload;
+        assert!(matches!(
+            parse_l2cap_signal_payload(parse_l2cap_signal(payload).unwrap()).unwrap(),
+            L2capSignalPayload::ConnectionRequest { psm: L2CAP_PSM_HID_INTR, .. }
+        ));
     }
 
     #[cfg(feature = "joycon-reconnect-probe")]
