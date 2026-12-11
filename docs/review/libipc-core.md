@@ -911,3 +911,23 @@ submission and the caller closes the descriptor after the scope ends. The probe
 waits for its worker to stop IPC before it releases the replacement scope. See the
 [`ios-replacement-es-close` run record](../dolphin-runs/2026-11-27-ios-replacement-es-close/README.md).
 Physical Wii behavior and independent concurrency review remain open.
+
+## File read staging — 2026-12-11
+
+An aligned ISFS output can still end midway through a 32-byte cache line.
+Invalidating the caller's lines for such an IOS read can discard unrelated
+dirty bytes. Synchronous and asynchronous file reads now stage partial or
+unaligned transfers in padded LWP workspace. Whole-line reads remain direct
+and flush first to preserve a dirty suffix on short reads. IOS receives the
+original byte count. Oversized reply counts fail with `IPC_EINVAL`.
+
+Staged asynchronous reads keep their context on the IPC heap through
+deferred completion. Only a positive, bounded reply copies data back before
+the user callback. Errors and replacement cancellation release without
+copyback, and rejected submissions unwind without a callback. Staging or
+metadata allocation failure returns `IPC_ENOMEM`, not an unsafe fallback.
+
+Synthetic host tests checked transfer selection, copyback, cancellation,
+submission failures and out-of-order retirement. The SDK PowerPC checks
+passed with and without formatter probe hooks. Independent review, guest
+exercise of these paths, and physical cache/DMA validation remain open.
