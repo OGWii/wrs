@@ -14,6 +14,11 @@ pub trait SessionBackend: Clone {
     fn close(&self, session: &DiscReadSession<Self>) -> Result<(), Self::Error>;
 }
 
+/// A backend that can validate its published media identity without I/O.
+pub trait CheckedSessionBackend: SessionBackend {
+    fn is_current(&self, session: &DiscReadSession<Self>) -> Result<bool, Self::Error>;
+}
+
 /// A borrowed medium. Dropping this value never closes its device.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiscReadSession<B> {
@@ -59,5 +64,12 @@ impl<B: SessionBackend> DiscReadSession<B> {
     }
     pub fn close_if_current(&self) -> Result<(), B::Error> {
         self.backend.close(self)
+    }
+}
+
+impl<B: CheckedSessionBackend> DiscReadSession<B> {
+    /// Check the original slot, generation, device and LUN without reselecting.
+    pub fn is_current(&self) -> Result<bool, B::Error> {
+        self.backend.is_current(self)
     }
 }

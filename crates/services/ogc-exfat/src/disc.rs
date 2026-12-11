@@ -425,6 +425,16 @@ pub struct ReadHandle {
 }
 
 impl ReadHandle {
+    // A failed post-read session check must not consume bytes. Save only
+    // the cursor, not the potentially long allocated UTF-16 file name.
+    pub(crate) fn try_advance<T>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let saved = (self.position, self.cursor.clone());
+        op(self).inspect_err(|_| (self.position, self.cursor) = saved)
+    }
+
     /// Return the read-only attribute from the most recent entry refresh.
     pub fn is_readonly(&self) -> bool {
         self.entry.readonly()
@@ -436,6 +446,16 @@ pub struct DirectoryHandle {
     identity: u32,
     walk: Directory,
     at_root: bool,
+}
+
+impl DirectoryHandle {
+    pub(crate) fn try_advance<T>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let saved = self.walk.clone();
+        op(self).inspect_err(|_| self.walk = saved)
+    }
 }
 
 /// An open file that borrows the volume until it is dropped.

@@ -7,10 +7,11 @@ description = "Portable read-only byte ranges and headers for raw game images"
 
 [features]
 default = []
-blockfs = ["dep:ogc-blockfs"]
+blockfs = ["dep:ogc-blockfs", "dep:ogc-exfat"]
 fat = ["dep:ogc-fat"]
 
 [target.'cfg(target_arch = "powerpc")'.dependencies]
+ogc-exfat = { path = "../ogc-exfat", optional = true }
 ogc-blockfs = { path = "../ogc-blockfs", optional = true }
 ogc-fat = { path = "../ogc-fat", optional = true }
 

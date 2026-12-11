@@ -815,6 +815,7 @@ where
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Directory {
     pub(crate) stream: Stream,
     offset: u64,
@@ -922,7 +923,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::boot::tests::boot_region;
     use super::*;
     use std::{
@@ -987,7 +988,7 @@ mod tests {
         image[parent][offset..offset + record.len()].copy_from_slice(&record);
     }
 
-    fn app_delete_fixture(attrs: u16, alias: bool) -> Rc<RefCell<Vec<[u8; 512]>>> {
+    pub(crate) fn app_delete_fixture(attrs: u16, alias: bool) -> Rc<RefCell<Vec<[u8; 512]>>> {
         let fixture = writable_image();
         {
             let mut image = fixture.borrow_mut();

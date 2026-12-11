@@ -752,6 +752,13 @@ impl ogc_usbstorage_lifecycle::session::SessionBackend for WiiSessionBackend {
     }
 }
 
+#[cfg(target_arch = "powerpc")]
+impl ogc_usbstorage_lifecycle::session::CheckedSessionBackend for WiiSessionBackend {
+    fn is_current(&self, session: &DiscReadSession) -> Result<bool, i32> {
+        disc_read_session_is_current(session)
+    }
+}
+
 /// Read-only access to a verified, caller-owned USB medium.
 #[cfg(target_arch = "powerpc")]
 pub type DiscReadSession = ogc_usbstorage_lifecycle::session::DiscReadSession<WiiSessionBackend>;

@@ -1,6 +1,6 @@
 //! Read-only exFAT access bound to a USB media session.
-use crate::{Error, ReadHandle, Volume};
-use ogc_usbstorage_lifecycle::session::{DiscReadSession, SessionBackend};
+use crate::{DirectoryHandle, Error, FileInfo, ReadHandle, Volume};
+use ogc_usbstorage_lifecycle::session::{CheckedSessionBackend, DiscReadSession, SessionBackend};
 
 #[cfg(target_arch = "powerpc")]
 pub type UsbVolume = SessionVolume<ogc_usbstorage_sys::WiiSessionBackend>;
@@ -12,8 +12,9 @@ pub struct SessionVolume<B: SessionBackend> {
     volume: Volume,
 }
 
-impl<B: SessionBackend + Send + 'static> SessionVolume<B> {
+impl<B: CheckedSessionBackend + Send + 'static> SessionVolume<B> {
     pub fn mount(session: DiscReadSession<B>) -> Result<Self, Error> {
+        Self::validate(&session)?;
         let geometry = session.geometry();
         let reader_session = session.clone();
         let volume = Volume::mount_with_reader(
@@ -25,27 +26,56 @@ impl<B: SessionBackend + Send + 'static> SessionVolume<B> {
                     .map_err(|_| Error::Io)
             },
         )?;
+        Self::validate(&session)?;
         Ok(Self { session, volume })
     }
 
-    fn validate_session(&self) -> Result<(), Error> {
-        #[repr(align(32))]
-        struct Buffer([u8; 4096]);
-        let mut buffer = Buffer([0; 4096]);
-        let bytes = self.session.geometry().sector_size() as usize;
-        self.session
-            .read_sectors(0, 1, &mut buffer.0[..bytes])
-            .map_err(|_| Error::Io)
+    // Verify the identity even on cache hits, seek and EOF. Never read sector
+    // zero to validate a handle, and never replace a filesystem error.
+    fn checked<T>(&mut self, op: impl FnOnce(&mut Volume) -> Result<T, Error>) -> Result<T, Error> {
+        Self::validate(&self.session)?;
+        let value = op(&mut self.volume)?;
+        Self::validate(&self.session)?;
+        Ok(value)
+    }
+
+    fn validate(session: &DiscReadSession<B>) -> Result<(), Error> {
+        match session.is_current() {
+            Ok(true) => Ok(()),
+            _ => Err(Error::Io),
+        }
     }
 
     pub fn open(&mut self, path: &str) -> Result<ReadHandle, Error> {
-        self.validate_session()?;
-        self.volume.open_handle(path)
+        self.checked(|volume| volume.open_handle(path))
     }
 
+    /// Advance only on success. On error, discard the output buffer contents.
     pub fn read(&mut self, handle: &mut ReadHandle, output: &mut [u8]) -> Result<usize, Error> {
-        self.validate_session()?;
-        self.volume.read_handle(handle, output)
+        handle.try_advance(|file| self.checked(|volume| volume.read_handle(file, output)))
+    }
+
+    /// File length in bytes on this mount, without changing the current position.
+    pub fn handle_len(&mut self, handle: &mut ReadHandle) -> Result<u64, Error> {
+        self.checked(|volume| volume.handle_len(handle))
+    }
+
+    /// Set the absolute byte offset. Reads at or beyond EOF return zero.
+    pub fn seek_handle(&mut self, handle: &mut ReadHandle, position: u64) -> Result<(), Error> {
+        handle.try_advance(|file| self.checked(|volume| volume.seek_handle(file, position)))
+    }
+
+    /// Start an independent directory cursor on the bound read-only volume.
+    pub fn open_dir_handle(&mut self, path: &str) -> Result<DirectoryHandle, Error> {
+        self.checked(|volume| volume.open_dir_handle(path))
+    }
+
+    /// Return the next entry. Only a successful end of directory returns None.
+    pub fn next_dir_handle(
+        &mut self,
+        handle: &mut DirectoryHandle,
+    ) -> Result<Option<FileInfo>, Error> {
+        handle.try_advance(|dir| self.checked(|volume| volume.next_dir_handle(dir)))
     }
 }
 
@@ -71,9 +101,23 @@ mod tests {
         reads: Vec<(usize, u32)>,
         closes: Vec<usize>,
         remove_on_data: Option<u32>,
+        fail_check: Option<usize>,
     }
     #[derive(Clone)]
     struct Fake(Arc<Mutex<State>>);
+    impl CheckedSessionBackend for Fake {
+        fn is_current(&self, session: &DiscReadSession<Self>) -> Result<bool, i32> {
+            let mut state = self.0.lock().unwrap();
+            if let Some(remaining) = state.fail_check.as_mut() {
+                if *remaining == 0 {
+                    state.fail_check = None;
+                    return Err(-1);
+                }
+                *remaining -= 1;
+            }
+            Ok(state.slots[session.slot()].drive.media_identity() == Some(session.identity()))
+        }
+    }
     impl SessionBackend for Fake {
         type Error = i32;
         fn read(
@@ -154,6 +198,134 @@ mod tests {
         }
         bind(fake, slot)
     }
+    fn synthetic_usb() -> Fake {
+        let image = crate::reader::mount::tests::app_delete_fixture(0x20, false)
+            .take()
+            .into_flattened();
+        Fake(Arc::new(Mutex::new(State {
+            slots: [
+                Slot {
+                    drive: DriveState::new(),
+                    image,
+                },
+                Slot {
+                    drive: DriveState::new(),
+                    image: vec![],
+                },
+            ],
+            reads: vec![],
+            closes: vec![],
+            remove_on_data: None,
+            fail_check: None,
+        })))
+    }
+
+    #[test]
+    fn usb_cached_read_and_metadata_do_not_probe_sector_zero() {
+        let fake = synthetic_usb();
+        let mut volume = SessionVolume::mount(reselect(&fake, 0)).unwrap();
+        let mut file = volume.open("/a.txt").unwrap();
+        let mut out = [0; 5];
+        assert_eq!(volume.read(&mut file, &mut out), Ok(5));
+        assert_eq!(&out, b"hello");
+        fake.0.lock().unwrap().reads.clear();
+        assert_eq!(volume.read(&mut file, &mut out[..1]), Ok(1));
+        assert_eq!(out[0], b' ');
+        assert!(fake.0.lock().unwrap().reads.is_empty());
+    }
+
+    #[test]
+    fn usb_uses_bound_volume_for_seek_length_and_nested_iteration() {
+        let fake = synthetic_usb();
+        let mut volume = SessionVolume::mount(reselect(&fake, 0)).unwrap();
+        let mut file = volume.open("/a.txt").unwrap();
+        fake.0.lock().unwrap().reads.clear();
+        assert_eq!(volume.handle_len(&mut file), Ok(16));
+        assert_eq!(volume.seek_handle(&mut file, 6), Ok(()));
+        assert!(fake.0.lock().unwrap().reads.is_empty());
+        let mut out = [0; 5];
+        assert_eq!(volume.read(&mut file, &mut out), Ok(5));
+        assert_eq!(&out, b"world");
+        let mut dir = volume.open_dir_handle("/apps").unwrap();
+        for name in ["remove", "keep"] {
+            let info = volume.next_dir_handle(&mut dir).unwrap().unwrap();
+            assert!(info.is_dir);
+            assert_eq!(info.name, name);
+        }
+        assert_eq!(volume.next_dir_handle(&mut dir), Ok(None));
+        assert_eq!(
+            volume.open_dir_handle("/a.txt").err(),
+            Some(Error::NotDirectory)
+        );
+        assert_eq!(volume.open("/apps").err(), Some(Error::IsDirectory));
+        assert_eq!(volume.open("/absent").err(), Some(Error::NotFound));
+        assert_eq!(volume.seek_handle(&mut file, u64::MAX), Ok(()));
+        assert_eq!(volume.read(&mut file, &mut out), Ok(0));
+        drop(volume);
+        let state = fake.0.lock().unwrap();
+        assert!(state.closes.is_empty());
+        assert!(state.reads.iter().all(|&(slot, lba)| slot == 0 && lba != 0));
+    }
+
+    #[test]
+    fn usb_rejects_old_generation_and_foreign_handles_without_media_io() {
+        let fake = synthetic_usb();
+        let mut old = SessionVolume::mount(reselect(&fake, 0)).unwrap();
+        let mut file = old.open("/a.txt").unwrap();
+        let mut dir = old.open_dir_handle("/").unwrap();
+        let mut new = SessionVolume::mount(reselect(&fake, 0)).unwrap();
+        fake.0.lock().unwrap().reads.clear();
+        assert_eq!(old.handle_len(&mut file), Err(Error::Io));
+        assert_eq!(old.seek_handle(&mut file, 1), Err(Error::Io));
+        assert_eq!(old.open_dir_handle("/").err(), Some(Error::Io));
+        assert_eq!(old.next_dir_handle(&mut dir), Err(Error::Io));
+        assert_eq!(old.read(&mut file, &mut []), Err(Error::Io));
+        assert_eq!(new.handle_len(&mut file), Err(Error::InvalidHandle));
+        assert_eq!(new.seek_handle(&mut file, 1), Err(Error::InvalidHandle));
+        assert_eq!(new.next_dir_handle(&mut dir), Err(Error::InvalidHandle));
+        assert_eq!(new.read(&mut file, &mut []), Err(Error::InvalidHandle));
+        assert!(fake.0.lock().unwrap().reads.is_empty());
+    }
+
+    #[test]
+    fn usb_postcheck_rejects_results_without_advancing_cursors() {
+        let fake = synthetic_usb();
+        let mut volume = SessionVolume::mount(reselect(&fake, 0)).unwrap();
+        let mut file = volume.open("/a.txt").unwrap();
+        let mut dir = volume.open_dir_handle("/").unwrap();
+        let fail_after = || fake.0.lock().unwrap().fail_check = Some(1);
+        fail_after();
+        assert_eq!(volume.open("/a.txt").err(), Some(Error::Io));
+        fail_after();
+        assert_eq!(volume.open_dir_handle("/").err(), Some(Error::Io));
+        fail_after();
+        assert_eq!(volume.handle_len(&mut file), Err(Error::Io));
+        fail_after();
+        assert_eq!(volume.seek_handle(&mut file, 6), Err(Error::Io));
+        fail_after();
+        assert_eq!(volume.next_dir_handle(&mut dir), Err(Error::Io));
+        assert_eq!(
+            volume.next_dir_handle(&mut dir).unwrap().unwrap().name,
+            "a.txt"
+        );
+        let mut out = [0; 5];
+        fail_after();
+        assert_eq!(volume.read(&mut file, &mut out), Err(Error::Io));
+        assert_eq!(volume.read(&mut file, &mut out), Ok(5));
+        assert_eq!(&out, b"hello");
+    }
+
+    #[test]
+    fn usb_removal_during_directory_data_never_becomes_eof() {
+        let fake = synthetic_usb();
+        let mut volume = SessionVolume::mount(reselect(&fake, 0)).unwrap();
+        let mut dir = volume.open_dir_handle("/apps").unwrap();
+        fake.0.lock().unwrap().remove_on_data = Some(60);
+        assert_eq!(volume.next_dir_handle(&mut dir), Err(Error::Io));
+        assert_eq!(volume.next_dir_handle(&mut dir), Err(Error::Io));
+        assert!(fake.0.lock().unwrap().closes.is_empty());
+    }
+
     #[test]
     #[ignore = "requires independently populated image in OGC_EXFAT_TEST_IMAGE"]
     fn real_session_and_volume_use_only_the_bound_transport() {
@@ -183,6 +355,7 @@ mod tests {
             reads: vec![],
             closes: vec![],
             remove_on_data: None,
+            fail_check: None,
         })));
         let old = reselect(&fake, 0);
         let other = reselect(&fake, 1);

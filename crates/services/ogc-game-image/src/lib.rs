@@ -218,3 +218,29 @@ mod mounted;
 pub use mounted::BlockFsImage;
 #[cfg(all(target_arch = "powerpc", feature = "fat"))]
 pub use mounted::FatImage;
+
+#[cfg(all(target_arch = "powerpc", feature = "blockfs"))]
+mod usb;
+#[cfg(all(target_arch = "powerpc", feature = "blockfs"))]
+pub use usb::UsbExfatImage;
+
+// Unlike the global mounted adapters, session-bound reads must verify
+// the current medium even at EOF and for an empty output buffer.
+#[cfg(any(test, all(target_arch = "powerpc", feature = "blockfs")))]
+fn read_session<E>(
+    len: u64,
+    offset: u64,
+    output: &mut [u8],
+    read: impl FnOnce(u64, &mut [u8]) -> Result<usize, E>,
+) -> Result<usize, ReadError<E>> {
+    let limit = bounded_read_len(len, offset, output.len());
+    let count = read(offset, &mut output[..limit]).map_err(ReadError::Source)?;
+    match count {
+        0 if limit != 0 => Err(ReadError::UnexpectedEof),
+        n if n > limit => Err(ReadError::InvalidReadCount),
+        n => Ok(n),
+    }
+}
+
+#[cfg(test)]
+mod usb_tests;
