@@ -230,13 +230,13 @@ fn exfat_extent(disc: &'static DiscInterface) -> Result<Option<u64>, Error> {
 /// Legacy exFAT write mode requires a known SD capacity. For browsing or
 /// unvalidated hardware use `mount_sd_exfat_read_only` instead.
 pub fn mount_sd() -> Result<Format, Error> {
-    mount_sd_with_policy(false, None)
+    mount_sd_with_policy(false, false, None)
 }
 
 /// Mount standard exFAT for browsing and launching files, without exFAT writes.
 /// It never mounts the FAT backend. A caller may separately opt in to FAT.
 pub fn mount_sd_exfat_read_only() -> Result<Format, Error> {
-    mount_sd_with_policy(true, None)
+    mount_sd_with_policy(true, true, None)
 }
 
 /// Mount using a separately verified device capacity (such as an emulator's
@@ -249,10 +249,40 @@ pub unsafe fn mount_sd_writable_with_capacity(sectors: u64) -> Result<Format, Er
     if !(24..=u64::from(u32::MAX) + 1).contains(&sectors) {
         return Err(Error::InvalidGeometry);
     }
-    mount_sd_with_policy(false, Some(sectors))
+    mount_sd_with_policy(false, false, Some(sectors))
 }
 
-fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Result<Format, Error> {
+/// Mount exFAT for writing only when the SD device reports its capacity.
+/// It never mounts FAT or upgrades a live read-only mount.
+pub fn mount_sd_exfat_writable() -> Result<Format, Error> {
+    mount_sd_with_policy(false, true, None)
+}
+
+/// Mount a disposable exFAT fixture with a verified backing sector count.
+/// It never mounts FAT.
+///
+/// # Safety
+/// `sectors` must match the attached fixture's size in 512-byte sectors.
+pub unsafe fn mount_sd_exfat_writable_fixture(sectors: u64) -> Result<Format, Error> {
+    if !(24..=u64::from(u32::MAX) + 1).contains(&sectors) {
+        return Err(Error::InvalidGeometry);
+    }
+    mount_sd_with_policy(false, true, Some(sectors))
+}
+
+/// Check the live exFAT SD mount's write mode and media state.
+pub fn exfat_is_writable() -> Result<bool, Error> {
+    let mut slot = MOUNT.lock();
+    let mount = slot.as_mut().ok_or(Error::NotMounted)?;
+    ensure_online(mount)?;
+    Ok(!mount.read_only)
+}
+
+fn mount_sd_with_policy(
+    read_only: bool,
+    exfat_only: bool,
+    verified_capacity: Option<u64>,
+) -> Result<Format, Error> {
     let mut mount_slot = MOUNT.lock();
     if let Some(mount) = mount_slot.as_mut() {
         ensure_online(mount)?;
@@ -269,7 +299,7 @@ fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Resu
         return Ok(Format::Exfat);
     }
     if ogc_fat::is_mounted(c"sd") {
-        return if read_only {
+        return if exfat_only {
             Err(Error::AlreadyMounted)
         } else {
             Ok(Format::Fat)
@@ -330,7 +360,7 @@ fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Resu
         Ok(Some(volume)) => volume,
         Ok(None) => {
             stop_started_device(disc, started_device)?;
-            if read_only {
+            if exfat_only {
                 return Err(Error::Exfat(ExfatError::NotFound));
             }
             drop(mount_slot);
@@ -362,6 +392,27 @@ fn mount_sd_with_policy(read_only: bool, verified_capacity: Option<u64>) -> Resu
     }
     mount.registered = true;
     Ok(Format::Exfat)
+}
+
+/// Diagnostic view of the mounted SD card. This makes no sector writes.
+#[cfg(feature = "sd-geometry-trace")]
+#[derive(Debug)]
+pub struct SdGeometryTrace {
+    pub csd: Option<[u8; 16]>,
+    pub capacity_sectors: Option<u64>,
+    pub extent_end: Result<Option<u64>, Error>,
+}
+
+#[cfg(feature = "sd-geometry-trace")]
+pub fn trace_exfat_sd_geometry() -> Result<SdGeometryTrace, Error> {
+    let mut slot = MOUNT.lock();
+    let mount = slot.as_mut().ok_or(Error::NotMounted)?;
+    ensure_online(mount)?;
+    Ok(SdGeometryTrace {
+        csd: ogc_wiisd::trace_csd(),
+        capacity_sectors: ogc_wiisd::sector_count(),
+        extent_end: exfat_extent(&ogc_wiisd::WII_SD_INTERFACE),
+    })
 }
 
 /// Return whether blockfs owns this SD mount, including a removed medium.

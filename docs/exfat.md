@@ -51,7 +51,11 @@ A caller can separately opt into the existing FAT backend when appropriate. GPT 
 driver. The legacy writable blockfs entry point requires known SD capacity;
 the fixture-only override takes a separately verified backing-image size.
 Sector callback completion is not assurance of power-loss durability. Native
-USB and HBC integration are not part of this SDK change.
+USB write integration is not provided. Applications can opt in with
+`mount_sd_exfat_writable` without acquiring a FAT mount.
+`exfat_is_writable` checks the active mount mode and media state. It does
+not guarantee that later I/O will succeed. Use the separate fixture mount
+only when the backing image's exact sector count is known.
 
 ## Crate boundary
 

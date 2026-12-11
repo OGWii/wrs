@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+sd-geometry-trace = ["ogc-wiisd/sd-geometry-trace"]
+
 [dependencies]
 ogc-usbstorage-sys = { path = "../ogc-usbstorage-sys" }
 ogc-exfat = { path = "../ogc-exfat" }
