@@ -3779,6 +3779,10 @@ impl HidHost {
                 };
                 let link = self.links[slot].as_ref().unwrap();
                 let native = link.is_native_wii_pairing();
+                let active = link.channels.active_local_channel(local);
+                let repeated = active.is_some_and(|channel| {
+                    channel.connected && channel.remote_cid == source_cid
+                });
                 let result = if local == 0 {
                     2 // PSM not supported.
                 } else if link.legacy_joycon != LegacyJoyCon::None
@@ -3786,6 +3790,9 @@ impl HidHost {
                     || (self.diagnostic.simple_pairing && !link.authenticated && !native)
                 {
                     3 // Connection refused: security block.
+                } else if active.is_some() && !repeated {
+                    // The fixed local HID endpoint belongs to another open.
+                    L2CAP_CONN_NO_RESOURCES
                 } else {
                     L2CAP_CONN_SUCCESS
                 };
@@ -3801,7 +3808,9 @@ impl HidHost {
                     self.fail(failure);
                     return;
                 }
-                if result != L2CAP_CONN_SUCCESS {
+                // Answer a repeat with the same channel, but don't replace
+                // its pending configuration or restart an already open one.
+                if result != L2CAP_CONN_SUCCESS || repeated {
                     return;
                 }
                 let (channel, pending) = self.links[slot]
@@ -6841,6 +6850,48 @@ mod tests {
         host.signal(0, parse_l2cap_signal(&request).unwrap());
         assert!(host.links[0].as_ref().unwrap().channels.control.ready(),
             "a stale remote CID still closed the live local controller channel");
+    }
+
+    #[test]
+    fn hid_repeated_control_open_keeps_existing_configuration() {
+        let mut host = configured(ControllerFamily::Generic);
+        let link = host.links[0].as_ref().unwrap();
+        assert!(link.ready && link.channels.control.ready());
+        let remote = link.channels.control.remote_cid;
+        let mut request = alloc::vec![L2CAP_CONN_REQ, 12, 4, 0];
+        request.extend_from_slice(&L2CAP_PSM_HID_CTRL.to_le_bytes());
+        request.extend_from_slice(&remote.to_le_bytes());
+
+        host.signal(0, parse_l2cap_signal(&request).unwrap());
+        let link = host.links[0].as_ref().unwrap();
+        assert!(link.channels.control.ready()
+            && link.control_config.configuration_request.is_none(),
+            "a repeated open restarted configuration while the link still advertised input ready");
+        let Some(Outgoing::Acl(response)) = host.next_outgoing(0) else {
+            panic!("missing repeat-open response");
+        };
+        let l2cap = parse_l2cap_packet(parse_acl_packet(&response).unwrap().payload).unwrap();
+        let reply = parse_l2cap_signal(l2cap.payload).unwrap();
+        assert!(matches!(parse_l2cap_signal_payload(reply).unwrap(),
+            L2capSignalPayload::ConnectionResponse {
+                dest_cid: L2CAP_HID_CTRL_LOCAL_CID,
+                result: L2CAP_CONN_SUCCESS,
+                ..
+            }));
+        assert!(host.next_outgoing(0).is_none(), "repeat queued a new configuration");
+
+        request[1] += 1;
+        request[6..8].copy_from_slice(&(remote + 2).to_le_bytes());
+        host.signal(0, parse_l2cap_signal(&request).unwrap());
+        let Some(Outgoing::Acl(response)) = host.next_outgoing(0) else {
+            panic!("missing response to a different peer endpoint");
+        };
+        let l2cap = parse_l2cap_packet(parse_acl_packet(&response).unwrap().payload).unwrap();
+        let reply = parse_l2cap_signal(l2cap.payload).unwrap();
+        assert!(matches!(parse_l2cap_signal_payload(reply).unwrap(),
+            L2capSignalPayload::ConnectionResponse { result: L2CAP_CONN_NO_RESOURCES, .. }));
+        assert_eq!(host.links[0].as_ref().unwrap().channels.control.remote_cid, remote);
+        assert!(host.next_outgoing(0).is_none());
     }
 
     #[test]

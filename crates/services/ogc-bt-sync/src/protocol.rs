@@ -43,6 +43,7 @@ pub const L2CAP_DISCONN_RSP: u8 = 0x07;
 
 pub const L2CAP_CONN_SUCCESS: u16 = 0x0000;
 pub const L2CAP_CONN_PENDING: u16 = 0x0001;
+pub const L2CAP_CONN_NO_RESOURCES: u16 = 0x0004;
 pub const L2CAP_CFG_SUCCESS: u16 = 0x0000;
 
 pub(crate) const fn l2cap_configuration_complete(flags: u16, result: u16) -> bool {
