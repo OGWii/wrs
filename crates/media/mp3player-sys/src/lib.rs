@@ -200,7 +200,7 @@ static INIT_DONE: AtomicBool = AtomicBool::new(false);
 static PLAYING: AtomicBool = AtomicBool::new(false);
 static THREAD_CREATED: AtomicBool = AtomicBool::new(false);
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
-static DMA_PLAYING: AtomicBool = AtomicBool::new(false);
+static OUTPUT_PENDING: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "sndlib")]
 static HAVE_SAMPLES: AtomicBool = AtomicBool::new(false);
 static CURRENT_OUTPUT: AtomicUsize = AtomicUsize::new(0);
@@ -242,18 +242,6 @@ unsafe fn ring_get(data: *mut u8, len: usize) -> usize {
     unsafe {
         let ring = ring();
         let read_len = len.min(ring.used());
-        if read_len == 0 {
-            let output = core::slice::from_raw_parts_mut(data, len);
-            output_ring::silence_unfilled(output, 0);
-            #[cfg(not(feature = "sndlib"))]
-            dc_flush_range(data.cast_const().cast(), len as u32);
-            let queue = STREAM_QUEUE.load(Ordering::Acquire);
-            if queue != lwp::LWP_TQUEUE_NULL {
-                lwp::thread_signal(queue);
-            }
-            return 0;
-        }
-
         let get = ring.get.load(Ordering::Acquire);
         let first = read_len.min(OUTPUT_RING_SIZE - get);
         let buffer = ring.buffer.get().cast::<u8>();
@@ -268,10 +256,6 @@ unsafe fn ring_get(data: *mut u8, len: usize) -> usize {
         #[cfg(not(feature = "sndlib"))]
         dc_flush_range(data.cast_const().cast(), len as u32);
 
-        let queue = STREAM_QUEUE.load(Ordering::Acquire);
-        if queue != lwp::LWP_TQUEUE_NULL {
-            lwp::thread_signal(queue);
-        }
         read_len
     }
 }
@@ -283,16 +267,16 @@ unsafe fn start_backend() {
         ptr::write_bytes(output_ptr(0), 0, DMA_BUFFER_SIZE);
         dc_flush_range(output_ptr(0).cast_const().cast(), DMA_BUFFER_SIZE as u32);
         audio::audio_init_dma(output_ptr(0) as usize as u32, DMA_BUFFER_SIZE as u32);
+        CURRENT_OUTPUT.store(1, Ordering::Release);
         if !AUDIO_PAUSED.load(Ordering::Acquire) {
             audio::audio_start_dma();
         }
-        CURRENT_OUTPUT.store(1, Ordering::Release);
     }
 }
 
 #[cfg(feature = "sndlib")]
 unsafe fn start_backend() {
-    CURRENT_OUTPUT.store(0, Ordering::Release);
+    CURRENT_OUTPUT.store(1, Ordering::Release);
     HAVE_SAMPLES.store(false, Ordering::Release);
     let volume = VOLUME.load(Ordering::Acquire) as i32;
     let status = unsafe {
@@ -310,6 +294,7 @@ unsafe fn start_backend() {
     };
     if status != snd::SND_OK {
         BACKEND_ERROR.store(status, Ordering::Release);
+        ring().primed.store(false, Ordering::Release);
         PLAYING.store(false, Ordering::Release);
         return;
     }
@@ -318,6 +303,7 @@ unsafe fn start_backend() {
         if pause_status != snd::SND_OK {
             BACKEND_ERROR.store(pause_status, Ordering::Release);
             PLAYING.store(false, Ordering::Release);
+            ring().primed.store(false, Ordering::Release);
             let stop_status = snd::stop_voice(0);
             if stop_status != snd::SND_OK {
                 BACKEND_ERROR.store(stop_status, Ordering::Release);
@@ -325,12 +311,14 @@ unsafe fn start_backend() {
             return;
         }
     }
-    CURRENT_OUTPUT.store(1, Ordering::Release);
 }
 
-unsafe fn start_backend_if_primed() {
+unsafe fn start_backend_if_primed(finishing: bool) {
     let ring = ring();
-    if ring.primed.load(Ordering::Acquire) || ring.used() < OUTPUT_RING_SIZE / 2 {
+    if ring.primed.load(Ordering::Acquire)
+        || !PLAYING.load(Ordering::Acquire)
+        || !output_ring::ready_to_start(ring.used(), finishing)
+    {
         return;
     }
     if ring
@@ -366,8 +354,8 @@ unsafe fn ring_put(data: *const u8, len: usize) -> bool {
     }
     ring.put
         .store((put + len) % OUTPUT_RING_SIZE, Ordering::Release);
-    unsafe { start_backend_if_primed() };
-    true
+    unsafe { start_backend_if_primed(false) };
+    PLAYING.load(Ordering::Acquire)
 }
 
 unsafe fn read_source(state: *mut PlaybackState, destination: *mut u8, len: usize) -> i32 {
@@ -594,22 +582,34 @@ unsafe fn decode_stream(state: *mut PlaybackState) {
     }
 }
 
+// Called only by the backend callback, once for each successful advance.
+// A failed ASND submission retains its prepared block and does not advance.
+unsafe fn prepare_output(index: usize) {
+    let read = unsafe { ring_get(output_ptr(index), DMA_BUFFER_SIZE) };
+    let pending = OUTPUT_PENDING.load(Ordering::Relaxed);
+    OUTPUT_PENDING.store(
+        output_ring::pending_after_refill(pending, read),
+        Ordering::Release,
+    );
+    let queue = STREAM_QUEUE.load(Ordering::Acquire);
+    if queue != lwp::LWP_TQUEUE_NULL {
+        lwp::thread_signal(queue);
+    }
+}
+
 #[cfg(not(feature = "sndlib"))]
 unsafe extern "C" fn dma_callback() {
     let current = CURRENT_OUTPUT.load(Ordering::Acquire);
     audio::audio_init_dma(output_ptr(current) as usize as u32, DMA_BUFFER_SIZE as u32);
     let next = (current + 1) % DMA_BUFFER_COUNT;
     CURRENT_OUTPUT.store(next, Ordering::Release);
-    let read = unsafe { ring_get(output_ptr(next), DMA_BUFFER_SIZE) };
-    DMA_PLAYING.store(read != 0, Ordering::Release);
+    unsafe { prepare_output(next) };
 }
 
 #[cfg(feature = "sndlib")]
 unsafe extern "C" fn snd_callback(_voice: i32) {
     let current = CURRENT_OUTPUT.load(Ordering::Acquire);
     if !PLAYING.load(Ordering::Acquire) {
-        let read = unsafe { ring_get(output_ptr(current), DMA_BUFFER_SIZE) };
-        DMA_PLAYING.store(read != 0, Ordering::Release);
         return;
     }
 
@@ -627,27 +627,44 @@ unsafe extern "C" fn snd_callback(_voice: i32) {
     if !(pointer_busy && snd::status_voice(0) != snd::SND_UNUSED)
         && !HAVE_SAMPLES.load(Ordering::Acquire)
     {
-        let read = unsafe { ring_get(output_ptr(current), DMA_BUFFER_SIZE) };
-        DMA_PLAYING.store(read != 0, Ordering::Release);
+        unsafe { prepare_output(current) };
         HAVE_SAMPLES.store(true, Ordering::Release);
     }
 }
 
 unsafe fn cleanup_stream() {
-    while DMA_PLAYING.load(Ordering::Acquire) && PLAYING.load(Ordering::Acquire) {
-        let queue = STREAM_QUEUE.load(Ordering::Acquire);
-        if queue == lwp::LWP_TQUEUE_NULL {
+    // A short stream may reach EOF before the normal half-ring watermark.
+    // Wait for queued AND submitted audio, not just the last ring read.
+    unsafe { start_backend_if_primed(true) };
+    let mut last_progress = lwp::now_ticks();
+    let remaining = || (ring().used(), OUTPUT_PENDING.load(Ordering::Acquire));
+    let mut previous = remaining();
+    while PLAYING.load(Ordering::Acquire) && previous != (0, 0) {
+        // A queue signal alone cannot wake us if callbacks have stopped.
+        lwp::sleep_ticks(lwp::TICKS_PER_SECOND / 200);
+        // A full ring lasts under 0.7 seconds. Bound a stalled backend
+        // without interpreting an intentional pause as a device failure.
+        let now = lwp::now_ticks();
+        let current = remaining();
+        if current != previous || AUDIO_PAUSED.load(Ordering::Acquire) {
+            last_progress = now;
+        } else if now.wrapping_sub(last_progress) >= 2 * lwp::TICKS_PER_SECOND
+            && PLAYING.load(Ordering::Acquire)
+        {
+            BACKEND_ERROR.store(-1, Ordering::Release);
             break;
         }
-        lwp::thread_sleep(queue);
+        previous = current;
     }
     #[cfg(not(feature = "sndlib"))]
     {
-        audio::audio_stop_dma();
+        if ring().primed.load(Ordering::Acquire) {
+            audio::audio_stop_dma();
+        }
         audio::audio_register_dma_callback(None);
     }
     #[cfg(feature = "sndlib")]
-    {
+    if ring().primed.load(Ordering::Acquire) {
         snd::stop_voice(0);
     }
     let queue = STREAM_QUEUE.swap(lwp::LWP_TQUEUE_NULL, Ordering::AcqRel);
@@ -666,7 +683,7 @@ unsafe extern "C" fn stream_play(_arg: *mut c_void) -> *mut c_void {
         return ptr::null_mut();
     }
     CURRENT_OUTPUT.store(0, Ordering::Release);
-    DMA_PLAYING.store(false, Ordering::Release);
+    OUTPUT_PENDING.store(0, Ordering::Release);
     unsafe {
         ptr::write_bytes(
             ptr::addr_of_mut!(OUTPUT_BUFFERS).cast::<u8>(),
@@ -715,7 +732,7 @@ pub fn mp3_player_init() {
     PLAYING.store(false, Ordering::Release);
     THREAD_CREATED.store(false, Ordering::Release);
     STOP_REQUESTED.store(false, Ordering::Release);
-    DMA_PLAYING.store(false, Ordering::Release);
+    OUTPUT_PENDING.store(0, Ordering::Release);
     AUDIO_PAUSED.store(false, Ordering::Release);
     BACKEND_ERROR.store(0, Ordering::Release);
     LAST_LEN.store(0, Ordering::Release);
