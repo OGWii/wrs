@@ -963,6 +963,22 @@ struct RegisteredMount {
 
 unsafe impl Send for RegisteredMount {}
 
+impl RegisteredMount {
+    fn unregister(&mut self) -> Result<(), FatError> {
+        let name =
+            CStr::from_bytes_with_nul(&self.dev_name_with_nul).map_err(|_| FatError::PathError)?;
+        if !media_presence::unregister_owned(
+            &mut self.registered,
+            &self.devoptab,
+            || sysbase::device_op_tab(name),
+            || sysbase::remove_device(name),
+        ) {
+            return Err(FatError::Io);
+        }
+        Ok(())
+    }
+}
+
 #[repr(C)]
 struct FatFileState {
     magic: u32,
@@ -1812,9 +1828,10 @@ pub fn device_is_inserted(source: MountSource) -> Result<bool, FatError> {
     let Some(is_inserted) = disc.is_inserted else {
         return Err(FatError::DeviceUnavailable);
     };
-    let mounted = is_mounted(mount_name(source));
+    // An offline mount still owns its transport until unmount succeeds.
+    let owned = media_generation(mount_name(source)).is_some();
     check_device_presence(
-        mounted,
+        owned,
         || unsafe { startup() },
         || unsafe { is_inserted() },
         || shutdown_disc(disc),
@@ -1906,12 +1923,7 @@ fn mount_transport(
                 return Err(FatError::Busy);
             }
             drop(mount);
-            if existing.registered {
-                if sysbase::remove_device(dev_name_cstr) < 0 {
-                    return Err(FatError::Io);
-                }
-                existing.registered = false;
-            }
+            existing.unregister()?;
             true
         } else {
             false
@@ -2264,12 +2276,6 @@ pub fn unmount(name: &CStr) -> Result<(), FatError> {
 
 fn unmount_inner(name: &CStr) -> Result<(), FatError> {
     let key = normalize_lookup_name(name).ok_or(FatError::PathError)?;
-    let name_with_nul = {
-        let mut bytes = key.clone();
-        bytes.push(0);
-        bytes
-    };
-    let cstr = CStr::from_bytes_with_nul(&name_with_nul).map_err(|_| FatError::PathError)?;
     let mut mounts = MOUNTS.lock();
     let registered = mounts.get_mut(&key).ok_or(FatError::NotFound)?;
     let (disc, manage_transport) = {
@@ -2279,17 +2285,13 @@ fn unmount_inner(name: &CStr) -> Result<(), FatError> {
         }
         // This USB session is borrowed and read-only. Do not require the
         // device to still be present just to unregister its mount.
-        if mount.disc.legacy().is_some() && mount.is_online() {
+        // After a failed shutdown only the transport close needs a retry.
+        if registered.registered && mount.disc.legacy().is_some() && mount.is_online() {
             mount.flush_for_teardown()?;
         }
         (mount.disc, registered.manage_transport)
     };
-    if registered.registered {
-        if sysbase::remove_device(cstr) < 0 {
-            return Err(FatError::NotFound);
-        }
-        registered.registered = false;
-    }
+    registered.unregister()?;
     if manage_transport {
         disc.shutdown()?;
     }
@@ -2298,6 +2300,7 @@ fn unmount_inner(name: &CStr) -> Result<(), FatError> {
 }
 
 /// Polls mounted block devices and unregisters any volume whose media vanished.
+/// Returns the number of new removals observed here, not unregister retries.
 /// Existing file/dir handles retain their allocation but all I/O returns
 /// [`FatError::MediaRemoved`] until they are closed and the volume is remounted.
 pub fn poll_media() -> usize {
@@ -2307,27 +2310,21 @@ pub fn poll_media() -> usize {
     let mut removed = 0usize;
     let mut mounts = MOUNTS.lock();
     for registered in mounts.values_mut() {
-        let became_offline = {
+        if !registered.registered {
+            continue;
+        }
+        {
             let mount = registered.mount.lock();
             let was_online = mount.is_online();
-            match mount.check_media() {
-                Ok(()) | Err(FatError::MediaRemoved) => {}
-                Err(_) => continue,
+            if mount.check_media() != Err(FatError::MediaRemoved) {
+                continue;
             }
-            was_online && !mount.is_online()
-        };
-        if became_offline {
-            removed += 1;
-            if registered.registered {
-                if let Ok(name) = CStr::from_bytes_with_nul(&registered.dev_name_with_nul) {
-                    if sysbase::remove_device(name) < 0 {
-                        continue;
-                    }
-                } else {
-                    continue;
-                }
-                registered.registered = false;
-            }
+            removed += usize::from(was_online);
+        }
+        // A read may have detected removal before this poll. Keep the
+        // allocation for live handles and retry a failed unregister next poll.
+        if registered.unregister().is_err() {
+            continue;
         }
     }
     removed
@@ -2352,23 +2349,14 @@ pub fn shutdown_all() -> Result<(), FatError> {
         }
         for registered in mounts.values() {
             let mut mount = registered.mount.lock();
-            if mount.is_online() {
+            if registered.registered && mount.is_online() {
                 mount.flush_for_teardown()?;
             }
         }
         let mut remove_error = None;
         for registered in mounts.values_mut() {
-            if registered.registered {
-                if let Ok(name) = CStr::from_bytes_with_nul(&registered.dev_name_with_nul) {
-                    if sysbase::remove_device(name) < 0 {
-                        remove_error.get_or_insert(FatError::Io);
-                        continue;
-                    }
-                } else {
-                    remove_error.get_or_insert(FatError::PathError);
-                    continue;
-                }
-                registered.registered = false;
+            if let Err(error) = registered.unregister() {
+                remove_error.get_or_insert(error);
             }
         }
         if let Some(error) = remove_error {

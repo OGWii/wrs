@@ -314,6 +314,12 @@ fn mount_sd_with_policy(
         };
     }
 
+    // A removed FAT mount or failed shutdown still owns SD. Let the
+    // caller close its handles and retry unmount before probing a new card.
+    if ogc_fat::media_generation(c"sd").is_some() {
+        return Err(Error::Busy);
+    }
+
     let disc = &ogc_wiisd::WII_SD_INTERFACE;
     let startup = disc.startup.ok_or(Error::DeviceUnavailable)?;
     let inserted = disc.is_inserted.ok_or(Error::DeviceUnavailable)?;
@@ -461,11 +467,16 @@ pub fn probe_exfat_sd() -> Result<bool, Error> {
 
 /// Unmount SD after all file and directory handles have closed.
 pub fn unmount_sd() -> Result<(), Error> {
-    if ogc_fat::is_mounted(c"sd") {
-        return ogc_fat::unmount(c"sd").map_err(|_| Error::Io);
-    }
     let mut slot = MOUNT.lock();
-    let mounted = slot.as_ref().ok_or(Error::NotMounted)?;
+    let Some(mounted) = slot.as_ref() else {
+        // A FAT owner can outlive its devoptab entry. Use its guarded
+        // teardown even if the media monitor already hid the mount.
+        return ogc_fat::unmount(c"sd").map_err(|error| match error {
+            ogc_fat::FatError::NotFound => Error::NotMounted,
+            ogc_fat::FatError::Busy => Error::Busy,
+            _ => Error::Io,
+        });
+    };
     if mounted.open_handles != 0 {
         return Err(Error::Busy);
     }

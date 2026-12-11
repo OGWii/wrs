@@ -39,10 +39,50 @@ pub(crate) fn check_device_presence<E>(
     Ok(inserted)
 }
 
+/// A retry must not remove a replacement device with the same name.
+/// Keep the registration pending until its own table entry was removed.
+pub(crate) fn unregister_owned<T>(
+    registered: &mut bool,
+    expected: &T,
+    lookup: impl FnOnce() -> Option<*const T>,
+    remove: impl FnOnce() -> i32,
+) -> bool {
+    if *registered && lookup() == Some(core::ptr::from_ref(expected)) && remove() >= 0 {
+        *registered = false;
+    }
+    !*registered
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     extern crate std;
+    #[test]
+    fn failed_unregister_only_retries_the_original_table_entry() {
+        let mut registered = true;
+        let device = 1;
+        let replacement = 2;
+        let lookup = || Some(core::ptr::from_ref(&device));
+        assert!(!unregister_owned(&mut registered, &device, lookup, || -1));
+        for other in [None, Some(core::ptr::from_ref(&replacement))] {
+            assert!(!unregister_owned(
+                &mut registered,
+                &device,
+                || other,
+                || panic!("not ours")
+            ));
+            assert!(registered);
+        }
+        assert!(unregister_owned(&mut registered, &device, lookup, || 0));
+        assert!(!registered);
+        assert!(unregister_owned(
+            &mut registered,
+            &device,
+            || panic!("lookup"),
+            || panic!("repeat")
+        ));
+    }
+
     #[test]
     fn held_media_callback_excludes_shutdown_and_remount() {
         use self::std::{sync::mpsc, thread};
