@@ -366,26 +366,52 @@ impl FileDescriptor {
     ///
     /// # Safety
     ///
-    /// `buf` must remain writable and valid until `ipc_cb` returns. The
-    /// callback and `usrdata` must also remain valid until that point.
+    /// Keep `buf` writable and exclusive until completion, including when
+    /// there is no callback. The callback and `usrdata` must remain valid
+    /// until the callback returns.
     pub unsafe fn read_async(
         &self,
         buf: &mut [u8],
         ipc_cb: Ipccallback,
         usrdata: *mut c_void,
     ) -> i32 {
-        let Ok(len) = u32::try_from(buf.len()) else {
-            return IPC_EINVAL;
+        let read = match FileRead::new(buf) {
+            Ok(read) => read,
+            Err(error) => return error,
         };
-        if len == 0 {
-            return IPC_EINVAL;
+        if read.staging.is_none() {
+            return submit_file_async(self.0, IOS_READ, ipc_cb, usrdata, |req| read.prepare(req));
         }
 
-        unsafe { dc_invalidate_range(buf.as_mut_ptr().cast(), len as usize) };
-        submit_file_async(self.0, IOS_READ, ipc_cb, usrdata, |req| {
-            req.data.read.data = mem_virtual_to_physical(buf.as_mut_ptr() as usize) as *mut c_void;
-            req.data.read.len = len;
-        })
+        // The deferred worker owns the staged transfer after acceptance.
+        // Neither the output nor the callback context can live on this stack.
+        let heap = match request_heap() {
+            Ok(heap) => heap,
+            Err(error) => return error,
+        };
+        let Some(message) = heap.alloc(core::mem::size_of::<AsyncRead>() as i32) else {
+            return IPC_ENOMEM;
+        };
+        let context = message.cast::<AsyncRead>().as_ptr();
+        unsafe {
+            context.write(AsyncRead {
+                read,
+                ipc_cb,
+                usrdata,
+            })
+        };
+        let result = submit_file_async(
+            self.0,
+            IOS_READ,
+            Some(finish_async_read),
+            message.as_ptr(),
+            |req| unsafe { (*context).read.prepare(req) },
+        );
+        if result < 0 {
+            // Rejected requests never schedule a callback.
+            drop(unsafe { AsyncRead::take(message.as_ptr()) });
+        }
+        result
     }
 
     /// Queues an IOS write and calls `ipc_cb` when it completes.
@@ -439,23 +465,22 @@ impl FileDescriptor {
     }
 
     pub fn read(&self, buf: &mut [u8]) -> Result<usize, i32> {
-        let len = buf.len();
-        if len == 0 {
+        if buf.is_empty() {
             return Ok(0);
         }
 
-        unsafe {
-            dc_invalidate_range(buf.as_mut_ptr().cast(), len);
-        }
-
+        let read = FileRead::new(buf)?;
         let rc = with_request(|req| {
             req.cmd = IOS_READ;
             req.fd = self.0;
-            req.data.read.data = mem_virtual_to_physical(buf.as_mut_ptr() as usize) as *mut c_void;
-            req.data.read.len = len as u32;
-            unsafe { submit_request(req, || dc_invalidate_range(buf.as_mut_ptr().cast(), len)) }
+            read.prepare(req);
+            unsafe {
+                submit_request(req, || {
+                    dc_invalidate_range(read.transfer(), read.len as usize)
+                })
+            }
         })?;
-
+        let rc = unsafe { read.finish(rc) };
         if rc < 0 { Err(rc) } else { Ok(rc as usize) }
     }
 
@@ -2021,11 +2046,18 @@ unsafe fn reply_handler() {
                     (*req).magic,
                 );
             }
-            if request_cmd == IOS_READ && !(*req).data.read.data.is_null() && (*req).result > 0 {
-                dc_invalidate_range(
-                    mem_physical_to_k0((*req).data.read.data as usize as u32) as *const c_void,
-                    (*req).result as usize,
-                );
+            if request_cmd == IOS_READ {
+                let read = (*req).data.read;
+                match dma_buffer::read_prefix((*req).result, read.len) {
+                    None => (*req).result = IPC_EINVAL,
+                    Some(n) if n > 0 && !read.data.is_null() => {
+                        dc_invalidate_range(
+                            mem_physical_to_k0(read.data as usize as u32) as *const c_void,
+                            n,
+                        );
+                    }
+                    _ => {}
+                }
             } else if request_cmd == IOS_IOCTL {
                 if !(*req).data.ioctl.buffer_in.is_null() {
                     dc_invalidate_range(
@@ -3392,23 +3424,29 @@ impl DmaStaging {
     }
 
     fn new(source: *mut c_void, length: usize) -> Result<Self, i32> {
-        let allocation_length = dma_buffer::staging_length(length).ok_or(IPC_EINVAL)?;
-        let allocation = unsafe { lwp_sys::allocate_workspace(allocation_length) }.cast::<c_void>();
-        let pointer = NonNull::new(allocation).ok_or(IPC_ENOMEM)?;
-        // Reserve the whole cache line so DMA invalidation cannot discard an
-        // adjacent allocation header while this request waits for IOS.
+        let staging = Self::allocate(length)?;
         unsafe {
-            core::ptr::write_bytes(pointer.as_ptr().cast::<u8>(), 0, allocation_length);
             core::ptr::copy_nonoverlapping(
                 source.cast::<u8>(),
-                pointer.as_ptr().cast::<u8>(),
+                staging.pointer.as_ptr().cast::<u8>(),
                 length,
             );
         }
-        Ok(Self {
-            pointer,
-            length: allocation_length,
-        })
+        Ok(staging)
+    }
+
+    fn allocate(length: usize) -> Result<Self, i32> {
+        // Reserve whole lines so a rounded DMA range never touches allocator
+        // metadata. Also check alignment for custom workspace allocators.
+        let length = dma_buffer::staging_length(length).ok_or(IPC_EINVAL)?;
+        let allocation = unsafe { lwp_sys::allocate_workspace(length) }.cast::<c_void>();
+        let pointer = NonNull::new(allocation).ok_or(IPC_ENOMEM)?;
+        let staging = Self { pointer, length };
+        if dma_buffer::needs_staging(allocation as usize, length) {
+            return Err(IPC_ENOMEM);
+        }
+        unsafe { core::ptr::write_bytes(allocation.cast::<u8>(), 0, length) };
+        Ok(staging)
     }
 }
 
@@ -3416,6 +3454,80 @@ impl Drop for DmaStaging {
     fn drop(&mut self) {
         unsafe { lwp_sys::release_workspace(self.pointer.as_ptr().cast(), self.length) };
     }
+}
+
+struct FileRead {
+    output: *mut u8,
+    len: u32,
+    staging: Option<DmaStaging>,
+}
+
+impl FileRead {
+    fn new(buf: &mut [u8]) -> Result<Self, i32> {
+        let len = u32::try_from(buf.len()).map_err(|_| IPC_EINVAL)?;
+        if len == 0 {
+            return Err(IPC_EINVAL);
+        }
+        let output = buf.as_mut_ptr();
+        let staging = if dma_buffer::needs_staging(output as usize, buf.len()) {
+            Some(DmaStaging::allocate(buf.len())?)
+        } else {
+            None
+        };
+        Ok(Self {
+            output,
+            len,
+            staging,
+        })
+    }
+
+    fn transfer(&self) -> *mut c_void {
+        self.staging
+            .as_ref()
+            .map_or(self.output.cast(), |staging| staging.pointer.as_ptr())
+    }
+
+    fn prepare(&self, req: &mut IpcRequest) {
+        let data = self.transfer();
+        // Flush rather than discard: a direct short read must retain the
+        // caller's dirty suffix. IOS always receives the unpadded count.
+        unsafe { dc_flush_range(data, self.len as usize) };
+        req.data.read.data = mem_virtual_to_physical(data as usize) as *mut c_void;
+        req.data.read.len = self.len;
+    }
+
+    // The transfer has retired, and the caller's output is still exclusive.
+    unsafe fn finish(self, result: i32) -> i32 {
+        let Some(count) = dma_buffer::read_prefix(result, self.len) else {
+            return IPC_EINVAL;
+        };
+        if count > 0 && self.staging.is_some() {
+            unsafe { core::ptr::copy_nonoverlapping(self.transfer().cast(), self.output, count) };
+        }
+        result
+    }
+}
+
+struct AsyncRead {
+    read: FileRead,
+    ipc_cb: Ipccallback,
+    usrdata: *mut c_void,
+}
+
+impl AsyncRead {
+    // Exactly one owner: the rejecting submitter or the deferred worker.
+    unsafe fn take(message: *mut c_void) -> Self {
+        let context = unsafe { message.cast::<Self>().read() };
+        unsafe { free_heap_message(message) };
+        context
+    }
+}
+
+unsafe extern "C" fn finish_async_read(result: i32, message: *mut c_void) -> i32 {
+    let context = unsafe { AsyncRead::take(message) };
+    // IOS replacement delivers IPC_ENOENT here, releasing without copyback.
+    let result = unsafe { context.read.finish(result) };
+    unsafe { context.ipc_cb.unwrap_or(async_noop_callback)(result, context.usrdata) }
 }
 
 pub fn validate_path(path: &CStr) -> Result<(), i32> {

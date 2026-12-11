@@ -19,9 +19,26 @@ pub fn staging_length(length: usize) -> Option<usize> {
         .filter(|&bytes| bytes <= isize::MAX as usize)
 }
 
+/// A short read changes only its reported prefix. Errors, including IOS
+/// replacement cancellation, transfer no bytes back to the caller.
+pub fn read_prefix(result: i32, requested: u32) -> Option<usize> {
+    let count = result.max(0) as u32;
+    (count <= requested).then_some(count as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_copyback_and_reply_invalidation_are_bounded_by_the_request() {
+        assert_eq!(read_prefix(-6, 8), Some(0));
+        assert_eq!(read_prefix(0, 8), Some(0));
+        assert_eq!(read_prefix(3, 8), Some(3));
+        assert_eq!(read_prefix(8, 8), Some(8));
+        assert_eq!(read_prefix(9, 8), None);
+        assert_eq!(read_prefix(1, 0), None);
+    }
 
     #[test]
     fn staging_reserves_the_entire_last_cache_line() {
