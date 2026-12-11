@@ -100,12 +100,14 @@ fn checked_volume(
     let main = read_boot(start, sectors, scratch, read);
     let backup = read_boot(start + 12, sectors, scratch, read);
     match (main, backup) {
-        (Ok(main), Ok(backup)) if main == backup => Ok((start, main)),
+        (Ok(main), Ok(backup)) if main == backup => Ok((start, main.geometry)),
         (Ok(main), Err(Error::InvalidBoot)) | (Err(Error::InvalidBoot), Ok(main))
             if mode == Mode::Recover =>
         {
-            Ok((start, main))
+            Ok((start, main.geometry))
         }
+        // Invalid metadata must not hide an error reading the other copy.
+        (Err(Error::InvalidBoot), Err(error)) => Err(error),
         (Err(error), _) | (_, Err(error)) => Err(error),
         _ => Err(Error::InvalidBoot),
     }

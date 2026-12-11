@@ -293,7 +293,6 @@ where
         super::directory::update_file_set(&mut record, Stream::new(0, 0, 0, false))?;
         let offset = self.find_end_slot(parent.stream, record.len())?;
         self.require_writable()?;
-        self.write_blocked = true;
         self.set_volume_dirty(true)?;
         if self
             .data
@@ -311,7 +310,6 @@ where
             return Err(Error::Io);
         }
         self.set_volume_dirty(false)?;
-        self.write_blocked = false;
         Ok(Entry {
             attributes: 0x20,
             name,
@@ -370,7 +368,6 @@ where
             u64::from(self.data.geometry().sectors_per_cluster) * self.data.sector_size() as u64;
         let required = length.div_ceil(cluster_bytes);
         self.check_free_clusters(required - old.length.div_ceil(cluster_bytes))?;
-        self.write_blocked = true;
         self.set_volume_dirty(true)?;
         let mut updated = self.ensure_capacity(old, required)?;
         updated.length = length;
@@ -394,7 +391,6 @@ where
             entry.stream = updated;
         }
         self.set_volume_dirty(false)?;
-        self.write_blocked = false;
         Ok(written)
     }
 
@@ -417,7 +413,6 @@ where
         let old_count = old.length.div_ceil(cluster_bytes);
         let new_count = new_length.div_ceil(cluster_bytes);
         self.check_free_clusters(new_count.saturating_sub(old_count))?;
-        self.write_blocked = true;
         self.set_volume_dirty(true)?;
         let mut stream = if new_length > old.length {
             let mut stream = self.ensure_capacity(old, new_count)?;
@@ -456,7 +451,6 @@ where
             self.release_clusters(old, new_count, old_count)?;
         }
         self.set_volume_dirty(false)?;
-        self.write_blocked = false;
         Ok(())
     }
 
@@ -542,7 +536,6 @@ where
             return Err(Error::Corrupt);
         }
 
-        self.write_blocked = true;
         self.set_volume_dirty(true)?;
         for (parent, offset, secondaries, stream) in plan.into_iter().rev() {
             // Maximum supported set: one primary, one stream and 17 names.
@@ -567,7 +560,6 @@ where
             }
         }
         self.set_volume_dirty(false)?;
-        self.write_blocked = false;
         Ok(())
     }
 
@@ -811,12 +803,15 @@ where
         self.data.read_raw(0, 106, &mut flags)?;
         let value = u16::from_le_bytes(flags);
         let updated = if dirty { value | 2 } else { value & !2 };
+        // A failed preflight read cannot modify the volume. Once we submit
+        // the first write, keep the barrier until the clean flag write succeeds.
+        self.write_blocked = true;
+        self.data.write_raw(0, 106, &updated.to_le_bytes())?;
         if dirty {
-            self.data.write_raw(0, 106, &updated.to_le_bytes())?;
-            self.data.write_raw(0, 112, &[0xff])
-        } else {
-            self.data.write_raw(0, 106, &updated.to_le_bytes())
+            self.data.write_raw(0, 112, &[0xff])?;
         }
+        self.write_blocked = dirty;
+        Ok(())
     }
 }
 
@@ -853,16 +848,20 @@ impl Directory {
         R: FnMut(u64, &mut [u8]) -> Result<(), Error>,
         W: FnMut(u64, &[u8]) -> Result<(), Error>,
     {
+        // An entry set can cross a cluster boundary. Commit its position
+        // only after decoding succeeds so a retry sees the primary slot.
+        let mut cursor = self.cursor.clone();
+        let mut offset = self.offset;
         let mut read_slot = || {
             let mut slot = [0; 32];
-            let size = data.read(self.stream, &mut self.cursor, self.offset, &mut slot)?;
+            let size = data.read(self.stream, &mut cursor, offset, &mut slot)?;
             if size == 0 {
                 return Ok(None);
             }
             if size != slot.len() {
                 return Err(Error::Corrupt);
             }
-            self.offset += slot.len() as u64;
+            offset += slot.len() as u64;
             Ok(Some(slot))
         };
         let record = if removing {
@@ -870,9 +869,12 @@ impl Directory {
         } else {
             next_record(&mut read_slot)?
         };
-        if record.is_none() {
-            self.offset = self.stream.length;
-        }
+        self.cursor = cursor;
+        self.offset = if record.is_some() {
+            offset
+        } else {
+            self.stream.length
+        };
         Ok(record)
     }
 }
@@ -923,7 +925,15 @@ where
 mod tests {
     use super::super::boot::tests::boot_region;
     use super::*;
-    use std::{cell::RefCell, rc::Rc, vec::Vec};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        vec::Vec,
+    };
 
     fn writable_image() -> Rc<RefCell<Vec<[u8; 512]>>> {
         let mut image = vec![[0; 512]; 4096];
@@ -992,6 +1002,138 @@ mod tests {
             image[64][..4].copy_from_slice(b"gone");
         }
         fixture
+    }
+
+    fn transient_reader(
+        sectors: Vec<[u8; 512]>,
+        fault: u32,
+        error: Error,
+    ) -> (
+        Arc<AtomicBool>,
+        impl FnMut(u32, &mut [u8]) -> Result<(), Error>,
+    ) {
+        let trigger = Arc::new(AtomicBool::new(false));
+        let fail = trigger.clone();
+        let read = move |lba, out: &mut [u8]| {
+            if lba == fault && fail.swap(false, Ordering::AcqRel) {
+                return Err(error);
+            }
+            out.copy_from_slice(&sectors[lba as usize]);
+            Ok(())
+        };
+        (trigger, read)
+    }
+
+    #[test]
+    fn dirty_barrier_starts_at_first_write_attempt() {
+        let error = Error::SdSector {
+            sector: 0,
+            writing: false,
+            command: Some(18),
+            status: -7,
+        };
+        let write_error = Error::SdSector {
+            sector: 0,
+            writing: true,
+            command: Some(25),
+            status: -4,
+        };
+        let (fail, read) = transient_reader(writable_image().take(), 0, error);
+        let mut volume =
+            crate::Volume::mount_writable_with_io(4096, 512, read, move |lba, data| {
+                assert_eq!(lba, 0);
+                assert_ne!(data[106] & 2, 0);
+                Err(write_error)
+            })
+            .unwrap();
+        let mut f = volume.open_handle("/a.txt").unwrap();
+        fail.store(true, Ordering::Release);
+        assert_eq!(volume.write_handle(&mut f, b"x"), Err(error));
+        assert_eq!(volume.sync_handle(&f), Ok(()));
+        // Retrying reaches the first write. Even its failure must block writes.
+        assert_eq!(volume.write_handle(&mut f, b"x"), Err(write_error));
+        assert_eq!(volume.sync_handle(&f), Err(Error::Dirty));
+        assert_eq!(volume.write_handle(&mut f, b"x"), Err(Error::Dirty));
+    }
+
+    #[test]
+    fn directory_read_retry_restarts_at_record_boundary() {
+        let mut sectors = writable_image().take();
+        // Extend the root directory by one cluster. Move the intact a.txt
+        // set to its sector boundary; the stream + name are in the next sector.
+        sectors[24][8..12].copy_from_slice(&6u32.to_le_bytes());
+        sectors[24][24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+        sectors[57][0] |= 1 << 4;
+        let root = sectors[56];
+        for slot in sectors[56][64..480].chunks_exact_mut(32) {
+            slot.fill(0);
+            slot[0] = 5;
+        }
+        sectors[56][480..].copy_from_slice(&root[64..96]);
+        sectors[60][..64].copy_from_slice(&root[96..160]);
+        // A later slot must not be read after the zero end marker at byte 64.
+        sectors[60][96..192].copy_from_slice(&root[64..160]);
+        let (fail, mut read) = transient_reader(sectors, 60, Error::Io);
+        let mut volume = crate::Volume::mount_with_reader(4096, 512, move |lba, n, out| {
+            assert_eq!(n, 1);
+            read(lba, out)
+        })
+        .unwrap();
+        let expected = volume.stat("/a.txt").unwrap();
+        let mut dir = volume.open_dir_handle("/").unwrap();
+        fail.store(true, Ordering::Release);
+        assert_eq!(volume.next_dir_handle(&mut dir), Err(Error::Io));
+        assert_eq!(volume.next_dir_handle(&mut dir), Ok(Some(expected)));
+        assert_eq!(volume.next_dir_handle(&mut dir), Ok(None));
+        assert_eq!(volume.next_dir_handle(&mut dir), Ok(None));
+    }
+
+    #[test]
+    fn valid_boot_copies_must_agree_on_volume_serial() {
+        let image = writable_image();
+        {
+            let mut sectors = image.borrow_mut();
+            // Both are individually valid copies; only the serial differs.
+            sectors[12][100..104].copy_from_slice(&0x20202020u32.to_le_bytes());
+            // Computed independently for boot_region() with the new serial.
+            for word in sectors[23].chunks_exact_mut(4) {
+                word.copy_from_slice(&0x229a_3472u32.to_le_bytes());
+            }
+        }
+        for recovery in [false, true] {
+            let read = read_fixture(image.clone());
+            assert_eq!(
+                Mounted::open_read(4096, 512, read, recovery).err(),
+                Some(Error::InvalidBoot)
+            );
+        }
+        let read = read_fixture(image.clone());
+        let write = write_fixture(image, None);
+        assert_eq!(
+            Mounted::open_writable(4096, 512, read, write).err(),
+            Some(Error::InvalidBoot)
+        );
+    }
+
+    #[test]
+    fn recovery_preserves_backup_failure_status() {
+        let mut sectors = writable_image().take();
+        // A bad primary checksum calls for recovery from the backup.
+        sectors[11][0] ^= 1;
+        let error = Error::SdSector {
+            sector: 12,
+            writing: false,
+            command: Some(18),
+            status: -7,
+        };
+        let read = move |lba: u64, out: &mut [u8]| {
+            if lba == 12 {
+                return Err(error);
+            }
+            out.copy_from_slice(&sectors[lba as usize]);
+            Ok(())
+        };
+        assert_eq!(Mounted::open_read(4096, 512, read, true).err(), Some(error));
     }
 
     #[test]
@@ -1223,6 +1365,7 @@ mod tests {
     fn test_writable_mount_ignores_stale_backup_dirty_flag() {
         let image = writable_image();
         image.borrow_mut()[12][106] |= 2;
+        image.borrow_mut()[12][112] = 50;
         let read = read_fixture(image.clone());
         let write = write_fixture(image.clone(), None);
         let mut mounted = Mounted::open_writable(4096, 512, read, write).unwrap();

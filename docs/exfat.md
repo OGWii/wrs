@@ -17,12 +17,16 @@ while the volume is open, then shut down the device after dropping the volume.
 
 Use `Volume::mount` for ordinary read-only access. `Volume::mount_recovery`
 is an explicit read-only salvage option when only one exFAT boot copy is valid.
-It never repairs the image. Ordinary mounts still check both copies.
+It never repairs the image. Ordinary mounts require two valid copies.
+When both copies are valid, their geometry and volume serial number must
+agree, even in recovery mode. The backup volume flags and percent in use
+can be stale. A failed sector transfer is not a recoverable checksum error.
 
 The experimental `Volume::mount_writable` rejects a dirty volume or one marked
 with media failures. It is not a general write-safety guarantee. The
 mount sets this flag before it changes file data or metadata. A successful
-operation clears the flag after all its sector writes complete. If a sector
+operation clears the flag after all its sector writes complete. If reading
+the flag fails before the first write, the caller can retry. If a sector
 write fails, the mount blocks further writes and leaves the dirty flag set
 if it was written. If a file cannot grow because the volume lacks free space,
 the operation returns an error before it changes the volume.

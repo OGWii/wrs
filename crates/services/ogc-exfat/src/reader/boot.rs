@@ -25,12 +25,19 @@ impl Geometry {
 const MAX_CLUSTER_COUNT: u64 = (1 << 32) - 11;
 const BOOT_REGION_SECTORS: u64 = 12;
 
+/// Compare identity and layout, not mutable VolumeFlags or PercentInUse.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Boot {
+    pub(crate) geometry: Geometry,
+    volume_serial: u32,
+}
+
 pub(crate) fn read_boot<E: From<Error>>(
     start: u64,
     partition_sectors: u64,
     scratch: &mut [u8],
     read: &mut impl FnMut(u64, &mut [u8]) -> Result<(), E>,
-) -> Result<Geometry, E> {
+) -> Result<Boot, E> {
     if partition_sectors < 2 * BOOT_REGION_SECTORS
         || start.checked_add(BOOT_REGION_SECTORS - 1).is_none()
         || !matches!(scratch.len(), 512 | 1024 | 2048 | 4096)
@@ -38,7 +45,10 @@ pub(crate) fn read_boot<E: From<Error>>(
         return Err(Error::InvalidBoot.into());
     }
     read(start, scratch)?;
-    let geometry = parse_geometry(scratch, partition_sectors)?;
+    let boot = Boot {
+        geometry: parse_geometry(scratch, partition_sectors)?,
+        volume_serial: word(scratch, 100),
+    };
     let mut checksum = 0u32;
     for (offset, byte) in scratch.iter().copied().enumerate() {
         // Active status fields can change without an update to the checksum.
@@ -66,7 +76,7 @@ pub(crate) fn read_boot<E: From<Error>>(
     {
         return Err(Error::InvalidBoot.into());
     }
-    Ok(geometry)
+    Ok(boot)
 }
 
 fn parse_geometry(boot: &[u8], partition_sectors: u64) -> Result<Geometry, Error> {
@@ -169,7 +179,9 @@ pub(crate) mod tests {
             out.copy_from_slice(&region[lba as usize]);
             Ok::<(), Error>(())
         };
-        let geometry = read_boot(0, 4096, &mut scratch, &mut read).unwrap();
+        let boot = read_boot(0, 4096, &mut scratch, &mut read).unwrap();
+        assert_eq!(boot.volume_serial, 0x1010_1010);
+        let geometry = boot.geometry;
         assert_eq!(geometry.root_cluster, 2);
         assert_eq!(geometry.cluster_sector(4041), Some(4095));
         assert_eq!(geometry.cluster_sector(4042), None);

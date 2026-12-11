@@ -33,7 +33,7 @@ impl Stream {
 }
 
 /// Keep one position in a FAT chain. Each stream needs its own cursor.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Cursor {
     position: Option<(u64, u32)>,
     fat_revision: u64,
