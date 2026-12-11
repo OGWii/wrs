@@ -1455,7 +1455,8 @@ impl HidHost {
                         .then(|| BluetoothAddress::new(params[..6].try_into().unwrap())),
                     connection_handle: if matches!(
                         (opcode, params.len()),
-                        (HciOpcode::AUTH_REQUESTED, 2) | (HciOpcode::SET_CONNECTION_ENCRYPTION, 3)
+                        (HciOpcode::AUTH_REQUESTED, 2)
+                            | (HciOpcode::SET_CONNECTION_ENCRYPTION | HciOpcode::DISCONNECT, 3)
                     )
                     {
                         Some(u16::from_le_bytes([params[0], params[1]]) & 0xfff)
@@ -1556,11 +1557,16 @@ impl HidHost {
                 SearchMode::WiiGuest => HciOpcode::EXIT_PERIODIC_INQUIRY,
             };
             self.queue_hci(opcode, &[]);
-            self.diagnostic.searching = false;
-            self.search_deadline = None;
-            self.permanent_candidate = None;
+            self.clear_search_state();
         }
     }
+
+    fn clear_search_state(&mut self) {
+        self.diagnostic.searching = false;
+        self.search_deadline = None;
+        self.permanent_candidate = None;
+    }
+
     /// Return whether the adapter still owns a connection in this slot.
     pub fn has_link(&self, slot: usize) -> bool {
         self.links.get(slot).is_some_and(Option::is_some)
@@ -1658,17 +1664,7 @@ impl HidHost {
                 .saturating_add(link.outstanding_acl)
                 .min(self.acl_capacity);
             if let Some(handle) = link.handle {
-                #[cfg(feature = "joycon-live-auth-probe")]
-                self.hci.retain(|entry| {
-                    !matches!(entry, Outgoing::Hci {
-                        opcode: HciOpcode::AUTH_REQUESTED, params
-                    } if params == &handle.to_le_bytes())
-                });
-                self.hci.retain(|entry| {
-                    !matches!(entry, Outgoing::Hci {
-                        opcode: HciOpcode::SET_CONNECTION_ENCRYPTION, params
-                    } if params.starts_with(&handle.to_le_bytes()))
-                });
+                self.retire_link_commands(handle, false);
                 self.acl
                     .retain(|p| u16::from_le_bytes([p[0], p[1]]) & 0xfff != handle);
             }
@@ -1676,6 +1672,25 @@ impl HidHost {
             self.emit(HidEvent::Disconnected { slot, reason });
         }
     }
+    fn retire_link_commands(&mut self, handle: u16, radio_closed: bool) {
+        let handle_bytes = handle.to_le_bytes();
+        self.hci.retain(|entry| match entry {
+            Outgoing::Hci { opcode, params } if params.starts_with(&handle_bytes) => {
+                !matches!(*opcode, HciOpcode::AUTH_REQUESTED | HciOpcode::SET_CONNECTION_ENCRYPTION)
+                    && !(radio_closed && *opcode == HciOpcode::DISCONNECT)
+            }
+            _ => true,
+        });
+        if let Some(command) = self.command.as_mut()
+            && command.connection_handle == Some(handle)
+            && (radio_closed || command.opcode != HciOpcode::DISCONNECT)
+        {
+            // Keep the pending HCI command for flow control, but detach its
+            // completion from the retired link and any later handle reuse.
+            command.connection_handle = None;
+        }
+    }
+
     #[cfg(feature = "joycon-reconnect-probe")]
     fn retire_joycon_key_reply(&mut self, peer: BluetoothAddress) {
         self.hci.retain(|entry| {
@@ -2149,6 +2164,16 @@ impl HidHost {
         self.diagnostic.hci_command_failures += 1;
         if self.diagnostic.stage != HostStage::Ready {
             self.fail(Failure::Protocol);
+        } else if opcode == HciOpcode::DISCONNECT {
+            let slot = connection_handle.and_then(|handle| self.slot_handle(handle));
+            if let Some(link) = slot.and_then(|slot| self.links[slot].as_mut())
+                && link.switch_idle_disconnect_requested
+            {
+                // Retry only after a full idle interval, not every frame.
+                link.switch_idle_disconnect_requested = false;
+                link.switch_last_active_ms = self.now_ms;
+            }
+            self.emit(HidEvent::Failed { slot, failure: Failure::Protocol });
         } else if let Some(handle) = connection_handle {
             let source = if opcode == HciOpcode::SET_CONNECTION_ENCRYPTION {
                 AuthenticationFailureSource::Encryption
@@ -2157,10 +2182,12 @@ impl HidHost {
             };
             self.authentication_failed(handle, status, source);
         } else {
-            if self.search_mode == SearchMode::WiiPermanent && opcode == HciOpcode::INQUIRY {
-                self.diagnostic.searching = false;
-                self.search_deadline = None;
-                self.permanent_candidate = None;
+            let failed_search_start = match self.search_mode {
+                SearchMode::General | SearchMode::WiiPermanent => opcode == HciOpcode::INQUIRY,
+                SearchMode::WiiGuest => opcode == HciOpcode::PERIODIC_INQUIRY,
+            };
+            if failed_search_start {
+                self.clear_search_state();
             }
             self.emit(HidEvent::Failed {
                 slot: None,
@@ -2198,8 +2225,7 @@ impl HidHost {
                             .is_some_and(|pending| pending.opcode == opcode)
                     {
                         self.command = None;
-                        self.diagnostic.searching = false;
-                        self.search_deadline = None;
+                        self.clear_search_state();
                         self.diagnostic.failed_opcode = Some(opcode);
                         self.diagnostic.hci_status = None;
                         self.diagnostic.hci_command_failures += 1;
@@ -2257,6 +2283,7 @@ impl HidHost {
                         JoyConKeyReply::None
                     };
                 }
+                self.finish_wii_registration_write(&command, status, params);
                 if status != 0 {
                     self.command_failed(opcode, status, command.connection_handle);
                     return;
@@ -2267,26 +2294,6 @@ impl HidHost {
                     && let Some(slot) = self.slot_address(address)
                 {
                     self.links[slot].as_mut().unwrap().acknowledge_pin_reply(now);
-                }
-                if params.first() == Some(&1)
-                    && let Some(address) = command.stored_key_address
-                    && let Some(slot) = self.slot_address(address)
-                    && self.links[slot]
-                        .as_ref()
-                        .is_some_and(|link| link.registration_write_requested)
-                    && let Some(name) = self.links[slot]
-                        .as_mut()
-                        .and_then(|link| link.registered_name.take())
-                {
-                    if let Some(key) = self
-                        .keys
-                        .iter_mut()
-                        .flatten()
-                        .find(|key| key.address == address)
-                    {
-                        key.origin = LinkKeyOrigin::Registered;
-                    }
-                    self.emit(HidEvent::RegisteredWiiRemote { address, name });
                 }
                 if self.diagnostic.stage == HostStage::AdapterPatch {
                     self.complete_adapter_patch_command(opcode, status);
@@ -2442,6 +2449,7 @@ impl HidHost {
                 }
                 if status != 0 {
                     self.remember_command_failure(&command, ConnectionFailureDetail::Hci(status));
+                    self.finish_wii_registration_write(&command, status, &[]);
                     self.command_failed(opcode, status, command.connection_handle);
                 } else if opcode == HciOpcode::SET_CONNECTION_ENCRYPTION
                     && let Some(slot) = command.connection_handle.and_then(|h| self.slot_handle(h))
@@ -2467,8 +2475,7 @@ impl HidHost {
                     }
                 }
                 if self.search_mode != SearchMode::WiiGuest {
-                    self.diagnostic.searching = false;
-                    self.search_deadline = None;
+                    self.clear_search_state();
                 }
                 if status != 0 {
                     self.stop_search();
@@ -2782,6 +2789,7 @@ impl HidHost {
                 handle,
                 reason,
             } => {
+                self.retire_link_commands(handle, true);
                 if let Some(index) = self.retiring_acls.iter().position(|entry| {
                     entry.is_some_and(|entry| entry.handle == Some(handle))
                 }) {
@@ -2797,6 +2805,9 @@ impl HidHost {
                     );
                     self.remove(slot, reason);
                 }
+            }
+            HciEvent::DisconnectionComplete { status, handle, .. } => {
+                self.command_failed(HciOpcode::DISCONNECT, status, Some(handle));
             }
             HciEvent::PinCodeRequest { address } => {
                 self.diagnostic.pin_code_requests += 1;
@@ -3635,6 +3646,32 @@ impl HidHost {
             self.write_stored_key(address, key);
         }
     }
+    fn finish_wii_registration_write(&mut self, command: &PendingCommand, status: u8, params: &[u8]) {
+        let Some(address) = command.stored_key_address else { return };
+        let Some(slot) = self.slot_address(address) else { return };
+        let link = self.links[slot].as_mut().unwrap();
+        if !link.registration_write_requested || link.registered_name.is_none() {
+            return;
+        }
+        link.registration_write_requested = false;
+        if status != 0 {
+            // The regular command failure path reports the adapter's HCI status.
+            return;
+        }
+        if params != [1] {
+            self.diagnostic.failed_opcode = Some(command.opcode);
+            self.diagnostic.hci_status = None;
+            self.diagnostic.hci_command_failures += 1;
+            self.emit(HidEvent::Failed { slot: Some(slot), failure: Failure::Protocol });
+            return;
+        }
+        let name = link.registered_name.take().unwrap();
+        if let Some(key) = self.keys.iter_mut().flatten().find(|key| key.address == address) {
+            key.origin = LinkKeyOrigin::Registered;
+        }
+        self.emit(HidEvent::RegisteredWiiRemote { address, name });
+    }
+
     /// Process one complete ACL frame after checking `has_event_capacity`.
     pub fn receive_acl(&mut self, bytes: &[u8]) {
         self.diagnostic.acl_packets += 1;
@@ -8297,6 +8334,76 @@ mod tests {
         host.receive_event(&[5, 4, 0, 1, 0, 0x16], 1102);
         assert!(!host.has_link(0));
         assert!(matches!(host.next_event(), Some(HidEvent::Disconnected { slot: 0, .. })));
+    }
+
+    #[test]
+    fn review_disconnect_is_not_sent_after_peer_already_closed() {
+        let mut host = configured(ControllerFamily::Generic);
+        host.next_event();
+        assert_eq!(host.request_disconnect(0), Ok(()));
+        host.receive_event(&[5, 4, 0, 1, 0, 0x13], 10);
+        assert!(!host.has_link(0));
+        assert!(host.next_outgoing(11).is_none(), "sent a disconnect for the retired radio handle");
+    }
+
+    #[test]
+    fn review_rejected_guest_start_releases_scan_state() {
+        let mut host = ready();
+        assert!(host.search_wii_guest(100));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::PERIODIC_INQUIRY);
+        host.receive_event(&[0x0e, 4, 1, 0x03, 0x04, 0x0c], 101);
+        assert_eq!(host.diagnostics().hci_status, Some(0x0c));
+        host.tick(30_000);
+        assert!(host.search(30_001), "rejected periodic inquiry still blocks ordinary scan");
+    }
+
+    #[test]
+    fn review_rejected_idle_disconnect_does_not_disable_later_idle_requests() {
+        let mut host = configured(ControllerFamily::SwitchPro);
+        switch_ack(&mut host, switch::SWITCH_SUBCMD_LOW_POWER_MODE, true, &[]);
+        switch_ack(&mut host, switch::SWITCH_SUBCMD_SET_REPORT_MODE, true, &[]);
+        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        switch_ack(&mut host, switch::SWITCH_SUBCMD_SPI_FLASH_READ, true, &echo);
+        assert!(matches!(host.next_event(), Some(HidEvent::Connected { slot: 0, .. })));
+        host.acl.clear();
+        host.set_switch_idle_seconds(1, 100);
+        host.tick(1100);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+        command_status(&mut host, HciOpcode::DISCONNECT, 0x0c);
+        assert!(host.has_link(0));
+        host.set_switch_idle_seconds(2, 1200);
+        host.tick(3201);
+        assert!(matches!(host.next_outgoing(3201), Some(Outgoing::Hci { opcode: HciOpcode::DISCONNECT, .. })),
+            "rejected idle request disables idle disconnect even after reconfiguring the timeout");
+    }
+
+    #[test]
+    fn review_peer_disconnect_retires_a_queued_authentication_command() {
+        let mut host = ready();
+        let peer = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        host.allocate(peer, 0).unwrap();
+        host.receive_event(&[3, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 9);
+        assert!(host.has_link(0));
+        host.receive_event(&[5, 4, 0, 1, 0, 0x13], 10);
+        assert!(!host.has_link(0));
+        assert!(host.next_outgoing(11).is_none(),
+            "sent an authentication request for a link the radio already closed");
+    }
+
+    #[test]
+    fn review_registration_with_zero_keys_written_reports_failure() {
+        let mut host = configured(ControllerFamily::Generic);
+        let address = host.links[0].as_ref().unwrap().address;
+        host.links[0].as_mut().unwrap().registered_name = Some([b'R'; 64]);
+        host.save_key(address, [0x44; 16], LinkKeyOrigin::Guest);
+        while host.next_event().is_some() {}
+        host.persist_wii_registration(0);
+        let write = HciOpcode::new(3, 0x11);
+        assert_eq!(next_hci(&mut host).0, write);
+        complete(&mut host, write, &[0]);
+        assert!(host.has_link(0));
+        assert!(matches!(host.next_event(), Some(HidEvent::Failed { .. })),
+            "adapter wrote zero keys but the caller got no terminal failure");
     }
 
     #[test]
