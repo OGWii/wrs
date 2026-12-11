@@ -2097,6 +2097,11 @@ impl HidHost {
         command: &PendingCommand,
         detail: ConnectionFailureDetail,
     ) {
+        if command.opcode == HciOpcode::DISCONNECT {
+            // Disconnection has its own status handling. A live radio handle
+            // is not enough to classify this command as authentication.
+            return;
+        }
         if let Some(slot) = command
             .connection_handle
             .and_then(|handle| self.slot_handle(handle))
@@ -8404,6 +8409,20 @@ mod tests {
         assert!(host.has_link(0));
         assert!(matches!(host.next_event(), Some(HidEvent::Failed { .. })),
             "adapter wrote zero keys but the caller got no terminal failure");
+    }
+
+    #[test]
+    fn disconnect_command_rejection_is_not_an_authentication_failure() {
+        let mut host = ready();
+        let peer = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+        host.allocate(peer, 0).unwrap();
+        host.links[0].as_mut().unwrap().handle = Some(1);
+        assert_eq!(host.request_disconnect(0), Ok(()));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+        command_status(&mut host, HciOpcode::DISCONNECT, 0x0c);
+        assert_eq!(host.diagnostics().failed_opcode, Some(HciOpcode::DISCONNECT));
+        assert_eq!(host.diagnostics().hci_status, Some(0x0c));
+        assert!(host.diagnostics().last_connection_failure.is_none());
     }
 
     #[test]
