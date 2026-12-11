@@ -1,5 +1,7 @@
 //! Shared production code for the Letter Flip game and hardware probe.
-#![no_std]
+#![cfg_attr(target_arch = "powerpc", no_std)]
+
+pub mod input;
 
 #[cfg(target_arch = "powerpc")]
 pub mod card_storage;

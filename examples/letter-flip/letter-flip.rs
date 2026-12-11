@@ -16,12 +16,13 @@ mod wii {
     use crate::card_storage::{CardStatus, CardStore};
     use crate::engine::ResultKind;
     use crate::render::{BAD, BG, Canvas, DIM, HEIGHT, Renderer, WIDTH};
-    use crate::session::{Screen, Session, TICKS_PER_SECOND};
+    use crate::session::{self, Screen, Session, TICKS_PER_SECOND};
+    use crate::sound;
     use crate::voice::{VoiceError, VoicePlayer};
-    use crate::{session, sound};
     use core::ffi::c_void;
     use core::ptr::null_mut;
-    use ogc_controller::{Buttons, ControllerManager, ControllerSource};
+    use letter_flip::input::InputRouter;
+    use ogc_controller::ControllerManager;
     use ogc_core::mem_k0_to_k1;
     use ogc_system::{self as system, time};
     use ogc_video as video;
@@ -47,6 +48,9 @@ mod wii {
         }
         let mut controller = ControllerManager::new();
         controller.init();
+        controller.enable_usb_hid();
+        controller.enable_joycon_join_chord();
+        let mut router = InputRouter::default();
         let mut wpad_pending = enable_remote(&mut controller);
         let mut voice = VoicePlayer::new();
         let (mut card, mut status) = CardStore::open();
@@ -65,49 +69,30 @@ mod wii {
                 wpad_pending = enable_remote(&mut controller);
             }
             let snapshot = controller.scan_at(now);
+            controller.sync_switch_player_lights(&snapshot.player_roster());
             if now.saturating_sub(last_input_report) >= TICKS_PER_SECOND {
                 for error in snapshot.errors() {
                     system::report(format_args!("Letter Flip: input error: {error:?}\n"));
                 }
                 last_input_report = now;
             }
-            let mut input = None;
-            let mut owner_connected = false;
-            let mut any_connected = false;
-            let mut owner_remote = false;
-            for device in snapshot.controllers() {
-                let (id, remote) = match device.source {
-                    ControllerSource::GameCube(0) => (0, false),
-                    ControllerSource::WiiBluetooth(n) => (4 + n, true),
-                    _ => continue,
-                };
-                if !device.connected {
+            let devices = snapshot
+                .controllers()
+                .iter()
+                .filter_map(|pad| snapshot.controller_id(pad.source).map(|id| (id, *pad)));
+            let any_connected = devices.clone().any(|(_, pad)| pad.connected);
+            game.speech_busy = voice.busy();
+            let events = match router.step(&mut game, now, devices) {
+                Ok(events) => events,
+                Err(error) => {
+                    system::report(format_args!(
+                        "Letter Flip: input mapping failed: {error:?}\n"
+                    ));
+                    video::wait_vsync();
                     continue;
                 }
-                any_connected = true;
-                if game.owner == Some(id) {
-                    owner_connected = true;
-                    owner_remote = remote;
-                }
-                let raw = button_bits(device.buttons_down);
-                let mut keys = session::controls(raw, remote, game.data.settings.sideways);
-                // Also inspect held buttons. A+B (or 1+2) must never submit an answer.
-                let held = session::controls(
-                    button_bits(device.buttons),
-                    remote,
-                    game.data.settings.sideways,
-                );
-                if held & (session::A | session::B) == session::A | session::B {
-                    keys &= !(session::A | session::B);
-                }
-                if keys != 0 && (game.owner == Some(id) || game.owner.is_none()) && input.is_none()
-                {
-                    input = Some((id, keys));
-                    owner_remote = remote;
-                }
-            }
-            game.speech_busy = voice.busy();
-            let events = game.step(now, input, owner_connected);
+            };
+            let owner_remote = game.owner == Some(4);
             if events.cancel_voice {
                 if let Err(error) = voice.cancel() {
                     report_voice(error, &mut voice_error);
@@ -261,27 +246,6 @@ mod wii {
             error.0
         ));
         game.audio_failure();
-    }
-    fn button_bits(buttons: Buttons) -> u16 {
-        let mut bits = 0;
-        for (button, bit) in [
-            (Buttons::UP, session::UP),
-            (Buttons::DOWN, session::DOWN),
-            (Buttons::LEFT, session::LEFT),
-            (Buttons::RIGHT, session::RIGHT),
-            (Buttons::A, session::A),
-            (Buttons::B, session::B),
-            (Buttons::START, session::MENU),
-            (Buttons::SELECT, session::REPEAT),
-            (Buttons::Z, session::REPEAT),
-            (Buttons::X, session::ONE),
-            (Buttons::Y, session::TWO),
-        ] {
-            if buttons.contains(button) {
-                bits |= bit;
-            }
-        }
-        bits
     }
     fn rect(x: usize, y: usize, w: usize, h: usize, color: u32) {
         unsafe {

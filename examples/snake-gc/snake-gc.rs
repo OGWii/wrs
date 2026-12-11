@@ -13,10 +13,10 @@ static ALLOCATOR_LINK: &ogc_system_probe::alloc_support::BumpAllocator =
 #[path = "controller_input.rs"]
 mod controller_input;
 #[cfg(target_arch = "powerpc")]
-#[path = "controller_scan.rs"]
+#[path = "../shared/controller_scan.rs"]
 mod controller_scan;
-#[cfg(feature = "wii-controllers")]
-#[path = "half_controller_input.rs"]
+#[cfg(all(target_arch = "powerpc", feature = "wii-controllers"))]
+#[path = "../shared/half_controller_input.rs"]
 mod half_controller_input;
 
 #[cfg(target_arch = "powerpc")]
@@ -122,7 +122,7 @@ mod snake_gc {
                 controllers,
                 true,
                 cfg!(feature = "wii-controllers"),
-                |_| {},
+                ControllerManager::enable_joycon_join_chord,
             )
         });
         if let Err(status) = init {

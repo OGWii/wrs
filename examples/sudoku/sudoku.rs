@@ -13,13 +13,13 @@ static ALLOCATOR_LINK: &ogc_system_probe::alloc_support::BumpAllocator =
 #[path = "controller_activity.rs"]
 mod controller_activity;
 #[cfg(target_arch = "powerpc")]
-#[path = "controller_global_input.rs"]
+#[path = "../shared/controller_global_input.rs"]
 mod controller_global_input;
 #[cfg(target_arch = "powerpc")]
 #[path = "controller_input.rs"]
 mod controller_input;
-#[cfg(feature = "wii-controllers")]
-#[path = "half_controller_input.rs"]
+#[cfg(all(target_arch = "powerpc", feature = "wii-controllers"))]
+#[path = "../shared/half_controller_input.rs"]
 mod half_controller_input;
 #[cfg(target_arch = "powerpc")]
 #[cfg(any(feature = "action-trace", test))]
@@ -114,7 +114,11 @@ mod wii {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn main(_argc: i32, _argv: *mut *mut u8) -> i32 {
+        system::init();
         let rmode = init_display();
+        if rmode.is_null() {
+            return -1;
+        }
 
         for color in [0x515A_51F0, 0x29F0_296E, COLOR_BG] {
             clear_draw_framebuffer(rmode, color);
@@ -144,6 +148,8 @@ mod wii {
         load_puzzle(&mut game, 0);
         let mut last_input_frame = u32::MAX;
         let mut was_human = false;
+        #[cfg(feature = "wii-controllers")]
+        let mut menu = ogc_home_overlay::PlayerOrderMenu::default();
         let mut frame_counter = 0_u32;
 
         loop {
@@ -157,6 +163,12 @@ mod wii {
                         Buttons::B,
                         Buttons::empty(),
                     ),
+                    &mut menu,
+                    |menu| {
+                        // SAFETY: only this loop owns the allocated, inactive XFB.
+                        unsafe { controller_global_input::draw_order(menu, DISPLAY_MODE, DRAW_FRAMEBUFFER) }
+                        swap_framebuffers();
+                    },
                 );
                 #[cfg(not(feature = "wii-controllers"))]
                 let input = controller_global_input::poll();

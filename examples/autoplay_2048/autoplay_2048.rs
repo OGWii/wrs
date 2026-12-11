@@ -23,13 +23,13 @@ static ALLOCATOR_LINK: &ogc_system_probe::alloc_support::BumpAllocator =
     &ogc_system_probe::alloc_support::ALLOCATOR;
 
 #[cfg(target_arch = "powerpc")]
-#[path = "controller_global_input.rs"]
+#[path = "../shared/controller_global_input.rs"]
 mod controller_global_input;
 #[cfg(target_arch = "powerpc")]
 #[path = "controller_input.rs"]
 mod controller_input;
-#[cfg(feature = "wii-controllers")]
-#[path = "half_controller_input.rs"]
+#[cfg(all(target_arch = "powerpc", feature = "wii-controllers"))]
+#[path = "../shared/half_controller_input.rs"]
 mod half_controller_input;
 
 #[cfg(target_arch = "powerpc")]
@@ -390,6 +390,7 @@ mod wii {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn main(_argc: i32, _argv: *mut *mut u8) -> i32 {
+        system::init();
         let rmode = init_display();
         if rmode.is_null() {
             return -1;
@@ -436,6 +437,8 @@ mod wii {
         let mut previous_buttons = Buttons::empty();
         let mut direction_repeat = DirectionRepeat::default();
         let mut save_dirty = false;
+        #[cfg(feature = "wii-controllers")]
+        let mut menu = ogc_home_overlay::PlayerOrderMenu::default();
         let mut frame_counter = 0_u32;
         let mut displayed_screen = screen;
         let mut screen_fade_frame = SCREEN_FADE_FRAMES;
@@ -458,6 +461,12 @@ mod wii {
                     Buttons::B,
                     Buttons::START,
                 ),
+                &mut menu,
+                |menu| {
+                    // SAFETY: only this loop owns the allocated, inactive XFB.
+                    unsafe { controller_global_input::draw_order(menu, DISPLAY_MODE, DRAW_FRAMEBUFFER) }
+                    swap_framebuffers();
+                },
             );
             #[cfg(not(feature = "wii-controllers"))]
             let input = controller_global_input::poll();

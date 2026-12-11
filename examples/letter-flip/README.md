@@ -1,6 +1,6 @@
 # Letter Flip
 
-A Wii learning game for normal and horizontally mirrored English letters and digits. Use a GameCube controller in port 1 or a Wii Remote. The game uses the real controller, audio, and GameCube memory-card services.
+A Wii learning game for normal and horizontally mirrored English letters and digits. Use a GameCube pad on any port, a Wii Remote, or a supported USB or Bluetooth controller. The game uses the real controller, audio, and GameCube memory-card services.
 
 ## Play and practice
 
@@ -41,6 +41,8 @@ The voice reads menu choices, settings names and values, help, controller instru
 | Move through menus | D-pad | D-pad | Rotated D-pad |
 
 For sideways use, hold the remote with its D-pad on the left. Set this position in Settings before playing. The default position is upright.
+
+Other mapped pads use the D-pad, A/B, Start to pause and Select or Z to repeat. For a single Joy-Con held sideways, use the stick and the right/bottom face buttons. On the left half, Down selects, Left goes back, Capture pauses and Minus repeats. On the right half, X selects, A goes back, HOME pauses and Plus repeats. A joined pair uses the ordinary upright pad layout. The displayed and spoken help still uses the original pad and remote labels.
 
 One controller owns the round. Other controllers cannot submit answers or move its menus. Pause offers Resume, Restart, Change Controller, and Menu. If the active controller disconnects, the round pauses. Connect a controller and select Resume. Pause preserves the card and the remaining feedback delay.
 
@@ -113,8 +115,7 @@ This is a Wii PowerPC application. It is not a native GameCube console or deskto
 The host checks use the same game, session, narration, speech, save-journal, tone, and rendering code as production:
 
 ```sh
-rustc --edition=2021 --test examples/letter-flip/letter-flip.rs -o ${TMPDIR}/letter-flip-tests
-${TMPDIR}/letter-flip-tests
+cargo test --manifest-path examples/letter-flip-tests/Cargo.toml
 python3 -m unittest discover -s examples/letter-flip -p test_generate_voice.py -v
 python3 examples/letter-flip/generate_voice.py --check
 ```

@@ -1,19 +1,28 @@
 # Example DOL controller controls
 
-Most example DOLs use GameCube PAD and USB HID input through the shared
-controller manager. Their control modes differ by example. The 2048 game uses
-the GameCube PAD path so it can run on an original GameCube as well as a Wii.
+The four games below poll the shared controller manager. Default Wii builds
+enable GameCube pads, Wii Remotes, supported USB and Bluetooth HID devices,
+and the Joy-Con join chord. Device-specific support depends on the SDK
+mapping, not just the availability of a transport.
 
 | Example | Manual controls |
 | --- | --- |
 | `autoplay_2048` | D-pad or left stick moves tiles and changes menu selection; A confirms, B goes back, and Start opens the title menu or pauses play. Left and right change audio levels in Options. Best score and audio levels save to GameCube memory-card slot A or B when a card is available. |
-| `sudoku` | The D-pad moves the cell cursor, A advances a value, and B clears a value. |
-| `snake-gc` | The D-pad changes direction; A or Start enters human mode. |
+| `sudoku` | The D-pad or primary stick moves the cell cursor, A advances a value, and B clears a value. |
+| `snake-gc` | The D-pad or primary stick changes direction; A or Start enters human mode. |
+| `letter-flip` | One controller owns each round. See [Letter Flip controls](../examples/letter-flip/README.md#controls) for remote orientation and single Joy-Con controls. |
 
-The default Wii builds enable Wii Remote input. Startup and discovery progress
-run in the controller scan loop, so the game can continue while the adapter
-starts and searches for controllers. Set `--no-default-features` to build
-without Wii Remote support.
+In Sudoku and 2048, press HOME (Capture on the left Joy-Con), GameCube
+Start+Z, or mapped Xbox/generic HID Start+Select on one controller to open
+**Change Player Order**. This is the shared SDK editor, not a system-wide
+HOME menu. Release the shortcut, then use the joining gestures shown on
+screen. Confirm to apply or Back to cancel. Gameplay pauses while the
+editor owns input and resumes after buttons and sticks return to neutral.
+The games retain their own single-player action mappings.
+
+For Sudoku, 2048 and Snake, disabling default features omits Bluetooth.
+2048 then uses GameCube pads only; Sudoku and Snake keep USB enabled.
+Letter Flip is a Wii application and always enables USB and Bluetooth.
 
 ## Source and evidence boundary
 

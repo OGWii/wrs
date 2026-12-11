@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ogc-home-overlay = { path = "../crates/services/ogc-home-overlay" }
 ogc-controller = { path = "../crates/services/ogc-controller" }
 # core
 ogc-core = { path = "../crates/core/ogc-core" }

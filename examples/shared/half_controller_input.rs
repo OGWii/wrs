@@ -24,8 +24,7 @@ pub enum HalfControllerInputError {
     Stick(StickDirectionError),
 }
 
-/// Add Joy-Con half controls to the snapshot using the production stick
-/// transition mapper. The profile only maps a connected half with a known ID.
+/// Add shared primary-stick directions and the example's left Joy-Con shortcuts.
 pub fn project_wii_half_snapshot<const N: usize>(
     snapshot: ControllerSnapshot,
     timestamp_ticks: u64,
@@ -100,18 +99,13 @@ fn project_wii_half_snapshot_with_identity<const N: usize>(
         [const { core::mem::MaybeUninit::<StickDirectionSample>::uninit() }; MAX_CONTROLLERS];
     let mut sample_count = 0;
     for controller in snapshot.controllers() {
-        if controller.kind != ControllerKind::JoyConRight || !controller.connected {
+        if !controller.connected {
             continue;
         }
         let Some(id) = identity_for(controller.source) else {
             return Err(HalfControllerInputError::MissingIdentity(controller.source));
         };
-        sample_storage[sample_count].write(StickDirectionSample {
-            id,
-            x: controller.axes.right_x,
-            y: controller.axes.right_y,
-            threshold: 8192,
-        });
+        sample_storage[sample_count].write(StickDirectionSample::primary(id, controller, 8192));
         sample_count += 1;
     }
     // SAFETY: every entry in `sample_storage[..sample_count]` was initialized
@@ -249,6 +243,49 @@ mod tests {
             },
         });
         snapshot
+    }
+
+    #[test]
+    fn primary_stick_moves_every_supported_family_and_keeps_button_actions() {
+        for (kind, source) in [
+            (ControllerKind::GameCube, ControllerSource::GameCube(0)),
+            (ControllerKind::GameCube, ControllerSource::UsbGameCube { adapter_slot: 0, port: 0 }),
+            (ControllerKind::WiiRemote, ControllerSource::WiiBluetooth(0)),
+            (ControllerKind::WiiClassic, ControllerSource::WiiBluetooth(1)),
+            (ControllerKind::WiiUPro, ControllerSource::WiiBluetooth(2)),
+            (ControllerKind::JoyConLeft, ControllerSource::BluetoothHid(0)),
+            (ControllerKind::JoyConRight, ControllerSource::BluetoothHid(1)),
+            (ControllerKind::JoyConPair, ControllerSource::BluetoothHidPair(0, 1)),
+            (ControllerKind::SwitchPro, ControllerSource::BluetoothHid(2)),
+            (ControllerKind::XboxOne, ControllerSource::BluetoothHid(3)),
+            (ControllerKind::GenericBluetoothHid, ControllerSource::BluetoothHid(4)),
+            (ControllerKind::GenericUsbHid, ControllerSource::UsbHid(0)),
+        ] {
+            let id = ControllerId { source, generation: 1 };
+            let mut mapper = DigitalStickMapper::<MAX_CONTROLLERS>::new();
+            let mut project = |x: i16, action: Buttons| {
+                let mut snapshot = ControllerSnapshot::empty();
+                let axes = if kind == ControllerKind::JoyConRight {
+                    Axes { right_x: x, ..Axes::default() }
+                } else {
+                    Axes { left_x: x, ..Axes::default() }
+                };
+                snapshot.push(ControllerState {
+                    kind, source, axes, connected: true, buttons: action, buttons_down: action,
+                    ..ControllerState::empty()
+                });
+                project_wii_half_snapshot_with_identity(
+                    &snapshot, 1, HalfControllerProfile::new(Buttons::A, Buttons::B, Buttons::empty()),
+                    &mut mapper, |candidate| (candidate == source).then_some(id),
+                ).unwrap()
+            };
+            assert!(!project(0, Buttons::empty()).held.contains(Buttons::RIGHT));
+            let moved = project(16000, Buttons::A);
+            assert_eq!(moved.down & (Buttons::RIGHT | Buttons::A), Buttons::RIGHT | Buttons::A, "{kind:?} {source:?}");
+            assert_eq!(moved.held & (Buttons::RIGHT | Buttons::A), Buttons::RIGHT | Buttons::A, "{kind:?} {source:?}");
+            assert_eq!(moved.source, Some(id), "{kind:?} {source:?}");
+            assert!(project(0, Buttons::empty()).up.contains(Buttons::RIGHT), "{kind:?} {source:?}");
+        }
     }
 
     #[test]

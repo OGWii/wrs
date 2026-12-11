@@ -1,0 +1,14 @@
+[package]
+name = "letter-flip-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../letter-flip/lib.rs"
+
+[dependencies]
+ogc-controller = { path = "../../crates/services/ogc-controller" }
+ogc-home-overlay = { path = "../../crates/services/ogc-home-overlay" }
+
+[workspace]
