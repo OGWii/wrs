@@ -13,6 +13,21 @@ pub use u32;
 pub const DEVICE_TYPE_WII_SD: u32 =
     (b'W' as u32) << 24 | (b'I' as u32) << 16 | (b'S' as u32) << 8 | b'D' as u32;
 
+/// Failure of a synchronous front SD command or its local validation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferFailure {
+    Rejected(i32),
+    Command { command: u32, status: i32 },
+}
+
+impl TransferFailure {
+    fn status(self) -> i32 {
+        match self {
+            Self::Rejected(status) | Self::Command { status, .. } => status,
+        }
+    }
+}
+
 mod sdio_rules;
 
 #[cfg(target_arch = "powerpc")]
@@ -90,9 +105,12 @@ mod imp {
     }
 
     #[inline]
-    fn transfer_succeeded(command_result: i32, _deselect_result: i32) -> bool {
-        // BUG FIX: C ignores the deselect result and returns the command result.
-        command_result >= 0
+    fn finish_transfer(
+        result: Result<i32, TransferFailure>,
+        _deselect_result: i32,
+    ) -> Result<i32, TransferFailure> {
+        // C ignores the deselect result and returns the command result.
+        result
     }
 
     #[inline]
@@ -257,8 +275,8 @@ mod imp {
     }
 
     macro_rules! send_command {
-        ($cmd:expr_2021, $cmd_type:expr_2021, $rsp_type:expr_2021, $arg:expr_2021, $blk_cnt:expr_2021, $blk_size:expr_2021, $buffer:expr_2021, $reply:expr_2021 $(,)?) => {
-            send_command(Command {
+        (@$send:ident; $cmd:expr_2021, $cmd_type:expr_2021, $rsp_type:expr_2021, $arg:expr_2021, $blk_cnt:expr_2021, $blk_size:expr_2021, $buffer:expr_2021, $reply:expr_2021 $(,)?) => {
+            $send(Command {
                 cmd: $cmd,
                 cmd_type: $cmd_type,
                 rsp_type: $rsp_type,
@@ -269,9 +287,16 @@ mod imp {
                 reply: $reply,
             })
         };
+        ($($args:tt)*) => {
+            send_command!(@send_command; $($args)*)
+        };
     }
 
     fn send_command(command: Command<'_>) -> i32 {
+        send_command_checked(command).unwrap_or_else(TransferFailure::status)
+    }
+
+    fn send_command_checked(command: Command<'_>) -> Result<i32, TransferFailure> {
         let Command {
             cmd,
             cmd_type,
@@ -283,13 +308,13 @@ mod imp {
             reply,
         } = command;
         let Some(fd) = fd() else {
-            return -1;
+            return Err(TransferFailure::Rejected(-1));
         };
         let Some(data_len) = sdio_rules::transfer_length(blk_cnt, blk_size) else {
-            return ogc_ipc::IPC_EINVAL;
+            return Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
         };
         if !sdio_rules::read_range_valid(cmd_type, buffer as usize, data_len) {
-            return ogc_ipc::IPC_EINVAL;
+            return Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
         }
         let mut request = AlignedSdioRequest(SdioRequest {
             cmd,
@@ -312,7 +337,7 @@ mod imp {
                 !buffer.is_null() && data_len != 0 && sdio_rules::dma_writes_buffer(cmd, cmd_type);
             if dma_read {
                 if !(buffer as usize).is_multiple_of(32) || !data_len.is_multiple_of(32) {
-                    return ogc_ipc::IPC_EINVAL;
+                    return Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
                 }
                 let mut vectors = AlignedSdioVectors([
                     Ioctlv {
@@ -364,8 +389,10 @@ mod imp {
             )
         };
 
-        if rc >= 0
-            && let Some(reply) = reply
+        if rc < 0 {
+            return Err(TransferFailure::Command { command: cmd, status: rc });
+        }
+        if let Some(reply) = reply
             && reply.len() <= core::mem::size_of::<SdioResponse>()
         {
             unsafe {
@@ -376,7 +403,7 @@ mod imp {
                 );
             }
         }
-        rc
+        Ok(rc)
     }
 
     fn set_clock(clock: u32) -> i32 {
@@ -472,7 +499,11 @@ mod imp {
     }
 
     fn select_card() -> i32 {
-        send_command!(
+        select_card_checked().unwrap_or_else(TransferFailure::status)
+    }
+
+    fn select_card_checked() -> Result<i32, TransferFailure> {
+        send_command!(@send_command_checked;
             SDIO_CMD_SELECT,
             SDIOCMD_TYPE_TRANSFER,
             SDIO_RESPONSE_R1B,
@@ -833,28 +864,30 @@ mod imp {
         inserted_status(get_status())
     }
 
-    pub fn read_sectors(sector: u32, mut num_sectors: u32, buffer: *mut c_void) -> bool {
+    pub fn read_sectors_checked(
+        sector: u32,
+        mut num_sectors: u32,
+        buffer: *mut c_void,
+    ) -> Result<i32, TransferFailure> {
         // BUG FIX: C passes zero-sector requests through after selecting the
         // card; the Rust guard previously returned false before that path.
         if !transfer_request_valid(INITIALIZED.load(Ordering::Acquire), buffer, num_sectors) {
-            return false;
+            return Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
         }
-        if select_card() < 0 {
-            return false;
-        }
+        select_card_checked()?;
 
-        let mut ret = 0;
+        let mut ret = Ok(0);
         let mut sector = sector;
         let mut ptr = buffer.cast::<u8>();
         if (ptr as usize) & 0x1f != 0 {
             while num_sectors > 0 {
                 let sectors_now = num_sectors.min(BOUNCE_SECTORS as u32);
                 let Some(block_offset) = block_offset(sector, SDHC.load(Ordering::Acquire)) else {
-                    ret = -1;
+                    ret = Err(TransferFailure::Rejected(-1));
                     break;
                 };
                 let bounce = unsafe { static_bytes_mut(addr_of_mut!(RW_BUFFER)) };
-                ret = send_command!(
+                ret = send_command!(@send_command_checked;
                     SDIO_CMD_READMULTIBLOCK,
                     SDIOCMD_TYPE_TRANSFER,
                     SDIO_RESPONSE_R1,
@@ -864,7 +897,7 @@ mod imp {
                     bounce.as_mut_ptr(),
                     None,
                 );
-                if ret < 0 {
+                if ret.is_err() {
                     break;
                 }
                 unsafe {
@@ -876,17 +909,17 @@ mod imp {
                     break;
                 }
                 let Some(next_sector) = sector.checked_add(sectors_now) else {
-                    ret = -1;
+                    ret = Err(TransferFailure::Rejected(-1));
                     break;
                 };
                 sector = next_sector;
             }
         } else {
             let Some(block_offset) = block_offset(sector, SDHC.load(Ordering::Acquire)) else {
-                deselect_card();
-                return false;
+                let _ = deselect_card();
+                return Err(TransferFailure::Rejected(-1));
             };
-            ret = send_command!(
+            ret = send_command!(@send_command_checked;
                 SDIO_CMD_READMULTIBLOCK,
                 SDIOCMD_TYPE_TRANSFER,
                 SDIO_RESPONSE_R1,
@@ -898,28 +931,28 @@ mod imp {
             );
         }
 
-        let deselect_result = deselect_card();
-        transfer_succeeded(ret, deselect_result)
+        finish_transfer(ret, deselect_card())
     }
 
-    pub fn write_sectors_status(sector: u32, mut num_sectors: u32, buffer: *const c_void) -> i32 {
+    pub fn write_sectors_checked(
+        sector: u32,
+        mut num_sectors: u32,
+        buffer: *const c_void,
+    ) -> Result<i32, TransferFailure> {
         // BUG FIX: Match C's zero-sector request behavior for writes too.
         if !transfer_request_valid(INITIALIZED.load(Ordering::Acquire), buffer, num_sectors) {
-            return ogc_ipc::IPC_EINVAL;
+            return Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
         }
-        let selected = select_card();
-        if selected < 0 {
-            return selected;
-        }
+        select_card_checked()?;
 
-        let mut ret = 0;
+        let mut ret = Ok(0);
         let mut sector = sector;
         let mut ptr = buffer.cast::<u8>();
         if (ptr as usize) & 0x1f != 0 {
             while num_sectors > 0 {
                 let sectors_now = num_sectors.min(BOUNCE_SECTORS as u32);
                 let Some(block_offset) = block_offset(sector, SDHC.load(Ordering::Acquire)) else {
-                    ret = ogc_ipc::IPC_EINVAL;
+                    ret = Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
                     break;
                 };
                 let bounce = unsafe { static_bytes_mut(addr_of_mut!(RW_BUFFER)) };
@@ -931,7 +964,7 @@ mod imp {
                     );
                     ptr = ptr.add(sectors_now as usize * PAGE_SIZE_512);
                 }
-                ret = send_command!(
+                ret = send_command!(@send_command_checked;
                     SDIO_CMD_WRITEMULTIBLOCK,
                     SDIOCMD_TYPE_TRANSFER,
                     SDIO_RESPONSE_R1,
@@ -941,7 +974,7 @@ mod imp {
                     bounce.as_mut_ptr(),
                     None,
                 );
-                if ret < 0 {
+                if ret.is_err() {
                     break;
                 }
                 num_sectors -= sectors_now;
@@ -949,17 +982,17 @@ mod imp {
                     break;
                 }
                 let Some(next_sector) = sector.checked_add(sectors_now) else {
-                    ret = ogc_ipc::IPC_EINVAL;
+                    ret = Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
                     break;
                 };
                 sector = next_sector;
             }
         } else {
             let Some(block_offset) = block_offset(sector, SDHC.load(Ordering::Acquire)) else {
-                deselect_card();
-                return ogc_ipc::IPC_EINVAL;
+                let _ = deselect_card();
+                return Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
             };
-            ret = send_command!(
+            ret = send_command!(@send_command_checked;
                 SDIO_CMD_WRITEMULTIBLOCK,
                 SDIOCMD_TYPE_TRANSFER,
                 SDIO_RESPONSE_R1,
@@ -971,16 +1004,14 @@ mod imp {
             );
         }
 
-        // As in C, deselection is best-effort; return the write status.
-        let _ = deselect_card();
-        ret
+        finish_transfer(ret, deselect_card())
     }
 
     #[cfg(test)]
     mod tests {
         use super::{
             FD, SDIO_RETRY_DELAY_TICKS, SDIO_STATUS_CARD_INSERTED, deinitialize, delay_10ms,
-            status_has_card, transfer_request_valid, transfer_succeeded,
+            TransferFailure, finish_transfer, status_has_card, transfer_request_valid,
         };
         use ogc_core::powerpc::read_timebase;
 
@@ -992,8 +1023,10 @@ mod imp {
 
         #[test]
         fn transfer_result_uses_the_command_result_only() {
-            assert!(transfer_succeeded(0, -1));
-            assert!(!transfer_succeeded(-1, 0));
+            assert_eq!(finish_transfer(Ok(0), -1), Ok(0));
+            let failed = Err(TransferFailure::Command { command: 25, status: -123 });
+            assert_eq!(finish_transfer(failed, 0), failed);
+            assert_eq!(finish_transfer(failed, -1), failed);
         }
 
         #[test]
@@ -1041,7 +1074,7 @@ unsafe extern "C" fn is_inserted() -> bool {
 
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn read_sectors(sector: u32, num_sectors: u32, buffer: *mut c_void) -> bool {
-    imp::read_sectors(sector, num_sectors, buffer)
+    imp::read_sectors_checked(sector, num_sectors, buffer).is_ok()
 }
 
 #[cfg(not(target_arch = "powerpc"))]
@@ -1051,7 +1084,7 @@ unsafe extern "C" fn read_sectors(_sector: u32, _num_sectors: u32, _buffer: *mut
 
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn write_sectors(sector: u32, num_sectors: u32, buffer: *const c_void) -> bool {
-    imp::write_sectors_status(sector, num_sectors, buffer) >= 0
+    imp::write_sectors_checked(sector, num_sectors, buffer).is_ok()
 }
 
 /// Write one front-SD sector and return its synchronous IOS status.
@@ -1062,7 +1095,24 @@ unsafe extern "C" fn write_sectors(sector: u32, num_sectors: u32, buffer: *const
 /// this call; its mount must prevent concurrent SD I/O or shutdown.
 #[cfg(target_arch = "powerpc")]
 pub unsafe fn write_sector_status(sector: u32, buffer: &[u8; 512]) -> i32 {
-    imp::write_sectors_status(sector, 1, buffer.as_ptr().cast())
+    imp::write_sectors_checked(sector, 1, buffer.as_ptr().cast())
+        .unwrap_or_else(TransferFailure::status)
+}
+
+/// Read one sector while preserving the failing command and status.
+/// # Safety
+/// The caller must own the initialized front SD interface exclusively.
+#[cfg(target_arch = "powerpc")]
+pub unsafe fn read_sector_checked(sector: u32, out: &mut [u8; 512]) -> Result<(), TransferFailure> {
+    imp::read_sectors_checked(sector, 1, out.as_mut_ptr().cast()).map(|_| ())
+}
+
+/// Write one sector while preserving the failing command and status.
+/// # Safety
+/// The caller must own the initialized front SD interface exclusively.
+#[cfg(target_arch = "powerpc")]
+pub unsafe fn write_sector_checked(sector: u32, data: &[u8; 512]) -> Result<(), TransferFailure> {
+    imp::write_sectors_checked(sector, 1, data.as_ptr().cast()).map(|_| ())
 }
 
 #[cfg(not(target_arch = "powerpc"))]
