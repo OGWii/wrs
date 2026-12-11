@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license = "BSD-3-Clause AND Zlib"
 
+[features]
+sd-geometry-trace = []
+
 [dependencies]
 ogc-cache = { path = "../../core/ogc-cache" }
 ogc-filesystem-sys = { path = "../ogc-filesystem-sys" }

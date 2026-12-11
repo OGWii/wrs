@@ -70,6 +70,28 @@ pub(super) fn decode_sector_count(csd: &[u8; 16]) -> Option<u64> {
     }
 }
 
+/// IOS CMD9 returns four SDHCI response words, low register first.
+/// The controller strips the low eight wire bits from the response.
+pub(super) fn decode_ios_sector_count(response: &[u8; 16], sdhc: bool) -> Option<u64> {
+    let mut ordered = [0; 16];
+    for (out, word) in ordered
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(response.as_chunks::<4>().0.iter().rev())
+    {
+        *out = *word;
+    }
+    // The upper byte of the packed register is reserved. Restore the
+    // canonical bit positions, leaving the unused CRC and end bit zero.
+    ordered.copy_within(1.., 0);
+    ordered[15] = 0;
+    if csd_bits(&ordered, 127, 126)? != u32::from(sdhc) {
+        return None;
+    }
+    decode_sector_count(&ordered)
+}
+
 /// Return whether one read transfer stays within a single 4 KiB page.
 ///
 /// Empty transfers have no DMA range. Other commands do not use this
@@ -133,6 +155,33 @@ mod tests {
         // Maximum 22-bit C_SIZE: exactly 2^32 sectors, not zero.
         csd[7..10].copy_from_slice(&[0x3f, 0xff, 0xff]);
         assert_eq!(super::decode_sector_count(&csd), Some(1_u64 << 32));
+    }
+
+    #[test]
+    fn decodes_wii_cmd9_capture_as_sd_hc() {
+        let response = [
+            0x80, 0x0a, 0x40, 0x00, 0x00, 0x1d, 0xdd, 0x7f, 0x32, 0x5b, 0x59, 0x00, 0x00, 0x40,
+            0x0e, 0x00,
+        ];
+        assert_eq!(
+            super::decode_ios_sector_count(&response, true),
+            Some(7_829_504)
+        );
+        assert_eq!(super::decode_ios_sector_count(&response, false), None);
+    }
+
+    #[test]
+    fn decodes_dolphin_32_mib_cmd9_capture_as_sd_sc() {
+        let response = [
+            0x80, 0x24, 0x00, 0x40, 0xff, 0xff, 0xfd, 0x7f, 0x03, 0x5b, 0x59, 0x83, 0x00, 0x00,
+            0x07, 0xf0,
+        ];
+        assert_eq!(
+            super::decode_ios_sector_count(&response, false),
+            Some(65_536)
+        );
+        assert_eq!(super::decode_ios_sector_count(&response, true), None);
+        assert_eq!(super::decode_ios_sector_count(&[0; 16], false), None);
     }
 
     #[test]

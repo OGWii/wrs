@@ -578,7 +578,16 @@ mod imp {
         }
         let csd = unsafe { static_bytes(addr_of!(CSD)) };
         let csd: &[u8; 16] = csd.try_into().ok()?;
-        sdio_rules::decode_sector_count(csd)
+        sdio_rules::decode_ios_sector_count(csd, SDHC.load(Ordering::Acquire))
+    }
+
+    #[cfg(feature = "sd-geometry-trace")]
+    pub(super) fn csd_snapshot() -> Option<[u8; 16]> {
+        if !INITIALIZED.load(Ordering::Acquire) {
+            return None;
+        }
+        // Capture the same initialized register bytes the capacity decoder uses.
+        unsafe { static_bytes(addr_of!(CSD)) }.try_into().ok()
     }
 
     fn init_io() -> bool {
@@ -1109,6 +1118,12 @@ pub fn sector_count() -> Option<u64> {
     {
         None
     }
+}
+
+/// Read the cached CSD register, not the card ID or file data.
+#[cfg(all(target_arch = "powerpc", feature = "sd-geometry-trace"))]
+pub fn trace_csd() -> Option<[u8; 16]> {
+    imp::csd_snapshot()
 }
 
 /// A block-device view of an initialized Wii SD interface.
