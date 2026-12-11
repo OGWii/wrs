@@ -12,6 +12,11 @@ pub trait CloseOperations {
     fn max_lun(&self) -> u8;
     fn lun_is_mounted(&self, lun: u8) -> bool;
     fn flush_lun(&mut self, lun: u8) -> i32;
+    /// An async flush can return before its callback releases the transport.
+    /// Synchronous transports have no pending completions.
+    fn pending_transfer_error(&self) -> Option<i32> {
+        None
+    }
     fn close_transport(&mut self) -> i32;
 }
 
@@ -36,6 +41,11 @@ pub fn close_with_policy<O: CloseOperations>(operations: &mut O, policy: ClosePo
             continue;
         }
         let result = operations.flush_lun(lun);
+        // The caller must retain the handle for a callback even if an
+        // earlier LUN failed for another reason. Do not touch another LUN.
+        if let Some(error) = operations.pending_transfer_error() {
+            return error;
+        }
         if result < 0 && first_error == 0 {
             first_error = result;
         }
@@ -65,6 +75,7 @@ mod tests {
         mounted: [bool; 4],
         flush_results: [i32; 4],
         close_result: i32,
+        pending: Option<(u8, i32)>,
         calls: Vec<Call>,
     }
 
@@ -82,6 +93,11 @@ mod tests {
             self.flush_results[lun as usize]
         }
 
+        fn pending_transfer_error(&self) -> Option<i32> {
+            let (lun, error) = self.pending?;
+            (self.calls.last() == Some(&Call::Flush(lun))).then_some(error)
+        }
+
         fn close_transport(&mut self) -> i32 {
             self.calls.push(Call::Close);
             self.close_result
@@ -93,6 +109,7 @@ mod tests {
             mounted: [true, false, true, false],
             flush_results: [0; 4],
             close_result: 0,
+            pending: None,
             calls: Vec::new(),
         }
     }
@@ -169,6 +186,26 @@ mod tests {
         assert_eq!(
             operations.calls,
             [Call::Flush(0), Call::Flush(2), Call::Close]
+        );
+    }
+
+    #[test]
+    fn pending_flush_defers_close_and_preserves_the_retry_error() {
+        let mut operations = operations();
+        operations.mounted[3] = true;
+        operations.flush_results[0] = -101;
+        operations.flush_results[2] = -202;
+        operations.pending = Some((2, -10008));
+        assert_eq!(close(&mut operations), -10008);
+        assert_eq!(operations.calls, [Call::Flush(0), Call::Flush(2)]);
+
+        operations.pending = None;
+        operations.flush_results.fill(0);
+        operations.calls.clear();
+        assert_eq!(close(&mut operations), 0);
+        assert_eq!(
+            operations.calls,
+            [Call::Flush(0), Call::Flush(2), Call::Flush(3), Call::Close]
         );
     }
 

@@ -525,6 +525,25 @@ mod tests {
     }
 
     #[test]
+    fn invalidation_waits_for_the_pending_bulk_callback() {
+        // No transport or allocation: check that invalidation preserves
+        // the callback state even when the descriptor is already closed.
+        let mut dev = UsbStorageHandle {
+            usb_fd: transport::CLOSED_USB_HANDLE,
+            retval: USBSTORAGE_PROCESSING,
+            ..UsbStorageHandle::default()
+        };
+        unsafe {
+            close_policy::bulk::timeout(handle_retval_atomic(&mut dev));
+            invalidate_removed_handle(&mut dev);
+            let state = handle_retval_atomic(&mut dev);
+            assert_eq!(pending_bulk_error(state), Some(USBSTORAGE_ETIMEDOUT));
+            close_policy::bulk::complete(state, 31, || panic!("alarm already fired"));
+            assert_eq!(pending_bulk_error(state), None);
+        }
+    }
+
+    #[test]
     fn idle_remount_threshold_matches_c() {
         assert!(!super::super::idle_remount_required(160, 100));
         assert!(super::super::idle_remount_required(161, 100));
@@ -2337,7 +2356,9 @@ pub(super) fn flush_drive(slot: usize) -> i32 {
 
 unsafe fn invalidate_removed_handle(dev: *mut UsbStorageHandle) {
     unsafe {
-        if dev.is_null() {
+        // A failed mount or reset can still have an outstanding request or
+        // alarm. Retain the descriptor, transfer storage and claim for retry.
+        if dev.is_null() || pending_bulk_error(handle_retval_atomic(dev)).is_some() {
             return;
         }
         if transport::usb_handle_is_open((*dev).usb_fd) {
@@ -2348,10 +2369,7 @@ unsafe fn invalidate_removed_handle(dev: *mut UsbStorageHandle) {
                 return;
             }
         }
-        release_handle_resources(&mut *dev);
-        *dev = UsbStorageHandle::default();
-        (*dev).usb_fd = transport::CLOSED_USB_HANDLE;
-        clear_handle_state(dev);
+        cleanup_closed_handle(dev);
     }
 }
 
@@ -2399,6 +2417,11 @@ pub fn close(dev: *mut UsbStorageHandle) -> i32 {
 
             fn flush_lun(&mut self, lun: u8) -> i32 {
                 unsafe { flush_locked(&mut *self.dev, lun, false) }
+            }
+
+            fn pending_transfer_error(&self) -> Option<i32> {
+                // SAFETY: close holds the transfer lock and the handle is live.
+                unsafe { pending_bulk_error(handle_retval_atomic(self.dev)) }
             }
 
             fn close_transport(&mut self) -> i32 {

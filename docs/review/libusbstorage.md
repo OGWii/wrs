@@ -712,3 +712,19 @@ See [scoped evidence](../dolphin-runs/2026-11-26-usbstorage-bot-buffer-linux/REA
 Controlled pending state and CSW bytes do not replace real USB transport tests.
 No USB passthrough device is exposed in this environment. Full review, live
 BOT/SCSI transfer and physical DMA/callback validation remain pending.
+
+## 2026-12-11: retain a handle after a pending flush or failed mount
+
+An outstanding bulk completion or failed alarm cancellation can first appear
+during a close-time flush. Check the same pending status used by the transfer
+path after each flush, before another LUN or transport close. A pending status
+takes precedence over an earlier LUN error because the caller must retain
+the handle and retry after callback retirement. Ordinary flush failures still
+use the first error and attempt transport close. Removed-drive invalidation
+also retains the claim and buffers while a completion is pending.
+
+The lifecycle host regression covers the later-LUN case and retry. Isolated
+host tests with synthetic v5 event state and completion ordering verified both
+pending states during flush and invalidation. The test intercepted resource
+release; it did not run USB or DMA. Independent review and physical callback
+timing validation are still required.
