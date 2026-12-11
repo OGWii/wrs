@@ -616,7 +616,6 @@ static mut BATTERY_CB: WpadShutdownCallback = None;
 static mut DISCONNECT_CB: WpadDisconnectCallback = None;
 static mut HOSTSYNC_CB: WpadHostSyncBtnCallback = None;
 static mut STATUS_CB: WpadStatusCallback = None;
-static mut READPENDING_CB: WpadDataCallback = None;
 static mut EVENT_BUFS: [*mut WpadData; WPAD_MAX_DEVICES] =
     [core::ptr::null_mut(); WPAD_MAX_DEVICES];
 static mut EVENT_BUF_COUNTS: [u32; WPAD_MAX_DEVICES] = [0; WPAD_MAX_DEVICES];
@@ -817,15 +816,11 @@ fn push_event(chan: usize) {
             REPORT_RING[chan][REPORT_RING_TAIL[chan]] = WPAD_DATA_STATE[chan];
             REPORT_RING_TAIL[chan] = (REPORT_RING_TAIL[chan] + 1) % WPAD_REPORT_RING_LEN;
         }
-        if WPAD_CONNECTED[chan].load(Ordering::Acquire) {
-            if let Some(cb) = READPENDING_CB {
-                cb(chan as i32, core::ptr::addr_of!(WPAD_DATA_STATE[chan]));
-            }
-            if WPAD_DATA_STATE[chan].battery_level <= 5
-                && let Some(cb) = BATTERY_CB
-            {
-                cb(chan as i32);
-            }
+        if WPAD_CONNECTED[chan].load(Ordering::Acquire)
+            && WPAD_DATA_STATE[chan].battery_level <= 5
+            && let Some(cb) = BATTERY_CB
+        {
+            cb(chan as i32);
         }
     }
     if cfg!(target_arch = "powerpc") {
@@ -1117,11 +1112,9 @@ pub fn flush(chan: i32) -> i32 {
     total
 }
 
+/// Calls `datacb` once for each report drained by this call, never on enqueue.
 pub fn read_pending(chan: i32, datacb: WpadDataCallback) -> i32 {
     if cfg!(target_arch = "powerpc") {
-        unsafe {
-            READPENDING_CB = datacb;
-        }
         if chan == WPAD_CHAN_ALL {
             let mut count = 0;
             for idx in 0..WPAD_MAX_DEVICES {
@@ -1139,9 +1132,6 @@ pub fn read_pending(chan: i32, datacb: WpadDataCallback) -> i32 {
     }
     if !wpad_host_compatibility_enabled() {
         return WPAD_ERR_NOT_READY as i32;
-    }
-    unsafe {
-        READPENDING_CB = datacb;
     }
     if chan == WPAD_CHAN_ALL {
         let mut count = 0;

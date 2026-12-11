@@ -233,6 +233,7 @@ fn probe_event_buffer_queue(logger: &mut ProbeLogger) {
         wpad::dropped_events(channel) == 1,
     );
     probe_event_flush(logger);
+    probe_read_callback_scope(logger);
     let _ = wpad::disconnect(channel);
 }
 
@@ -289,6 +290,67 @@ fn probe_event_flush(logger: &mut ProbeLogger) {
     let drained = (0..n).all(|ch| read(ch).0 == empty);
     logger.note_i32("WPAD flush ALL count", count);
     logger.record("WPAD ALL drains every active queue", queued && count == n && drained);
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_read_callback_scope(logger: &mut ProbeLogger) {
+    use wpad::{
+        WPAD_BUTTON_A as A, WPAD_BUTTON_B as B, WPAD_CHAN_0 as FIRST, WPAD_CHAN_1 as SECOND,
+        WPAD_CHAN_ALL as ALL, dolphin_probe_push_buttons as push, read_pending,
+    };
+    static FIRST_CALLS: AtomicU32 = AtomicU32::new(0);
+    static SECOND_CALLS: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "C" fn count(chan: i32, _data: *const wpad::WpadData) {
+        match chan {
+            FIRST => FIRST_CALLS.fetch_add(1, Ordering::Relaxed),
+            SECOND => SECOND_CALLS.fetch_add(1, Ordering::Relaxed),
+            _ => return,
+        };
+    }
+    let calls = || (FIRST_CALLS.load(Ordering::Relaxed), SECOND_CALLS.load(Ordering::Relaxed));
+    let clear = || {
+        FIRST_CALLS.store(0, Ordering::Relaxed);
+        SECOND_CALLS.store(0, Ordering::Relaxed);
+    };
+
+    let empty = read_pending(ALL, None);
+    clear();
+    let a = push(FIRST, A);
+    let first = read_pending(FIRST, Some(count));
+    logger.record(
+        "WPAD first read calls back once",
+        empty == 0 && a == 0 && first == 1 && calls() == (1, 0),
+    );
+
+    let b = push(SECOND, B);
+    let c = push(FIRST, B);
+    let between = calls();
+    logger.note_u32("WPAD callback count before second read ch0", between.0);
+    logger.note_u32("WPAD callback count before second read ch1", between.1);
+    logger.record("WPAD enqueue does not repeat the prior callback", c == 0 && between.0 == 1);
+    logger.record("WPAD other channel does not inherit the callback", b == 0 && between.1 == 0);
+
+    let second = read_pending(FIRST, Some(count));
+    let after = calls();
+    let other = read_pending(SECOND, None);
+    logger.note_i32("WPAD total reports drained with callback", first + second);
+    logger.note_u32("WPAD callback count after second read ch0", after.0);
+    logger.record(
+        "WPAD two reads deliver exactly two callbacks",
+        first == 1 && second == 1 && after.0 == 2,
+    );
+    logger.record("WPAD None drains other report silently", other == 1 && calls() == after);
+
+    clear();
+    let queued = push(FIRST, A) == 0 && push(SECOND, B) == 0;
+    let all = read_pending(ALL, Some(count));
+    logger.record("WPAD ALL delivers once per report", queued && all == 2 && calls() == (1, 1));
+    let pushed = push(SECOND, A);
+    let drained = read_pending(ALL, None);
+    logger.record(
+        "WPAD ALL callback ends when its drain returns",
+        pushed == 0 && drained == 1 && calls() == (1, 1),
+    );
 }
 
 fn probe_active_search(logger: &mut ProbeLogger) {
