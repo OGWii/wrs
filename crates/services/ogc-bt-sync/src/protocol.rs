@@ -432,9 +432,14 @@ impl HidL2capState {
         self.control.ready() && self.interrupt.ready()
     }
 
+    pub(crate) fn active_local_channel(&self, local_cid: u16) -> Option<&L2capHidChannelState> {
+        [&self.control, &self.interrupt]
+            .into_iter()
+            .find(|channel| channel.local_cid == local_cid && channel.active)
+    }
+
     pub(crate) fn local_channel_is_active(&self, local_cid: u16) -> bool {
-        (self.control.local_cid == local_cid && self.control.active)
-            || (self.interrupt.local_cid == local_cid && self.interrupt.active)
+        self.active_local_channel(local_cid).is_some()
     }
 
     pub(crate) fn close_local_channel(&mut self, local_cid: u16) -> bool {

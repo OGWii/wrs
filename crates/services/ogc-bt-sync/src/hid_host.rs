@@ -4013,27 +4013,26 @@ impl HidHost {
             }
             L2capSignalPayload::DisconnectionRequest {
                 dest_cid,
-                source_cid: _,
+                source_cid,
             } => {
-                let channel = self.links[slot]
-                    .as_ref()
-                    .filter(|link| link.channels.local_channel_is_active(dest_cid))
-                    .and_then(|link| {
-                        if link.channels.control.local_cid == dest_cid {
-                            Some((HidChannel::Control, link.channels.control.remote_cid))
-                        } else if link.channels.interrupt.local_cid == dest_cid {
-                            Some((HidChannel::Interrupt, link.channels.interrupt.remote_cid))
-                        } else {
-                            None
-                        }
-                    });
-                if let Some((channel, remote_cid)) = channel {
+                let channels = &self.links[slot].as_ref().unwrap().channels;
+                if let Some(endpoint) = channels.active_local_channel(dest_cid) {
+                    // A close for a different peer endpoint does not own
+                    // this local channel, including while its open is pending.
+                    if !endpoint.connected || endpoint.remote_cid != source_cid {
+                        return;
+                    }
+                    let channel = if endpoint.psm == L2CAP_PSM_HID_CTRL {
+                        HidChannel::Control
+                    } else {
+                        HidChannel::Interrupt
+                    };
                     if let Ok(len) = build_l2cap_disconnection_response(
                         &mut response,
                         handle,
                         signal.identifier,
                         dest_cid,
-                        remote_cid,
+                        source_cid,
                     ) {
                         match self.try_queue_acl(&response[..len]) {
                             // C closes and reports the channel after it has
@@ -6254,7 +6253,6 @@ mod tests {
 
         let local_cid = L2CAP_HID_CTRL_LOCAL_CID;
         let remote_cid = local_cid + 0x10;
-        let incorrect_source_cid = remote_cid + 1;
         let request = [
             L2CAP_DISCONN_REQ,
             0x2a,
@@ -6262,8 +6260,8 @@ mod tests {
             0,
             local_cid as u8,
             (local_cid >> 8) as u8,
-            incorrect_source_cid as u8,
-            (incorrect_source_cid >> 8) as u8,
+            remote_cid as u8,
+            (remote_cid >> 8) as u8,
         ];
         host.signal(0, parse_l2cap_signal(&request).unwrap());
 
@@ -6828,6 +6826,21 @@ mod tests {
         let link = host.links[0].as_ref().unwrap();
         assert!(!link.channels.interrupt.active,
             "interrupt channel opened while control configuration was still continued");
+    }
+
+    #[test]
+    fn hid_unmatched_remote_cid_does_not_close_control_channel() {
+        let mut host = configured(ControllerFamily::Generic);
+        let link = host.links[0].as_ref().unwrap();
+        assert!(link.ready && link.channels.control.ready());
+        let local = link.channels.control.local_cid;
+        let stale_peer_cid = link.channels.control.remote_cid + 1;
+        let mut request = alloc::vec![L2CAP_DISCONN_REQ, 12, 4, 0];
+        request.extend_from_slice(&local.to_le_bytes());
+        request.extend_from_slice(&stale_peer_cid.to_le_bytes());
+        host.signal(0, parse_l2cap_signal(&request).unwrap());
+        assert!(host.links[0].as_ref().unwrap().channels.control.ready(),
+            "a stale remote CID still closed the live local controller channel");
     }
 
     #[test]
