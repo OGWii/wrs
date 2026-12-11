@@ -819,7 +819,7 @@ fn voice_ready_for_mix(slot: usize) -> bool {
 
 fn clear_pending_voice_flags(slot: usize, mut flags: i32) -> i32 {
     if (flags & VOICE_UPDATE) != 0 {
-        let clear_mask = !(VOICE_UPDATE | VOICE_VOLUPDATE | VOICE_PAUSE | VOICE_UPDATEADD);
+        let clear_mask = !(VOICE_UPDATE | VOICE_VOLUPDATE | VOICE_UPDATEADD);
         VOICE_FLAGS[slot].fetch_and(clear_mask, Ordering::AcqRel);
         flags &= clear_mask;
     } else if (flags & VOICE_VOLUPDATE) != 0 {
@@ -1455,6 +1455,26 @@ mod tests {
         assert_eq!(new.status(), SND_WORKING);
         new.stop();
         assert_eq!(status_voice(1), SND_UNUSED);
+    }
+
+    #[test]
+    fn first_mixer_update_preserves_an_explicit_pause() {
+        let _guard = test_guard();
+        let config = OwnedInfiniteVoiceConfig {
+            voice: 1,
+            format: VOICE_STEREO_16BIT,
+            pitch: 48_000,
+            delay: 0,
+            volume_l: 192,
+            volume_r: 192,
+        };
+        let buffer = OwnedVoiceBuffer::copy_from_slice(&[1; 32]).unwrap();
+        let voice = set_infinite_voice_owned(config, buffer).unwrap();
+        assert_eq!(voice.pause(true), SND_OK);
+        clear_pending_voice_flags(1, VOICE_FLAGS[1].load(Ordering::Acquire));
+        assert_eq!(voice.status(), SND_WAITING);
+        assert_eq!(voice.pause(false), SND_OK);
+        assert_eq!(voice.status(), SND_WORKING);
     }
 
     #[test]

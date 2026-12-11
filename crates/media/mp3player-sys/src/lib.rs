@@ -266,6 +266,7 @@ unsafe fn start_backend() {
         CURRENT_OUTPUT.store(0, Ordering::Release);
         ptr::write_bytes(output_ptr(0), 0, DMA_BUFFER_SIZE);
         dc_flush_range(output_ptr(0).cast_const().cast(), DMA_BUFFER_SIZE as u32);
+        audio::audio_register_dma_callback(Some(dma_callback));
         audio::audio_init_dma(output_ptr(0) as usize as u32, DMA_BUFFER_SIZE as u32);
         CURRENT_OUTPUT.store(1, Ordering::Release);
         if !AUDIO_PAUSED.load(Ordering::Acquire) {
@@ -313,6 +314,24 @@ unsafe fn start_backend() {
     }
 }
 
+// Call under InterruptGuard. Priming alone is not ownership: another
+// producer can replace ASND slot 0 or reprogram DMA while we are playing.
+fn owns_backend() -> bool {
+    if !ring().primed.load(Ordering::Acquire) {
+        return false;
+    }
+    #[cfg(feature = "sndlib")]
+    {
+        (0..DMA_BUFFER_COUNT).any(|i| snd::test_pointer(0, output_ptr(i).cast()) == snd::SND_BUSY)
+    }
+    #[cfg(not(feature = "sndlib"))]
+    {
+        // DSP registers hold the aligned physical address, not the CPU alias.
+        let address = audio::audio_get_dma_start_addr();
+        (0..DMA_BUFFER_COUNT).any(|i| output_ptr(i) as u32 & 0x1fff_ffe0 == address)
+    }
+}
+
 unsafe fn start_backend_if_primed(finishing: bool) {
     let ring = ring();
     if ring.primed.load(Ordering::Acquire)
@@ -321,11 +340,11 @@ unsafe fn start_backend_if_primed(finishing: bool) {
     {
         return;
     }
-    if ring
-        .primed
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-    {
+    // Publish and initialize the backend atomically with respect to controls.
+    // Only the decoder thread reaches this transition.
+    let _guard = ogc_sys::InterruptGuard::new();
+    if PLAYING.load(Ordering::Acquire) {
+        ring.primed.store(true, Ordering::Release);
         unsafe { start_backend() };
     }
 }
@@ -656,21 +675,38 @@ unsafe fn cleanup_stream() {
         }
         previous = current;
     }
-    #[cfg(not(feature = "sndlib"))]
     {
-        if ring().primed.load(Ordering::Acquire) {
+        let _guard = ogc_sys::InterruptGuard::new();
+        if owns_backend() {
+            #[cfg(not(feature = "sndlib"))]
             audio::audio_stop_dma();
+            #[cfg(feature = "sndlib")]
+            {
+                let status = snd::stop_voice(0);
+                if status != snd::SND_OK {
+                    BACKEND_ERROR.store(status, Ordering::Release);
+                }
+            }
         }
-        audio::audio_register_dma_callback(None);
-    }
-    #[cfg(feature = "sndlib")]
-    if ring().primed.load(Ordering::Acquire) {
-        snd::stop_voice(0);
+        #[cfg(not(feature = "sndlib"))]
+        if ring().primed.load(Ordering::Acquire)
+            && audio::snapshot().dma_callback == dma_callback as *const () as usize
+        {
+            audio::audio_register_dma_callback(None);
+        }
+        ring().primed.store(false, Ordering::Release);
+        PLAYING.store(false, Ordering::Release);
     }
     let queue = STREAM_QUEUE.swap(lwp::LWP_TQUEUE_NULL, Ordering::AcqRel);
     if queue != lwp::LWP_TQUEUE_NULL {
         lwp::close_queue(queue);
     }
+    retire_stream();
+}
+
+fn retire_stream() {
+    let _guard = ogc_sys::InterruptGuard::new();
+    AUDIO_PAUSED.store(false, Ordering::Release);
     PLAYING.store(false, Ordering::Release);
     THREAD_CREATED.store(false, Ordering::Release);
 }
@@ -678,8 +714,7 @@ unsafe fn cleanup_stream() {
 unsafe extern "C" fn stream_play(_arg: *mut c_void) -> *mut c_void {
     PLAYING.store(true, Ordering::Release);
     if STOP_REQUESTED.load(Ordering::Acquire) {
-        PLAYING.store(false, Ordering::Release);
-        THREAD_CREATED.store(false, Ordering::Release);
+        retire_stream();
         return ptr::null_mut();
     }
     CURRENT_OUTPUT.store(0, Ordering::Release);
@@ -694,13 +729,10 @@ unsafe extern "C" fn stream_play(_arg: *mut c_void) -> *mut c_void {
     ring().reset();
     let mut queue = lwp::LWP_TQUEUE_NULL;
     if unsafe { lwp::init_queue(&mut queue) } < 0 {
-        PLAYING.store(false, Ordering::Release);
-        THREAD_CREATED.store(false, Ordering::Release);
+        retire_stream();
         return ptr::null_mut();
     }
     STREAM_QUEUE.store(queue, Ordering::Release);
-    #[cfg(not(feature = "sndlib"))]
-    audio::audio_register_dma_callback(Some(dma_callback));
     unsafe { decode_stream(state_ptr()) };
     unsafe { cleanup_stream() };
     ptr::null_mut()
@@ -719,7 +751,7 @@ unsafe fn create_stream_thread() -> i32 {
         )
     };
     if rc < 0 {
-        THREAD_CREATED.store(false, Ordering::Release);
+        retire_stream();
         return -1;
     }
     0
@@ -776,11 +808,27 @@ pub fn mp3_player_stop() {
     unsafe { *state_ptr() = PlaybackState::new() };
 }
 
+/// Idle controls are a no-op. While the worker is buffering, remember the
+/// request for startup without touching another producer's audio output.
 pub fn mp3_player_pause(paused: bool) -> i32 {
-    AUDIO_PAUSED.store(paused, Ordering::Release);
+    let _guard = ogc_sys::InterruptGuard::new();
+    if !THREAD_CREATED.load(Ordering::Acquire) || STOP_REQUESTED.load(Ordering::Acquire) {
+        return 0;
+    }
+    if !ring().primed.load(Ordering::Acquire) {
+        AUDIO_PAUSED.store(paused, Ordering::Release);
+        return 0;
+    }
+    if !PLAYING.load(Ordering::Acquire) || !owns_backend() {
+        AUDIO_PAUSED.store(false, Ordering::Release);
+        return -1;
+    }
     #[cfg(feature = "sndlib")]
     {
-        snd::pause_voice(0, i32::from(paused))
+        let status = snd::pause_voice(0, i32::from(paused));
+        if status != snd::SND_OK {
+            return status;
+        }
     }
     #[cfg(not(feature = "sndlib"))]
     {
@@ -789,8 +837,9 @@ pub fn mp3_player_pause(paused: bool) -> i32 {
         } else {
             audio::audio_start_dma();
         }
-        0
     }
+    AUDIO_PAUSED.store(paused, Ordering::Release);
+    0
 }
 
 pub fn mp3_player_is_playing() -> Bool {
@@ -803,9 +852,16 @@ pub fn mp3_player_last_error() -> i32 {
 
 pub fn mp3_player_volume(volume: u32) {
     let volume = volume.min(255);
+    #[cfg(feature = "sndlib")]
+    let _guard = ogc_sys::InterruptGuard::new();
     VOLUME.store(volume, Ordering::Release);
     #[cfg(feature = "sndlib")]
-    snd::change_volume_voice(0, volume as i32, volume as i32);
+    if PLAYING.load(Ordering::Acquire) && owns_backend() {
+        let status = snd::change_volume_voice(0, volume as i32, volume as i32);
+        if status != snd::SND_OK {
+            BACKEND_ERROR.store(status, Ordering::Release);
+        }
+    }
 }
 
 /// Change music speed without restarting playback. 1000 = normal speed;
