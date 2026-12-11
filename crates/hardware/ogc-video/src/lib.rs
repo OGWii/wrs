@@ -6,7 +6,7 @@ compile_error!(
 );
 
 use core::ffi::c_void;
-use core::ptr::{copy_nonoverlapping, null_mut};
+use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 #[cfg(not(target_arch = "powerpc"))]
@@ -783,6 +783,12 @@ pub fn console_clear() {
     }
 }
 
+// A retained direct console can be selected while the compact buffer is
+// still allocated. Only its own descriptor (or a copy) uses compact rows.
+fn uses_console_buffer(console: &PrintConsole, buffer: *mut u8) -> bool {
+    !buffer.is_null() && console.destbuffer.cast::<u8>() == buffer
+}
+
 /// Blend an RGBA image into the active console buffer.
 ///
 /// Coordinates are relative to the active console. The image is scaled to
@@ -833,7 +839,7 @@ pub fn console_blit_rgba(
 
         // The software console has a compact row stride. Direct consoles use
         // the XFB stride and origin instead.
-        let (framebuffer, stride, origin) = if !CONSOLE_BUFFER.is_null() {
+        let (framebuffer, stride, origin) = if uses_console_buffer(console, CONSOLE_BUFFER) {
             (CONSOLE_BUFFER, console.con_stride as usize, 0)
         } else {
             (
@@ -1042,7 +1048,7 @@ pub unsafe fn console_init_ex(
 ///
 /// # Safety
 ///
-/// `rmode` must point to a valid render mode. `framebuffer` must be writable
+/// `rmode` must point to a valid render mode. `framebuffer` must be word-aligned and writable
 /// for the framebuffer size described by `rmode` and remain valid while the
 /// console is in use.
 pub unsafe fn console_init_framebuffer(
@@ -1054,7 +1060,7 @@ pub unsafe fn console_init_framebuffer(
     con_height: i32,
 ) -> Result<(), i32> {
     unsafe {
-        if rmode.is_null() || framebuffer.is_null() {
+        if rmode.is_null() || framebuffer.is_null() || !framebuffer.cast::<u32>().is_aligned() {
             return Err(-1);
         }
         let (width, height) =
@@ -1167,24 +1173,31 @@ unsafe fn set_default_console(
 
 unsafe extern "C" fn console_vipostcb(_retrace_cnt: u32) {
     unsafe {
-        if CURRENT_CONSOLE_PTR.is_null() || CONSOLE_BUFFER.is_null() {
+        let Some(console) = CURRENT_CONSOLE_PTR.as_ref() else {
+            return;
+        };
+        if !uses_console_buffer(console, CONSOLE_BUFFER) {
             return;
         }
-        DO_XFB_COPY.store(true, Ordering::Release);
-        let console = { &*CURRENT_CONSOLE_PTR };
-        let mut ptr = CONSOLE_BUFFER;
-        let mut fb = offset_by_pixels(
-            sys::get_current_framebuffer().cast(),
+        let framebuffer = sys::get_current_framebuffer();
+        if framebuffer.is_null() || !framebuffer.cast::<u32>().is_aligned() {
+            return;
+        }
+        let fb = offset_by_pixels(
+            framebuffer.cast(),
             console.target_y,
             console.tgt_stride,
             console.target_x,
         );
         let line_count = console.con_yres as usize;
         let bytes_per_line = console.con_xres as usize * VI_DISPLAY_PIX_SZ;
-        for _ in 0..line_count {
-            copy_nonoverlapping(ptr, fb, bytes_per_line);
-            ptr = ptr.add(console.con_stride as usize);
-            fb = fb.add(console.tgt_stride as usize);
+        DO_XFB_COPY.store(true, Ordering::Release);
+        for line in 0..line_count {
+            let src = CONSOLE_BUFFER.add(line * console.con_stride as usize);
+            let dst = fb.add(line * console.tgt_stride as usize);
+            // Like scrolling, presentation targets packed words on an uncached
+            // XFB. A generic memcpy can issue destructive byte stores here.
+            copy_framebuffer_line(src, dst, bytes_per_line);
         }
         DO_XFB_COPY.store(false, Ordering::Release);
     }
@@ -1453,13 +1466,13 @@ unsafe fn new_row() {
     }
 }
 
-/// Copy one aligned XFB line towards a lower address. Volatile word stores
+/// Copy one aligned XFB line forward. Volatile word stores
 /// preserve both pixels in each packed YCbCr word on uncached memory.
 unsafe fn copy_framebuffer_line(source: *const u8, destination: *mut u8, bytes: usize) {
     debug_assert!(bytes.is_multiple_of(4));
     for index in 0..bytes / 4 {
         // SAFETY: Console rows are word-aligned and the caller supplies valid
-        // ranges. Forward order is correct for the downward scroll copy.
+        // ranges that are disjoint (presentation) or scroll towards lower addresses.
         unsafe {
             destination
                 .cast::<u32>()
@@ -1474,21 +1487,19 @@ unsafe fn clear_console() {
         if CURRENT_CONSOLE_PTR.is_null() {
             return;
         }
-        let console = &mut *CURRENT_CONSOLE_PTR;
-        let mut p = get_window_start_ptr();
-        if p.is_null() {
+        let start = get_window_start_ptr();
+        if start.is_null() {
             return;
         }
+        let console = &mut *CURRENT_CONSOLE_PTR;
         let view_height = console.window_height as usize * FONT_YSIZE;
         let line_width = console.window_width as usize * FONT_XSIZE * VI_DISPLAY_PIX_SZ;
         let bgcolor = resolve_bg(console);
-        for _ in 0..view_height {
+        for line in 0..view_height {
+            let p = start.add(line * console.con_stride as usize);
             for x in (0..line_width).step_by(core::mem::size_of::<u32>()) {
-                {
-                    *(p.add(x).cast::<u32>()) = bgcolor;
-                }
+                *(p.add(x).cast::<u32>()) = bgcolor;
             }
-            p = p.add(console.con_stride as usize);
         }
         console.cursor_x = 1;
         console.cursor_y = 1;
@@ -1865,7 +1876,7 @@ unsafe fn get_buffer_start_ptr() -> *mut u8 {
             return null_mut();
         }
         let con = &*CURRENT_CONSOLE_PTR;
-        if !CONSOLE_BUFFER.is_null() {
+        if uses_console_buffer(con, CONSOLE_BUFFER) {
             CONSOLE_BUFFER
         } else {
             offset_by_pixels(
@@ -1982,6 +1993,35 @@ mod tests {
         unsafe { console_set_window(&mut console, 1, 1, 0x8000_0000, 10) };
         assert_eq!(console.window_x, 1);
         assert_eq!(console.window_width, 80);
+    }
+
+    #[test]
+    fn selecting_direct_console_leaves_buffered_pixels_untouched() {
+        // Both destinations remain live and have the same padded pitch.
+        let mut mode: GxrModeObj = unsafe { core::mem::zeroed() };
+        mode.fb_width = 32;
+        mode.xfb_height = 32;
+        let mut direct = [0x1234_5678u32; 512];
+        unsafe {
+            console_init_framebuffer(&mut mode, direct.as_mut_ptr().cast(), 0, 0, 32, 32).unwrap();
+            let mut saved = *console_get_default();
+            console_init_ex(&mut mode, 0, 0, 32, 32).unwrap();
+            let buffered = console_select(&mut saved);
+            let first = (*buffered).destbuffer.cast::<u32>();
+            *first = 0x5566_7788;
+            direct.fill(0x1234_5678);
+            console_clear();
+            let cleared = direct[0];
+            let result = console_blit_rgba(0, 0, 2, 1, 1, 1, &[255, 0, 0, 255]);
+            let drawn = direct[0];
+            let preserved = *first;
+            console_select(buffered);
+            let _ = console_init_ex(null_mut(), 0, 0, 0, 0);
+            assert_eq!(cleared, COLOR_TABLE[0]);
+            assert_eq!(result, Ok(()));
+            assert_eq!(drawn.to_ne_bytes(), [82, 90, 82, 240]);
+            assert_eq!(preserved, 0x5566_7788);
+        }
     }
 
     #[test]
