@@ -398,6 +398,20 @@ fn set_bss(header: &mut DolHeader, mut ranges: Vec<(u32, u32)>) -> Result<()> {
     for (_, next_end) in ranges.into_iter().skip(1) {
         end = end.max(next_end);
     }
+    // A DOL has one BSS range. A loader that zeroes it after copying
+    // sections must never erase initialized bytes between zero-fill tails.
+    let sections = header
+        .text_addresses
+        .iter()
+        .zip(&header.text_sizes)
+        .chain(header.data_addresses.iter().zip(&header.data_sizes));
+    for (&address, &size) in sections {
+        if size != 0 && address < end && start < address + size {
+            return Err(ElfError(format!(
+                "BSS overlaps initialized DOL section at {address:#x}"
+            )));
+        }
+    }
     header.bss_address = start;
     header.bss_size = end - start;
     Ok(())
@@ -438,6 +452,28 @@ mod tests {
         bytes[0x80..0x84].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
         bytes[0x90..0x98].copy_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22]);
         bytes
+    }
+
+    #[test]
+    fn libogc_rejects_bss_spanning_initialized_data() {
+        let mut elf = fixture();
+        // Both PT_LOAD segments have zero-fill tails, separated by live data.
+        elf[52 + 20..52 + 24].copy_from_slice(&0x20u32.to_be_bytes());
+        let err = convert_elf_to_dol(&elf, DolProfile::Libogc).unwrap_err();
+        assert!(err.0.contains("BSS overlaps"));
+    }
+
+    #[test]
+    fn libogc_rejects_a_single_tail_overlapping_loaded_text() {
+        let mut elf = fixture();
+        // Place a second executable segment in the first segment's zero-fill tail.
+        elf[52 + 20..52 + 24].copy_from_slice(&0x20u32.to_be_bytes());
+        let second = 52 + 32;
+        elf[second + 8..second + 12].copy_from_slice(&0x8000_3110u32.to_be_bytes());
+        elf[second + 20..second + 24].copy_from_slice(&8u32.to_be_bytes());
+        elf[second + 24..second + 28].copy_from_slice(&PF_X.to_be_bytes());
+        let err = convert_elf_to_dol(&elf, DolProfile::Libogc).unwrap_err();
+        assert!(err.0.contains("BSS overlaps"));
     }
 
     #[test]
