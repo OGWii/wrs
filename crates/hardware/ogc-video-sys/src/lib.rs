@@ -79,6 +79,10 @@ static DISPLAY_OFFSET_H: AtomicU32 = AtomicU32::new(0);
 static mut CONFIGURED_MODE: GxrModeObj = TV_NTSC_480_INT_DF;
 static mut FLUSHED_MODE: GxrModeObj = TV_NTSC_480_INT_DF;
 static CONFIGURED_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
+// C's changed/shdw_changed bits track address writes independently of
+// currentFb/nextFb: an immediate write can leave VI showing a third address.
+static CONFIGURED_FRAMEBUFFER_DIRTY: AtomicBool = AtomicBool::new(false);
+static FLUSHED_FRAMEBUFFER_DIRTY: AtomicBool = AtomicBool::new(false);
 static LAST_NEXT_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
 static FLUSHED_NEXT_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
 static LAST_NEXT_RIGHT_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
@@ -472,7 +476,8 @@ fn video_retrace_tick() {
     let left_changed = framebuffer_to_latch(flushed, next, current).is_some();
     let right_changed =
         right_framebuffer_to_latch(flushed, scan_mode, next_right, current_right).is_some();
-    if mode_pending || left_changed || right_changed {
+    let address_write = flushed && FLUSHED_FRAMEBUFFER_DIRTY.swap(false, Ordering::AcqRel);
+    if mode_pending || address_write || left_changed || right_changed {
         #[cfg(target_arch = "powerpc")]
         unsafe {
             let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
@@ -540,6 +545,8 @@ fn reset_video_init_state() {
     POST_RETRACE_CALLBACK_PTR.store(0, Ordering::Release);
     RETRACE_COUNT.store(0, Ordering::Release);
     FRAMEBUFFER_FLUSH_PENDING.store(false, Ordering::Release);
+    CONFIGURED_FRAMEBUFFER_DIRTY.store(false, Ordering::Release);
+    FLUSHED_FRAMEBUFFER_DIRTY.store(false, Ordering::Release);
     CONFIGURED_MODE_DIRTY.store(false, Ordering::Release);
     FLUSHED_MODE_PENDING.store(false, Ordering::Release);
     FLUSHED_MODE_CHANGE_PENDING.store(false, Ordering::Release);
@@ -860,6 +867,10 @@ pub fn flush() {
         FLUSHED_MODE_PENDING.store(true, Ordering::Release);
     }
     VIDEO_BLACK.flush();
+    // An empty second flush must not cancel an already published write.
+    if CONFIGURED_FRAMEBUFFER_DIRTY.swap(false, Ordering::AcqRel) {
+        FLUSHED_FRAMEBUFFER_DIRTY.store(true, Ordering::Release);
+    }
     let configured = CONFIGURED_FRAMEBUFFER.load(Ordering::Acquire);
     let current_next = LAST_NEXT_FRAMEBUFFER.load(Ordering::Acquire);
     if let Some(next) = framebuffer_to_publish(true, configured, current_next) {
@@ -1052,19 +1063,27 @@ fn retrace_wait_queue() -> lwp::LwpQueue {
     }
 }
 
-/// Sets the current framebuffer address.
+// Call with VI interrupts excluded so a retrace cannot split staging.
+fn stage_framebuffer(fb: *mut c_void) {
+    CONFIGURED_FRAMEBUFFER.store(fb as usize, Ordering::Release);
+    CONFIGURED_FRAMEBUFFER_DIRTY.store(true, Ordering::Release);
+}
+
+/// Program the VI address immediately and stage it for the next flush.
+/// As in VIDEO_SetFramebuffer, the published next and retrace-latched
+/// current pointers do not change here. Earlier flushed writes still apply.
 ///
 /// # Safety
 /// A non-null `fb` must remain a valid framebuffer while VI may scan it out.
 pub unsafe fn set_framebuffer(fb: *mut c_void) {
+    #[cfg(target_arch = "powerpc")]
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
+    stage_framebuffer(fb);
+    #[cfg(target_arch = "powerpc")]
     unsafe {
-        CONFIGURED_FRAMEBUFFER.store(fb as usize, Ordering::Release);
-        #[cfg(target_arch = "powerpc")]
-        {
-            let current_mode = &*core::ptr::addr_of!(CONFIGURED_MODE);
-            let right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
-            program_framebuffer_registers(fb, right as *mut c_void, current_mode);
-        }
+        let current_mode = &*core::ptr::addr_of!(CONFIGURED_MODE);
+        let right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
+        program_framebuffer_registers(fb, right as *mut c_void, current_mode);
     }
 }
 
@@ -1073,7 +1092,9 @@ pub unsafe fn set_framebuffer(fb: *mut c_void) {
 /// # Safety
 /// A non-null `fb` must remain a valid framebuffer while VI may scan it out.
 pub unsafe fn set_next_framebuffer(fb: *mut c_void) {
-    CONFIGURED_FRAMEBUFFER.store(fb as usize, Ordering::Release);
+    #[cfg(target_arch = "powerpc")]
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
+    stage_framebuffer(fb);
 }
 
 /// Schedules the right-eye framebuffer address.

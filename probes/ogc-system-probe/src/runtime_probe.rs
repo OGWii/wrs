@@ -8627,6 +8627,37 @@ fn probe_video_framebuffer_updates(logger: &mut ProbeLogger) {
     // SAFETY: Both framebuffers remain allocated for the complete probe.
     unsafe { raw_video::set_framebuffer(other) };
     let raw_immediate = unsafe { raw_video::framebuffer_registers_match(other, mode) == 1 };
+    // Immediate MMIO is not a new published or retrace-latched pointer.
+    let original_latched = || {
+        raw_video::get_current_framebuffer() == original
+            && raw_video::get_next_framebuffer() == original
+    };
+    let immediate_getters = original_latched();
+    // Request A again even though both getters still say A. Check the actual
+    // register pairs after a retrace, not just the unchanged getters.
+    unsafe { raw_video::set_next_framebuffer(original) };
+    raw_video::flush();
+    let scheduled_restore = raw_video::wait_v_sync_timeout_us(100_000)
+        && original_latched()
+        && unsafe { raw_video::framebuffer_registers_match(original, mode) == 1 };
+
+    // An already flushed A must survive a later immediate B. Conversely,
+    // a flush without a framebuffer write must not replay A over B.
+    let pending_write = |schedule: bool| {
+        let saved_irq = ogc_irq::irq_disable();
+        if schedule {
+            unsafe { raw_video::set_next_framebuffer(original) };
+        }
+        raw_video::flush();
+        unsafe { raw_video::set_framebuffer(other) };
+        ogc_irq::irq_restore(saved_irq);
+        let expected = if schedule { original } else { other };
+        raw_video::wait_v_sync_timeout_us(100_000)
+            && original_latched()
+            && unsafe { raw_video::framebuffer_registers_match(expected, mode) == 1 }
+    };
+    let unrelated_flush = pending_write(false);
+    let queued_restore = pending_write(true);
     unsafe { video::set_framebuffer(original) };
     let wrapper_immediate = unsafe { raw_video::framebuffer_registers_match(original, mode) == 1 };
     unsafe { raw_video::set_next_framebuffer(other) };
@@ -8718,6 +8749,19 @@ fn probe_video_framebuffer_updates(logger: &mut ProbeLogger) {
         && copied.vi_height == current.vi_height
         && copied.xfb_mode == current.xfb_mode;
     logger.record("Video raw immediate framebuffer programs VI", raw_immediate);
+    logger.record(
+        "Video immediate preserves published getters",
+        immediate_getters,
+    );
+    logger.record(
+        "Video scheduled A restores registers after immediate B",
+        scheduled_restore,
+    );
+    logger.record(
+        "Video empty flush leaves immediate B in VI",
+        unrelated_flush,
+    );
+    logger.record("Video queued A survives later immediate B", queued_restore);
     logger.record(
         "Video wrapper immediate framebuffer programs VI",
         wrapper_immediate,
