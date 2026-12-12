@@ -1334,12 +1334,26 @@ impl ControllerManager {
         } else if crate::automatic_bluetooth_discovery()
             && diagnostic.stage == bt::HostStage::Ready
             && !diagnostic.searching
+            && diagnostic.connecting_links == 0
             && (!self.bluetooth_search_started
                 || frame_deadline_reached(
                     self.bluetooth_scan_frames,
                     self.bluetooth_next_search_frame,
                 ))
         {
+            if let Some(pair) = self.pending_pair.as_mut()
+                && pair.page_next(
+                    |address| self.bluetooth.iter().any(|slot| {
+                        slot.connected && slot.address.bytes == address
+                    }),
+                    wpad::reconnect_bluetooth_hid,
+                )
+            {
+                if let Some(hook) = self.bluetooth_event_hook {
+                    hook("JOY-CON RECONNECT REQUESTED");
+                }
+                return true;
+            }
             // Guest Wii Remote inquiry disconnects existing remotes. Only an
             // explicit pairing request may start that disruptive operation.
             let result = wpad::search_bluetooth_hid();
@@ -2606,8 +2620,22 @@ impl ControllerManager {
         }
     }
 
+    /// Capture the current joined pair before the launcher shuts down WPAD.
+    pub fn joycon_handoff(&self) -> Option<crate::JoyConHandoff> {
+        let (left, right) = self.active_joycon_pair()?;
+        crate::JoyConHandoff::new(
+            self.bluetooth[left].address.bytes,
+            self.bluetooth[right].address.bytes,
+        )
+    }
+
     /// Enable L on one left Joy-Con plus R on one right Joy-Con to join them.
     pub fn enable_joycon_join_chord(&mut self) {
+        if !self.joycon_join_chord && crate::automatic_bluetooth_discovery()
+            && let Some(pair) = crate::handoff::startup_pair()
+        {
+            self.pending_pair = crate::joycon::PendingPair::new(pair.0);
+        }
         self.joycon_join_chord = true;
     }
 

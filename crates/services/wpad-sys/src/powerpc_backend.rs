@@ -2507,6 +2507,11 @@ pub(crate) fn retry_failed_adapter() -> i32 {
     .unwrap_or(WPAD_ERR_NOT_READY as i32)
 }
 
+pub(crate) fn reconnect_hid(address: [u8; 6]) -> bool {
+    with_host(|host| host.reconnect_hid(bt::BluetoothAddress::new(address), now_ms()))
+        .unwrap_or(false)
+}
+
 pub(crate) fn search_bluetooth_hid() -> i32 {
     begin_search(false)
 }

@@ -147,6 +147,10 @@ impl WiiHidHost {
         result
     }
 
+    pub fn reconnect_hid(&mut self, address: BluetoothAddress, now: u64) -> bool {
+        self.protocol.reconnect_hid(address, now)
+    }
+
     pub fn search(&mut self, now: u64) -> bool {
         self.protocol.search(now)
     }

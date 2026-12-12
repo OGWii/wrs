@@ -29,20 +29,35 @@ pub(crate) fn join_chord(
     }
 }
 
-/// Session-only grouping for links that the radio has already reconnected.
+/// Match live reports by address, never by the previous Bluetooth slots.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PendingPair([[u8; 6]; 2]);
+pub(crate) struct PendingPair([[u8; 6]; 2], usize);
 
 impl PendingPair {
     pub(crate) fn new(addresses: [[u8; 6]; 2]) -> Option<Self> {
-        (addresses[0] != addresses[1] && !addresses.contains(&[0; 6])).then_some(Self(addresses))
+        crate::JoyConHandoff::new(addresses[0], addresses[1]).map(|pair| Self(pair.0, 0))
+    }
+
+    /// One attempt per missing half, then return to general discovery.
+    pub(crate) fn page_next(
+        &mut self,
+        connected: impl Fn([u8; 6]) -> bool,
+        mut page: impl FnMut([u8; 6]) -> bool,
+    ) -> bool {
+        while let Some(&address) = self.0.get(self.1) {
+            self.1 += 1;
+            if !connected(address) && page(address) {
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn resume(
         pending: &mut Option<Self>,
         states: impl Iterator<Item = (usize, [u8; 6], ControllerState)>,
     ) -> Option<(usize, usize)> {
-        let Self(addresses) = (*pending)?;
+        let Self(addresses, _) = (*pending)?;
         let mut slots = [None; 2];
         for (slot, address, state) in states.filter(|(_, _, state)| state.connected) {
             let Some(side) = addresses.iter().position(|a| *a == address) else {
@@ -113,6 +128,17 @@ pub(crate) fn roster_light_masks<const N: usize>(roster: &[Option<RosterPlayer>;
 mod tests {
     use super::*;
     use crate::ControllerId;
+
+    #[test]
+    fn page_only_missing_halves_then_allow_discovery() {
+        let mut pair = PendingPair::new([[1; 6], [2; 6]]).unwrap();
+        assert!(pair.page_next(|a| a == [2; 6], |a| a == [1; 6]));
+        assert!(!pair.page_next(|a| a == [2; 6], |_| panic!()));
+        assert!(!pair.page_next(|_| false, |_| panic!()));
+        let mut pair = PendingPair::new([[1; 6], [2; 6]]).unwrap();
+        assert!(pair.page_next(|_| false, |a| a == [2; 6]));
+        assert!(!pair.page_next(|_| false, |_| panic!()));
+    }
 
     #[test]
     fn reconnect_tracks_both_halves_across_slot_changes() {

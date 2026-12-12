@@ -3,6 +3,8 @@
 //! Portable protocol code is tested directly on the host. Hardware polling
 //! is available only on PowerPC and always uses the real PAD/WPAD/IOS paths.
 
+mod handoff;
+pub use handoff::JoyConHandoff;
 mod transitions;
 pub use transitions::*;
 mod digital_stick;

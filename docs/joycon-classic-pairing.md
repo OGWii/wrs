@@ -18,6 +18,32 @@ logical controller and one player number. The SDK keeps GameCube port
 priority and synchronizes the steady Switch-family LEDs with the roster
 used by the application.
 
+## Launch with an existing pair
+
+Before WPAD shutdown, call `ControllerManager::joycon_handoff` for a live
+joined pair. Use `JoyConHandoff::append` with the destination image and
+the launcher's bounded, double-NUL-terminated argument block. Use the
+returned length only on success. Keep the original arguments on failure.
+The SDK checks the receiver marker, available bytes and startup argument
+count. The optional v1 argument contains the left and right addresses in
+SDK byte order. It contains no Bluetooth keys, slot numbers or input state.
+
+On first use, `enable_joycon_join_chord` reads this hint from the sheltered
+startup arguments with `JoyConHandoff::receive`. Keep scanning normally.
+The manager attempts each missing address once, then resumes general
+discovery. The original adapter needs a matching inquiry result. An SSP
+adapter can page the peer without a cached clock. Normal link setup still
+applies. The pair resumes after both addresses and controller types match
+live input. SL + SR cancels the pending pair.
+
+Host tests cover the argument contract, reordered slots, single mode,
+legacy inquiry filtering and failed first connections. On a Wii, launch
+a compatible game from HBC with a joined pair. Check left and right
+input, reverse the wake order, and repeat with one half asleep. Check
+manual SYNC and scan recovery separately. Automatic wake and physical
+reconnection remain unverified. The hint does not preserve an active link
+or save a bond.
+
 ## Opt-in reconnect probe
 
 `ogc-bt-sync/joycon-reconnect-probe` is off in normal builds. It attempts

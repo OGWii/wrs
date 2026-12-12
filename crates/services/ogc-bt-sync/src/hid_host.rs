@@ -754,6 +754,7 @@ pub struct HidHost {
     acl_size: usize,
     signal_id: u8,
     search_deadline: Option<u64>,
+    search_peer: Option<BluetoothAddress>,
     permanent_candidate: Option<(BluetoothAddress, u8, u16)>,
     search_mode: SearchMode,
     setup_step: u8,
@@ -843,6 +844,7 @@ impl HidHost {
             acl_size: 0,
             signal_id: 0,
             search_deadline: None,
+            search_peer: None,
             permanent_candidate: None,
             search_mode: SearchMode::General,
             setup_step: 0,
@@ -1002,6 +1004,7 @@ impl HidHost {
         self.diagnostic.failure = Some(failure);
         self.diagnostic.stage = HostStage::Failed;
         self.diagnostic.searching = false;
+        self.search_peer = None;
         self.search_deadline = None;
         self.permanent_candidate = None;
         self.hci.clear();
@@ -1579,6 +1582,7 @@ impl HidHost {
 
     fn clear_search_state(&mut self) {
         self.diagnostic.searching = false;
+        self.search_peer = None;
         self.search_deadline = None;
         self.permanent_candidate = None;
     }
@@ -1868,7 +1872,51 @@ impl HidHost {
         params.extend_from_slice(&(clock | 0x8000).to_le_bytes());
         self.queue_hci(HciOpcode::REMOTE_NAME_REQUEST, &params);
     }
+    /// Page a former controller without assuming its old slot, clock or authentication.
+    /// Keep the normal post-ACL name check and serialize with other setup attempts.
+    pub fn reconnect_hid(&mut self, address: BluetoothAddress, now: u64) -> bool {
+        if self.diagnostic.stage != HostStage::Ready || self.diagnostic.searching
+            || address == EMPTY_ADDRESS || address.bytes == [255; 6] || address == self.local_address
+            || self.hci.len() >= QUEUE_LIMIT || self.slot_address(address).is_some()
+            || self.links.iter().flatten().any(|link| !link.ready)
+        {
+            return false;
+        }
+        // The original adapter needs an actual inquiry result for legacy
+        // Joy-Con setup. An argv address alone must never authorize that path.
+        if self.diagnostic.simple_pairing_supported != Some(true) {
+            if !self.search(now) {
+                return false;
+            }
+            self.search_peer = Some(address);
+            return true;
+        }
+        let Some(slot) = self.allocate(address, now) else {
+            return false;
+        };
+        self.links[slot].as_mut().unwrap().general_scan_pending = true;
+        self.prepare_general_link(slot, 2, 0);
+        self.page(address, 2, 0);
+        true
+    }
+
+    fn prepare_general_link(&mut self, slot: usize, repetition: u8, clock: u16) {
+        let link = self.links[slot].as_mut().unwrap();
+        if self.diagnostic.searching
+            && self.diagnostic.simple_pairing_supported == Some(false)
+            && self.local_address != EMPTY_ADDRESS
+        {
+            link.legacy_joycon = LegacyJoyCon::AwaitName;
+        }
+        // A pre-ACL name request can page the device on its own.
+        link.name_after_acl = Some((repetition, clock));
+    }
+
     fn connect_discovered(&mut self, address: BluetoothAddress, repetition: u8, clock: u16) {
+        self.page(address, repetition, clock | 0x8000);
+    }
+
+    fn page(&mut self, address: BluetoothAddress, repetition: u8, clock_field: u16) {
         if self.slot_address(address).is_some_and(|slot| {
             let link = self.links[slot].as_ref().unwrap();
             link.handle.is_some() || link.incoming || link.submitted_acl.is_some()
@@ -1883,7 +1931,7 @@ impl HidHost {
         let mut params = address.bytes.to_vec();
         params.extend_from_slice(&0xcc18u16.to_le_bytes());
         params.extend_from_slice(&[repetition, 0]);
-        params.extend_from_slice(&(clock | 0x8000).to_le_bytes());
+        params.extend_from_slice(&clock_field.to_le_bytes());
         params.push(1);
         self.queue_hci(HciOpcode::CREATE_CONNECTION, &params);
         self.diagnostic.connection_attempts += 1;
@@ -2553,7 +2601,8 @@ impl HidHost {
                     let bonded_joycon = (self.search_mode == SearchMode::General)
                         .then(|| self.joycon_bond_family(result.address))
                         .flatten();
-                    if result.address.bytes == [0; 6]
+                    if self.search_peer.is_some_and(|peer| peer != result.address)
+                        || result.address.bytes == [0; 6]
                         || (bonded_joycon.is_none() && !result.class_of_device.likely_game_controller())
                         || self.slot_address(result.address).is_some()
                         || self.retiring_acl(result.address).is_some()
@@ -2571,15 +2620,7 @@ impl HidHost {
                     if let Some(family) = bonded_joycon {
                         link.prepare_joycon_reconnect(family);
                     } else if self.search_mode == SearchMode::General {
-                        if self.diagnostic.searching
-                            && self.diagnostic.simple_pairing_supported == Some(false)
-                            && self.local_address != EMPTY_ADDRESS
-                        {
-                            link.legacy_joycon = LegacyJoyCon::AwaitName;
-                        }
-                        // A pre-ACL name request can page the device on its
-                        // own. Use the verified ACL for the optional lookup.
-                        link.name_after_acl = Some((repetition, clock));
+                        self.prepare_general_link(slot, repetition, clock);
                     } else {
                         self.request_name(result.address, repetition, clock);
                     }
@@ -2587,6 +2628,7 @@ impl HidHost {
                     if bonded_joycon.is_some() {
                         self.begin_joycon_wake(slot, Some(JoyConWakeEvent::OutboundReconnect));
                     }
+                    self.search_peer = None;
                     self.connect_discovered(result.address, repetition, clock);
                     if general {
                         break;
@@ -5386,6 +5428,39 @@ mod tests {
     }
 
     const OTHER_SCAN_RESULT: &[u8] = &[0x02, 15, 1, 2, 2, 2, 2, 2, 2, 1, 0, 0, 4, 5, 0, 0, 0];
+
+    #[test]
+    fn handoff_on_legacy_radio_requires_matching_inquiry_and_releases_filter() {
+        let mut host = ready();
+        let left = BluetoothAddress::new([1; 6]);
+        assert!(host.reconnect_hid(left, 1));
+        assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
+        command_status(&mut host, HciOpcode::INQUIRY, 0);
+        host.receive_event(OTHER_SCAN_RESULT, 2);
+        assert!(host.next_outgoing(2).is_none());
+        host.receive_event(&[0x02, 15, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 4, 5, 0, 0, 0], 3);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
+        assert!(host.links[0].as_ref().unwrap().legacy_joycon == LegacyJoyCon::AwaitName);
+        host.receive_event(&[0x01, 1, 0], 4);
+        assert!(host.search_peer.is_none());
+    }
+
+    #[test]
+    fn launch_pages_are_serial_and_recover_after_one_missing_half() {
+        let mut host = ready_after_patch(true);
+        let left = BluetoothAddress::new([1; 6]);
+        let right = BluetoothAddress::new([2; 6]);
+        assert!(!host.reconnect_hid(EMPTY_ADDRESS, 0));
+        assert!(host.reconnect_hid(left, 1));
+        assert!(!host.reconnect_hid(right, 1));
+        let (opcode, params) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
+        assert_eq!(&params[..], &[1,1,1,1,1,1, 0x18,0xcc, 2,0, 0,0, 1]);
+        command_status(&mut host, opcode, 0);
+        host.receive_event(&[0x03, 11, 4, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0], 2);
+        assert!(host.reconnect_hid(right, 3));
+        assert_eq!(&next_hci(&mut host).1[..6], &[2; 6]);
+    }
 
     #[test]
     fn general_scan_keeps_one_outbound_attempt_until_it_ends() {

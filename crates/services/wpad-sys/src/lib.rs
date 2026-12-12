@@ -1538,6 +1538,12 @@ pub fn search() -> i32 {
     }
     WPAD_ERR_NONE as i32
 }
+/// Queue one normal HID connection. Success only means the request was accepted.
+#[cfg(target_arch = "powerpc")]
+pub fn reconnect_bluetooth_hid(address: [u8; 6]) -> bool {
+    powerpc_backend::reconnect_hid(address)
+}
+
 /// Starts general Bluetooth HID discovery without selecting Wii guest pairing.
 /// This extension uses the same adapter owner and event path as WPAD_Search.
 pub fn search_bluetooth_hid() -> i32 {
