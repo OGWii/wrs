@@ -1,3 +1,37 @@
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// As with C's fbSet, VIDEO_Init discards pending register writes but
+/// retains whether an address was ever supplied, even an explicit null.
+/// Call with VI interrupts excluded.
+pub(super) struct FramebufferWrites {
+    assigned: AtomicBool,
+    pending: AtomicBool,
+}
+
+impl FramebufferWrites {
+    pub(super) const fn new() -> Self {
+        Self {
+            assigned: AtomicBool::new(false),
+            pending: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn stage(&self) {
+        self.assigned.store(true, Ordering::Relaxed);
+        self.pending.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn discard_pending(&self) {
+        self.pending.store(false, Ordering::Relaxed);
+    }
+
+    pub(super) fn take_for_flush(&self, mode_dirty: bool) -> bool {
+        // Decide before retrace: a later setter belongs to the next flush.
+        self.pending.swap(false, Ordering::Relaxed)
+            || (mode_dirty && self.assigned.load(Ordering::Relaxed))
+    }
+}
+
 pub(super) fn framebuffer_to_latch(flushed: bool, next: usize, current: usize) -> Option<usize> {
     (flushed && next != current).then_some(next)
 }
@@ -108,7 +142,24 @@ pub(super) fn encode_field_registers(
 
 #[cfg(test)]
 mod register_tests {
-    use super::{encode_field_registers, ordered_fields};
+    use super::{FramebufferWrites, encode_field_registers, ordered_fields};
+
+    #[test]
+    fn mode_changes_reencode_only_assigned_framebuffers() {
+        let writes = FramebufferWrites::new();
+        let first_mode = writes.take_for_flush(true);
+        writes.stage();
+        assert!(!first_mode);
+        assert!(writes.take_for_flush(false));
+        assert!(!writes.take_for_flush(false));
+        assert!(writes.take_for_flush(true));
+
+        writes.stage();
+        writes.discard_pending();
+        assert!(!writes.take_for_flush(false));
+        assert!(writes.take_for_flush(true));
+    }
+
     #[test]
     fn mono_threshold_crossing_and_mixed_bank_stereo_share_one_flag() {
         assert_eq!(

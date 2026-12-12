@@ -81,7 +81,8 @@ static mut FLUSHED_MODE: GxrModeObj = TV_NTSC_480_INT_DF;
 static CONFIGURED_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
 // C's changed/shdw_changed bits track address writes independently of
 // currentFb/nextFb: an immediate write can leave VI showing a third address.
-static CONFIGURED_FRAMEBUFFER_DIRTY: AtomicBool = AtomicBool::new(false);
+static FRAMEBUFFER_WRITES: framebuffer_state::FramebufferWrites =
+    framebuffer_state::FramebufferWrites::new();
 static FLUSHED_FRAMEBUFFER_DIRTY: AtomicBool = AtomicBool::new(false);
 static LAST_NEXT_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
 static FLUSHED_NEXT_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
@@ -480,7 +481,7 @@ fn video_retrace_tick() {
     // VIDEO_Init clears the register change masks but retains the pointer
     // caches. A later blank-only flush can therefore change currentFb
     // without submitting any framebuffer registers.
-    if mode_pending || address_write {
+    if address_write {
         #[cfg(target_arch = "powerpc")]
         unsafe {
             let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
@@ -552,7 +553,7 @@ fn reset_video_init_state() {
     POST_RETRACE_CALLBACK_PTR.store(0, Ordering::Release);
     RETRACE_COUNT.store(0, Ordering::Release);
     FRAMEBUFFER_FLUSH_PENDING.store(false, Ordering::Release);
-    CONFIGURED_FRAMEBUFFER_DIRTY.store(false, Ordering::Release);
+    FRAMEBUFFER_WRITES.discard_pending();
     FLUSHED_FRAMEBUFFER_DIRTY.store(false, Ordering::Release);
     CONFIGURED_MODE_DIRTY.store(false, Ordering::Release);
     FLUSHED_MODE_PENDING.store(false, Ordering::Release);
@@ -864,7 +865,8 @@ pub fn init() {
 pub fn flush() {
     #[cfg(target_arch = "powerpc")]
     let _interrupt_guard = ogc_sys::InterruptGuard::new();
-    if CONFIGURED_MODE_DIRTY.swap(false, Ordering::AcqRel) {
+    let mode_dirty = CONFIGURED_MODE_DIRTY.swap(false, Ordering::AcqRel);
+    if mode_dirty {
         unsafe {
             FLUSHED_MODE = *core::ptr::addr_of!(CONFIGURED_MODE);
         }
@@ -877,7 +879,7 @@ pub fn flush() {
     }
     VIDEO_BLACK.flush();
     // An empty second flush must not cancel an already published write.
-    if CONFIGURED_FRAMEBUFFER_DIRTY.swap(false, Ordering::AcqRel) {
+    if FRAMEBUFFER_WRITES.take_for_flush(mode_dirty) {
         FLUSHED_FRAMEBUFFER_DIRTY.store(true, Ordering::Release);
     }
     let configured = CONFIGURED_FRAMEBUFFER.load(Ordering::Acquire);
@@ -1075,7 +1077,7 @@ fn retrace_wait_queue() -> lwp::LwpQueue {
 // Call with VI interrupts excluded so a retrace cannot split staging.
 fn stage_framebuffer(slot: &AtomicUsize, fb: *mut c_void) {
     slot.store(fb as usize, Ordering::Release);
-    CONFIGURED_FRAMEBUFFER_DIRTY.store(true, Ordering::Release);
+    FRAMEBUFFER_WRITES.stage();
 }
 
 /// Program the VI address immediately and stage it for the next flush.
