@@ -29,6 +29,8 @@ const BOOT_REGION_SECTORS: u64 = 12;
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Boot {
     pub(crate) geometry: Geometry,
+    partition_offset: u64,
+    fat_length: u32,
     volume_serial: u32,
 }
 
@@ -45,10 +47,7 @@ pub(crate) fn read_boot<E: From<Error>>(
         return Err(Error::InvalidBoot.into());
     }
     read(start, scratch)?;
-    let boot = Boot {
-        geometry: parse_geometry(scratch, partition_sectors)?,
-        volume_serial: word(scratch, 100),
-    };
+    let boot = parse_boot(scratch, partition_sectors)?;
     let mut checksum = 0u32;
     for (offset, byte) in scratch.iter().copied().enumerate() {
         // Active status fields can change without an update to the checksum.
@@ -79,7 +78,7 @@ pub(crate) fn read_boot<E: From<Error>>(
     Ok(boot)
 }
 
-fn parse_geometry(boot: &[u8], partition_sectors: u64) -> Result<Geometry, Error> {
+fn parse_boot(boot: &[u8], partition_sectors: u64) -> Result<Boot, Error> {
     if boot[..11] != *b"\xeb\x76\x90EXFAT   "
         || boot[11..64].iter().any(|&byte| byte != 0)
         || boot[510..512] != [0x55, 0xaa]
@@ -132,7 +131,12 @@ fn parse_geometry(boot: &[u8], partition_sectors: u64) -> Result<Geometry, Error
     geometry
         .cluster_sector(root_cluster)
         .ok_or(Error::InvalidBoot)?;
-    Ok(geometry)
+    Ok(Boot {
+        geometry,
+        partition_offset: u64::from_le_bytes(boot[64..72].try_into().expect("boot field length")),
+        fat_length,
+        volume_serial: word(boot, 100),
+    })
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {

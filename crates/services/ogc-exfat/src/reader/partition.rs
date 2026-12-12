@@ -258,6 +258,49 @@ mod tests {
     }
 
     #[test]
+    fn valid_boot_copies_must_agree_on_partition_offset_and_fat_length() {
+        // 3966 clusters plus two FAT entries fit in exactly 31 sectors.
+        // A 32nd FAT sector can replace the alignment gap before sector 56.
+        let copy = |offset: u64, length: u32, checksum: u32| {
+            let mut region = boot_region();
+            region[0][64..72].copy_from_slice(&offset.to_le_bytes());
+            region[0][72..80].copy_from_slice(&4022u64.to_le_bytes());
+            region[0][84..88].copy_from_slice(&length.to_le_bytes());
+            region[0][92..96].copy_from_slice(&3966u32.to_le_bytes());
+            for word in region[11].as_chunks_mut::<4>().0 {
+                word.copy_from_slice(&checksum.to_le_bytes());
+            }
+            region
+        };
+        // Independent boot checksums. The two offsets have the same checksum.
+        let main = copy(2048, 32, 0x22a4_8528);
+        let shorter = copy(2048, 31, 0x21a4_8528);
+        let moved = copy(1 << 32, 32, 0x22a4_8528);
+        let mut stale = main;
+        stale[0][106] = 2;
+        stale[0][112] = 20;
+        let errors = [Mode::Read, Mode::Recover].map(|mode| {
+            let check = |first: &[[u8; 512]; 12], second: &[[u8; 512]; 12]| {
+                checked_volume(
+                    2048,
+                    4096,
+                    &mut [0; 512],
+                    &mut |lba, out| {
+                        let i = (lba - 2048) as usize;
+                        out.copy_from_slice(&[first, second][i / 12][i % 12]);
+                        Ok(())
+                    },
+                    mode,
+                )
+            };
+            assert!(check(&main, &stale).is_ok());
+            assert!(check(&shorter, &shorter).is_ok());
+            [check(&main, &shorter).err(), check(&main, &moved).err()]
+        });
+        assert_eq!(errors, [[Some(Error::InvalidBoot); 2]; 2]);
+    }
+
+    #[test]
     fn strict_mount_and_explicit_backup_recovery_are_distinct() {
         let region = boot_region();
         for fault in [0, 2, 14] {
