@@ -892,12 +892,15 @@ impl ControllerDashboard {
             return (true, false);
         }
 
-        // The generic roster treats SL/SR as Ready/Back. Reserve the rails
-        // for Change Order above, without changing the application's input.
+        // The generic roster treats rails as Ready/Back and Up/Down as
+        // Find shortcuts. A sideways left half uses arrows as face buttons.
         let menu = connected.map(|(id, mut state)| {
-            if crate::joycon_menu::JoyConMenuProfile::for_kind(state.kind).is_some() {
-                let rails = Buttons::SL | Buttons::SR;
-                state.buttons_down = Buttons::from_bits(state.buttons_down.bits() & !rails.bits());
+            use crate::joycon_menu::JoyConMenuProfile;
+            if let Some(grip) = JoyConMenuProfile::for_kind(state.kind) {
+                state.buttons_down.remove(Buttons::SL | Buttons::SR);
+                if grip == JoyConMenuProfile::Left {
+                    state.buttons_down.remove(Buttons::UP | Buttons::DOWN);
+                }
             }
             (id, state)
         });
@@ -1058,6 +1061,59 @@ mod tests {
                 assert!(dashboard.is_open());
             }
         }
+    }
+
+    #[test]
+    fn sideways_face_buttons_do_not_start_a_controller_scan() {
+        let pad = |source, kind, button| {
+            let id = ControllerId {
+                source,
+                generation: 1,
+            };
+            let state = ControllerState {
+                kind,
+                ..controller(source, button, button)
+            };
+            (id, state)
+        };
+        let face = |button| {
+            pad(
+                ControllerSource::BluetoothHid(0),
+                ControllerKind::JoyConLeft,
+                button,
+            )
+        };
+        let mut dashboard = ControllerDashboard::default();
+        dashboard.open_panel();
+        for button in [Buttons::DOWN, Buttons::UP] {
+            assert_eq!(
+                dashboard.update_roster([face(button)].into_iter(), false, false, true),
+                (true, false)
+            );
+        }
+        let confirm = face(Buttons::DOWN);
+        let wired = pad(
+            ControllerSource::GameCube(1),
+            ControllerKind::GameCube,
+            Buttons::UP,
+        );
+        let pair = pad(
+            ControllerSource::BluetoothHidPair(0, 1),
+            ControllerKind::JoyConPair,
+            Buttons::DOWN,
+        );
+        assert_eq!(
+            dashboard.update_roster([confirm, wired].into_iter(), false, false, true),
+            (true, true)
+        );
+        assert_eq!(
+            dashboard.update_roster([confirm].into_iter(), true, false, true),
+            (true, true)
+        );
+        assert_eq!(
+            dashboard.update_roster([pair].into_iter(), false, false, true),
+            (true, true)
+        );
     }
 
     #[test]

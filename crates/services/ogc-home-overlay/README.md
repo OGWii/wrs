@@ -44,7 +44,9 @@ input buffer and contains no GX or system-hook implementation. See
 Hold either Joy-Con sideways with the rail up and the stick on the left.
 Use the stick to move. The right face button confirms and the bottom face
 button goes back. On Joy-Con (L) these are the printed Down and Left arrow
-buttons; Capture opens HOME. On Joy-Con (R) these are X and A; the HOME
+buttons; Capture opens HOME. The left face arrows do not trigger the
+dashboard's Up/Down discovery shortcuts. Other controllers can still use
+those shortcuts on the same frame. On Joy-Con (R) these are X and A; the HOME
 button opens HOME. ZL repeats the L action (previous page in HBC); ZR
 repeats the R action (next page). SL+SR is reserved for controller setup,
 not menu actions.
