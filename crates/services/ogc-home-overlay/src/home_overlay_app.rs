@@ -167,6 +167,13 @@ impl OverlayInput {
 
 pub trait OverlayText {
     fn draw_text(&mut self, label: &str, x: usize, y: usize, selected: bool);
+    /// Backends with proportional fonts can wrap within the cell and return
+    /// the row count. The overlay reserves space for all following fields.
+    fn draw_cell(&mut self, label: &str, origin: (usize, usize), width: usize, rows: usize, selected: bool) -> usize {
+        let _ = (width, rows);
+        self.draw_text(label, origin.0, origin.1, selected);
+        1
+    }
     fn draw_centered_text(&mut self, label: &str, center: usize, y: usize, selected: bool) {
         let width = label.chars().count().saturating_mul(6);
         self.draw_text(label, center.saturating_sub(width / 2), y, selected);
@@ -997,15 +1004,19 @@ impl AppHomeOverlay {
                 text.draw_text(title, x + 12, y + 10, true);
             }
             if let Some(lines) = &self.dev_lines {
-                for (i, (label, value)) in lines.iter().take(9).enumerate() {
-                    let row = y + top + i * 20;
-                    text.draw_text(label, x + 12, row, false);
-                    text.draw_text(
-                        value,
-                        x + if label.is_empty() { 12 } else { 144 },
-                        row,
-                        true,
-                    );
+                let mut spare = 9usize.saturating_sub(lines.len());
+                let mut row = y + top;
+                for (label, value) in lines.iter().take(9) {
+                    let left = if label.is_empty() { 12 } else { 144 };
+                    if !label.is_empty() {
+                        text.draw_cell(label, (x + 12, row), left - 20, 1, false);
+                    }
+                    let budget = 1 + spare.min(1);
+                    let used = text.draw_cell(
+                        value, (x + left, row), home_dev::PANEL_WIDTH - left - 12, budget, true,
+                    ).clamp(1, budget);
+                    spare -= used - 1;
+                    row += used * 20;
                 }
             }
             if view == DevView::Actions {
