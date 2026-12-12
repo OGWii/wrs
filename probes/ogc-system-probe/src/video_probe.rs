@@ -4776,6 +4776,29 @@ fn probe_frame_shadow_reconfiguration(logger: &mut ProbeLogger, rmode: *mut vide
         "GX RGB8 frame clears previous multisample mode",
         check_format(0x40, 0),
     );
+
+    // A change of 2D pass is not a change of pixel format. Exercise both a
+    // still-pending generation bit and one already submitted to the FIFO.
+    // SAFETY: The same private GX state and projection are live throughout.
+    unsafe {
+        gx::set_pixel_fmt(gx::GX_PF_RGB565_Z16, gx::GX_ZC_MID);
+        gx::configure_solid_2d(&projection);
+    }
+    logger.record(
+        "GX solid 2D retains pending RGB565 multisampling",
+        check_format(0x52, 2),
+    );
+    unsafe {
+        gx::set_pixel_fmt(gx::GX_PF_RGB565_Z16, gx::GX_ZC_MID);
+        gx::flush();
+        gx::configure_textured_2d(&projection);
+    }
+    logger.record(
+        "GX textured 2D retains active RGB565 multisampling",
+        check_format(0x52, 2),
+    );
+    // Leave the normal RGB8 frame active on the retained draw buffer.
+    unsafe { gx::configure_frame(config) };
     let completed = unsafe { gx::finish_frame_and_wait() };
     logger.record(
         "GX RGB8 and multisample transition commands complete",

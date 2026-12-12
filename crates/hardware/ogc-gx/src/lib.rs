@@ -912,6 +912,7 @@ static GX_SU_TSIZE: [AtomicU32; 8] = [
     AtomicU32::new(0x3f00_0000),
 ];
 
+const GX_GEN_MODE_MSAA: u32 = 1 << 9;
 static GX_GEN_MODE: AtomicU32 = AtomicU32::new(0);
 static GX_GEN_MODE_DIRTY: AtomicBool = AtomicBool::new(false);
 static GX_TEV_IND_MASK: AtomicU32 = AtomicU32::new(0x0f00_00ff);
@@ -2882,7 +2883,9 @@ unsafe fn configure_2d_state(projection: &Mtx44, textured: bool) {
         load_xf_regs(0x1005, &[u32::from(GX_CLIP_ENABLE)]);
         load_xf_regs(0x1009, &[1]); // XF_NUMCOLORS must match VCD's direct color 0.
 
-        let gen_mode = solid_generation_mode();
+        // Switching the 2D pass does not change the PE pixel format.
+        let sample = GX_GEN_MODE.load(Ordering::Relaxed) & GX_GEN_MODE_MSAA;
+        let gen_mode = solid_generation_mode() | sample;
         GX_GEN_MODE.store(gen_mode, Ordering::Relaxed);
         GX_GEN_MODE_DIRTY.store(false, Ordering::Relaxed);
         load_bp_reg(0x00, gen_mode);
@@ -6999,8 +7002,12 @@ pub unsafe fn set_alpha_update(enable: u8) {
 // needs one when switching away from multisampling; keep pending work intact.
 fn stage_pixel_sample_mode(pix_fmt: u8, force_emit: bool) {
     let current = GX_GEN_MODE.load(Ordering::Relaxed);
-    let sample = u32::from(pix_fmt == GX_PF_RGB565_Z16) << 9;
-    let updated = update_bits(current, 0x200, sample);
+    let sample = if pix_fmt == GX_PF_RGB565_Z16 {
+        GX_GEN_MODE_MSAA
+    } else {
+        0
+    };
+    let updated = update_bits(current, GX_GEN_MODE_MSAA, sample);
     if force_emit || updated != current {
         GX_GEN_MODE.store(updated, Ordering::Relaxed);
         GX_GEN_MODE_DIRTY.store(true, Ordering::Release);
