@@ -53,6 +53,10 @@ not menu actions.
 `joycon_menu::JoyConMenuProfile` provides the same maps to SDK apps. Raw
 controller buttons, joined Joy-Cons, and gameplay mappings are unchanged.
 
+The standalone dashboard closes on either sideways Back or HOME (Capture
+on the left half). The roster keeps the assignment on exit. SL and SR do
+not mean Ready or Back in this dashboard.
+
 ### Change Order
 
 Use `HomeRosterFocus::ChangeOrder` to open the SDK order editor. Feed each

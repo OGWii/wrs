@@ -897,6 +897,14 @@ impl ControllerDashboard {
         let menu = connected.map(|(id, mut state)| {
             use crate::joycon_menu::JoyConMenuProfile;
             if let Some(grip) = JoyConMenuProfile::for_kind(state.kind) {
+                // The roster's universal close edge is HOME. Translate both
+                // menu exits here, never in gameplay or the order editor.
+                if grip
+                    .keys(state.buttons_down)
+                    .any(|key| matches!(key, Key::Home | Key::Back))
+                {
+                    state.buttons_down.insert(Buttons::HOME);
+                }
                 state.buttons_down.remove(Buttons::SL | Buttons::SR);
                 if grip == JoyConMenuProfile::Left {
                     state.buttons_down.remove(Buttons::UP | Buttons::DOWN);
@@ -1042,6 +1050,49 @@ fn opens_dashboard(snapshot: &ControllerSnapshot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sideways_home_and_back_close_the_dashboard_without_reassigning_the_player() {
+        let id = ControllerId {
+            source: ControllerSource::BluetoothHid(0),
+            generation: 1,
+        };
+        for (kind, home, back, confirm) in [
+            (
+                ControllerKind::JoyConLeft,
+                Buttons::CAPTURE,
+                Buttons::LEFT,
+                Buttons::DOWN,
+            ),
+            (
+                ControllerKind::JoyConRight,
+                Buttons::HOME,
+                Buttons::A,
+                Buttons::X,
+            ),
+        ] {
+            for close in [home, back] {
+                let mut dashboard = ControllerDashboard::default();
+                dashboard.open_panel();
+                for (held, down, open) in [
+                    (confirm, confirm, true),
+                    (close, Buttons::empty(), true),
+                    (close, close, false),
+                ] {
+                    let pad = ControllerState {
+                        kind,
+                        ..controller(id.source, held, down)
+                    };
+                    assert_eq!(
+                        dashboard.update_roster([(id, pad)].into_iter(), false, false, true),
+                        (true, false)
+                    );
+                    assert_eq!(dashboard.is_open(), open, "{kind:?} {down:?}");
+                    assert_eq!(dashboard.slots()[0].unwrap().id, id);
+                }
+            }
+        }
+    }
 
     #[test]
     fn single_joycon_rails_do_not_close_the_dashboard() {

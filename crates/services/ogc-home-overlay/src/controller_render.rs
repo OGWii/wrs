@@ -1011,7 +1011,7 @@ pub fn draw_controller_dashboard(frame: &mut impl MenuCanvas, dashboard: &Contro
         rect(left, 359.0, 164.0, 48.0),
         if ready { BLUE } else { KEY },
     );
-    action(frame, left + 82.0, "Ready", "Start / Plus / SL");
+    action(frame, left + 82.0, "Ready", "Start / Plus");
     action(
         frame,
         mid + 22.0,
@@ -1022,7 +1022,7 @@ pub fn draw_controller_dashboard(frame: &mut impl MenuCanvas, dashboard: &Contro
             "Down / Up / Red Wii SYNC"
         },
     );
-    action(frame, right - 70.0, "Back", "Home / Wired B");
+    action(frame, right - 70.0, "Back", "Home/Capture/B");
     pairing_summary(frame, left + 10.0, 420.0);
 }
 
@@ -1272,7 +1272,14 @@ mod overlay_tests {
                 frame.fills[0].bounds,
                 rect(0.0, 0.0, f32::from(logical_width), 480.0)
             );
-            for label in ["Controllers", "Find Controllers", "Ready", "Back"] {
+            for label in [
+                "Controllers",
+                "Find Controllers",
+                "Ready",
+                "Start / Plus",
+                "Back",
+                "Home/Capture/B",
+            ] {
                 assert!(frame.text_runs.iter().any(|run| run.value == label));
             }
         }
