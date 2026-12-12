@@ -126,6 +126,27 @@ impl WiiHidHost {
         self.opening_deadline = now + IO_TIMEOUT_MS;
         Ok(())
     }
+    /// Retry a failed adapter only after the consumer has drained disconnects.
+    /// Never reopen during shutdown or before a successful IOS close.
+    pub fn retry_failed_adapter(&mut self, now: u64) -> Result<()> {
+        if self.closing || self.open.is_some() || self.adapter.is_some() {
+            return Err(Error::UnexpectedEvent);
+        }
+        // An adapter open can fail before there is a descriptor to close.
+        let closed = self.close.as_ref().map_or(Some(0), |r| r.raw_result());
+        self.protocol.check_retry(closed)?;
+        let idle = self.switch_idle_seconds();
+        let result = self.start(now);
+        self.set_switch_idle_seconds(idle, now);
+        if let Err(error) = &result {
+            self.protocol.fail_transport(match error {
+                Error::Ipc(code) => *code,
+                _ => -4,
+            });
+        }
+        result
+    }
+
     pub fn search(&mut self, now: u64) -> bool {
         self.protocol.search(now)
     }

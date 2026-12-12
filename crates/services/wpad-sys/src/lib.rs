@@ -75,6 +75,12 @@ pub fn bluetooth_hid_next_event() -> Option<ogc_bt_sync::BluetoothInputEvent> {
         None
     }
 }
+/// Start adapter recovery after a terminal failure. Poll until Ready before inquiry.
+#[cfg(target_arch = "powerpc")]
+pub fn retry_failed_adapter() -> i32 {
+    powerpc_backend::retry_failed_adapter()
+}
+
 pub fn bluetooth_diagnostics() -> ogc_bt_sync::HostDiagnostics {
     #[cfg(target_arch = "powerpc")]
     {

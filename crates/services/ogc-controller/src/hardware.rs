@@ -1140,6 +1140,7 @@ pub struct ControllerManager {
     bluetooth_scan_frames: u32,
     bluetooth_next_search_frame: u32,
     bluetooth_search_started: bool,
+    recovery: crate::recovery::AdapterRecovery,
     bluetooth_startup_hook: Option<fn(&'static str)>,
     bluetooth_event_hook: Option<fn(&'static str)>,
     bluetooth_diagnostics_hook: Option<fn(bt::HostDiagnostics)>,
@@ -1158,6 +1159,7 @@ pub struct ControllerManager {
     bluetooth: [BluetoothHidSlot; MAX_BLUETOOTH_HID_CONTROLLERS],
     joycon_pair: [u8; 2],
     joycon_pair_active: bool,
+    pending_pair: Option<crate::joycon::PendingPair>,
     joycon_join_chord: bool,
     switch_player_lights: [Option<(u32, u16, u8)>; MAX_BLUETOOTH_HID_CONTROLLERS],
     switch_light_retry: [u8; MAX_BLUETOOTH_HID_CONTROLLERS],
@@ -1179,6 +1181,7 @@ impl ControllerManager {
             bluetooth_scan_frames: 0,
             bluetooth_next_search_frame: 0,
             bluetooth_search_started: false,
+            recovery: crate::recovery::AdapterRecovery::new(),
             bluetooth_startup_hook: None,
             bluetooth_event_hook: None,
             bluetooth_diagnostics_hook: None,
@@ -1204,6 +1207,7 @@ impl ControllerManager {
             ],
             joycon_pair: [0, 0],
             joycon_pair_active: false,
+            pending_pair: None,
             joycon_join_chord: false,
             switch_player_lights: [None; MAX_BLUETOOTH_HID_CONTROLLERS],
             switch_light_retry: [0; MAX_BLUETOOTH_HID_CONTROLLERS],
@@ -1274,11 +1278,19 @@ impl ControllerManager {
         // The event queue backpressure code means the producer retained input
         // for retry. Drain it even when this poll could not enqueue more.
         self.drain_bluetooth_input_events(wpad::bluetooth_hid_next_event);
+        let diagnostic = wpad::bluetooth_diagnostics();
+        if crate::automatic_bluetooth_discovery() && self.recovery.retry_due(diagnostic.stage) {
+            let status = wpad::retry_failed_adapter();
+            if status != wpad::WPAD_ERR_NONE as i32 {
+                self.record_wpad_poll_failure(status);
+                return false;
+            }
+            self.bluetooth_search_started = false;
+        }
         if code < 0 && code != wpad::WPAD_ERR_HID_QUEUE_FULL {
             self.record_wpad_poll_failure(code);
             return false;
         }
-        let diagnostic = wpad::bluetooth_diagnostics();
         if self.bluetooth_stage != Some(diagnostic.stage) {
             self.bluetooth_stage = Some(diagnostic.stage);
             if let Some(hook) = self.bluetooth_startup_hook {
@@ -2579,8 +2591,12 @@ impl ControllerManager {
 
     /// Clears a Bluetooth HID slot and its transition history.
     pub fn clear_bluetooth_slot(&mut self, slot: usize) {
-        if crate::joycon::pair_for_slot(self.joycon_pair(), slot).is_some() {
+        if let Some((left, right)) = crate::joycon::pair_for_slot(self.joycon_pair(), slot) {
+            let addresses = [left, right].map(|i| self.bluetooth[i].address.bytes);
             self.clear_joycon_pair();
+            if self.joycon_join_chord {
+                self.pending_pair = crate::joycon::PendingPair::new(addresses);
+            }
         }
         if let Some(bt_slot) = self.bluetooth.get_mut(slot) {
             let generation = bt_slot.generation;
@@ -2608,7 +2624,13 @@ impl ControllerManager {
         let states = self.bluetooth.iter().enumerate()
             .filter(|(_, slot)| slot.connected)
             .map(|(index, slot)| (index, slot.state));
-        if let Some((left, right)) = crate::joycon::join_chord(states) {
+        let pair = crate::joycon::join_chord(states.clone()).or_else(|| {
+            crate::joycon::PendingPair::resume(
+                &mut self.pending_pair,
+                states.map(|(i, state)| (i, self.bluetooth[i].address.bytes, state)),
+            )
+        });
+        if let Some((left, right)) = pair {
             self.join_joycon_slots(left, right);
             if let Some(hook) = self.bluetooth_event_hook {
                 hook("JOY-CON PAIR JOINED");
@@ -2675,6 +2697,7 @@ impl ControllerManager {
         if self.joycon_pair_active {
             self.clear_joycon_pair();
         }
+        self.pending_pair = None;
         self.joycon_pair = [left as u8, right as u8];
         self.joycon_pair_active = true;
         self.reset_input(BT_SLOT_BASE + left, ResetReason::Replaced);
@@ -2685,6 +2708,7 @@ impl ControllerManager {
 
     /// Splits a logical Joy-Con L+R pair back into individual Joy-Con controllers.
     pub fn clear_joycon_pair(&mut self) {
+        self.pending_pair = None;
         if self.joycon_pair_active {
             let source =
                 ControllerSource::BluetoothHidPair(self.joycon_pair[0], self.joycon_pair[1]);

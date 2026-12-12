@@ -29,6 +29,39 @@ pub(crate) fn join_chord(
     }
 }
 
+/// Session-only grouping for links that the radio has already reconnected.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingPair([[u8; 6]; 2]);
+
+impl PendingPair {
+    pub(crate) fn new(addresses: [[u8; 6]; 2]) -> Option<Self> {
+        (addresses[0] != addresses[1] && !addresses.contains(&[0; 6])).then_some(Self(addresses))
+    }
+
+    pub(crate) fn resume(
+        pending: &mut Option<Self>,
+        states: impl Iterator<Item = (usize, [u8; 6], ControllerState)>,
+    ) -> Option<(usize, usize)> {
+        let Self(addresses) = (*pending)?;
+        let mut slots = [None; 2];
+        for (slot, address, state) in states.filter(|(_, _, state)| state.connected) {
+            let Some(side) = addresses.iter().position(|a| *a == address) else {
+                continue;
+            };
+            let expected = [ControllerKind::JoyConLeft, ControllerKind::JoyConRight];
+            if state.kind != expected[side] || slots[side].replace(slot).is_some() {
+                return None;
+            }
+            if single_chord(state) {
+                // A surviving half can opt into single play while its partner is away.
+                *pending = None;
+                return None;
+            }
+        }
+        slots[0].zip(slots[1])
+    }
+}
+
 pub(crate) fn pair_for_slot(
     pair: Option<(usize, usize)>,
     slot: usize,
@@ -80,6 +113,30 @@ pub(crate) fn roster_light_masks<const N: usize>(roster: &[Option<RosterPlayer>;
 mod tests {
     use super::*;
     use crate::ControllerId;
+
+    #[test]
+    fn reconnect_tracks_both_halves_across_slot_changes() {
+        let mut pending = PendingPair::new([[1; 6], [2; 6]]);
+        let left = (3, [1; 6], half(ControllerKind::JoyConLeft, Buttons::empty()));
+        let right = (0, [2; 6], half(ControllerKind::JoyConRight, Buttons::empty()));
+        let replacement = (0, [3; 6], right.2);
+        let wrong_side = (0, right.1, left.2);
+        let offline = (0, right.1, ControllerState { connected: false, ..right.2 });
+        for other in [replacement, wrong_side, offline] {
+            assert_eq!(PendingPair::resume(&mut pending, [left, other].into_iter()), None);
+        }
+        assert_eq!(PendingPair::resume(&mut pending, [right, left].into_iter()), Some((3, 0)));
+        assert!(PendingPair::new([[0; 6], [1; 6]]).is_none());
+        assert!(PendingPair::new([[1; 6]; 2]).is_none());
+    }
+
+    #[test]
+    fn single_play_while_disconnected_cancels_rejoin() {
+        let mut pending = PendingPair::new([[1; 6], [2; 6]]);
+        let left = half(ControllerKind::JoyConLeft, Buttons::SL | Buttons::SR);
+        assert_eq!(PendingPair::resume(&mut pending, [(1, [1; 6], left)].into_iter()), None);
+        assert!(pending.is_none());
+    }
 
     fn half(kind: ControllerKind, buttons: Buttons) -> ControllerState {
         ControllerState {

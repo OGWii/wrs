@@ -2495,6 +2495,18 @@ pub(crate) fn start_pairing() -> i32 {
     crate::powerpc_runtime_begin_search();
     WPAD_ERR_NONE as i32
 }
+pub(crate) fn retry_failed_adapter() -> i32 {
+    with_host(|host| match host.retry_failed_adapter(now_ms()) {
+        Ok(()) => {
+            crate::powerpc_runtime_mark_initialized();
+            WPAD_ERR_NONE as i32
+        }
+        Err(bt::Error::Ipc(code)) => code,
+        Err(_) => WPAD_ERR_NOT_READY as i32,
+    })
+    .unwrap_or(WPAD_ERR_NOT_READY as i32)
+}
+
 pub(crate) fn search_bluetooth_hid() -> i32 {
     begin_search(false)
 }

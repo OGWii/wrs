@@ -976,6 +976,18 @@ impl HidHost {
         self.diagnostic.stage = HostStage::Reset;
         self.queue_hci(HciOpcode::RESET, &[]);
     }
+    #[cfg(any(test, target_arch = "powerpc"))]
+    pub(crate) fn check_retry(&self, close_result: Option<i32>) -> Result<()> {
+        if self.diagnostic.stage != HostStage::Failed || !self.events.is_empty() {
+            return Err(Error::UnexpectedEvent);
+        }
+        match close_result {
+            Some(code) if code < 0 => Err(Error::Ipc(code)),
+            None => Err(Error::UnexpectedEvent),
+            Some(_) => Ok(()),
+        }
+    }
+
     pub fn fail_timeout(&mut self) {
         self.fail(Failure::Timeout);
     }
@@ -4574,6 +4586,24 @@ mod tests {
         assert_eq!(host.diagnostics().failure, Some(Failure::Timeout));
         assert!(host.next_outgoing(COMMAND_TIMEOUT_MS).is_none());
     }
+    #[test]
+    fn failed_adapter_waits_for_events_and_successful_close_before_retry() {
+        let mut host = ready();
+        assert!(host.check_retry(Some(0)).is_err());
+        host.fail_transport(-4);
+        assert!(!host.search(1));
+        assert!(host.check_retry(Some(0)).is_err());
+        while host.next_event().is_some() {}
+        assert!(host.check_retry(None).is_err());
+        assert!(matches!(host.check_retry(Some(-6)), Err(Error::Ipc(-6))));
+        host.check_retry(Some(0)).unwrap();
+        host.reset_preserving_keys();
+        host.adapter_opening();
+        assert!(!host.search(2));
+        host.start();
+        assert_eq!(next_hci(&mut host).0, HciOpcode::RESET);
+    }
+
     fn ready() -> HidHost {
         ready_after_patch(false)
     }
