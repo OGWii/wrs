@@ -1,7 +1,17 @@
 //! Wait for shared network initialization without taking ownership from another client.
 
 #[cfg(any(not(gamecube), test))]
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicI32, Ordering};
+
+/// The worker and the loader handoff can race. Keep the first terminal
+/// result even when a network call returns after the reporting window.
+pub(crate) fn publish_report_result(slot: &AtomicI32, result: i32) -> i32 {
+    match slot.compare_exchange(i32::MIN, result, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => result,
+        Err(first) => first,
+    }
+}
 
 /// Called by the exclusive development entry after watchdog arming.
 /// An existing runtime can own descriptors. Never mark it as swept.
@@ -47,6 +57,16 @@ pub(crate) fn wait_for_report_network(
 mod tests {
     use super::*;
     use core::cell::Cell;
+
+    #[test]
+    fn first_report_result_survives_worker_and_handoff_races() {
+        for (first, next) in [(0, -110), (-5, -110), (-110, 0), (-110, -5)] {
+            let slot = AtomicI32::new(i32::MIN);
+            assert_eq!(publish_report_result(&slot, first), first);
+            assert_eq!(publish_report_result(&slot, next), first);
+            assert_eq!(slot.load(Ordering::Acquire), first);
+        }
+    }
 
     #[test]
     fn reporter_owns_only_a_completed_startup_sweep() {

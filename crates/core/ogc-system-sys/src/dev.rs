@@ -58,6 +58,8 @@ fn close_inherited_ios() -> Result<(), i32> {
 
 #[unsafe(no_mangle)]
 pub static OGC_DEV_STATE: AtomicU32 = AtomicU32::new(0);
+/// First terminal outcome: the worker result, or -110 if handoff ended
+/// the reporting window first. This does not signal worker retirement.
 #[unsafe(no_mangle)]
 pub static OGC_DEV_REPORT_RESULT: AtomicI32 = AtomicI32::new(i32::MIN);
 /// Current report operation, updated before each network call.
@@ -409,6 +411,11 @@ pub fn finish(status: i32) {
 }
 
 fn restore_loader_stub() {
+    // Both normal finish and an interrupting watchdog end the reporting
+    // window here. Do not mark a still-running worker as done.
+    if OGC_DEV_ENTRY_STAGE.load(Ordering::Acquire) == 6 && !REPORT_DONE.load(Ordering::Acquire) {
+        net_start::publish_report_result(&OGC_DEV_REPORT_RESULT, -110);
+    }
     // This single-core critical section prevents two exit workers from writing
     // the stub concurrently. It contains no sleep, allocation, or IOS request.
     let interrupt_state = super::irq::irq_disable();
@@ -575,7 +582,7 @@ fn write_all(socket: i32, mut bytes: &[u8], started: u64, segment: u32) -> Resul
     Ok(())
 }
 fn finish_report(status: i32) {
-    OGC_DEV_REPORT_RESULT.store(status, Ordering::Release);
+    net_start::publish_report_result(&OGC_DEV_REPORT_RESULT, status);
     REPORT_DONE.store(true, Ordering::Release);
 }
 
