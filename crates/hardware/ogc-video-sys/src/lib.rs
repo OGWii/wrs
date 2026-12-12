@@ -1129,6 +1129,14 @@ pub fn set_post_retrace_callback(callback: ViRetraceCallback) -> ViRetraceCallba
     decode_callback(previous)
 }
 
+/// Remove only the given post-retrace callback, returning whether it was
+/// still installed. Never temporarily clear a replacement callback.
+pub fn clear_post_retrace_callback_if(callback: unsafe extern "C" fn(u32)) -> bool {
+    POST_RETRACE_CALLBACK_PTR
+        .compare_exchange(callback as usize, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
 pub fn have_component_cable() -> u32 {
     #[cfg(target_arch = "powerpc")]
     unsafe {

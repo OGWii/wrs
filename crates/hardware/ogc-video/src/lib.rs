@@ -582,6 +582,17 @@ pub fn set_post_retrace_callback(callback: ViRetraceCallback) -> ViRetraceCallba
     }
 }
 
+#[cfg(target_arch = "powerpc")]
+use sys::clear_post_retrace_callback_if;
+
+// Mirror the VI slot on the host, as in set_post_retrace_callback.
+#[cfg(not(target_arch = "powerpc"))]
+fn clear_post_retrace_callback_if(callback: unsafe extern "C" fn(u32)) -> bool {
+    POST_RETRACE_CALLBACK_PTR
+        .compare_exchange(callback as usize, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
 #[cfg(not(target_arch = "powerpc"))]
 fn decode_callback(ptr: usize) -> ViRetraceCallback {
     if ptr == 0 {
@@ -1042,7 +1053,8 @@ pub unsafe fn console_init_ex(
 ///
 /// This avoids the retrace-callback copy used by [`console_init_ex`] and is
 /// suitable for early boot diagnostics before VI interrupt delivery is known
-/// to work.
+/// to work. Only the buffered console's own copy callback is removed;
+/// an application's post-retrace callback stays installed.
 ///
 /// Origins must be nonnegative and the horizontal origin must be even.
 ///
@@ -1065,7 +1077,7 @@ pub unsafe fn console_init_framebuffer(
         }
         let (width, height) =
             console_dimensions(&*rmode, con_x_origin, con_y_origin, con_width, con_height)?;
-        set_post_retrace_callback(None);
+        clear_post_retrace_callback_if(console_vipostcb);
         if !CONSOLE_BUFFER.is_null() {
             free_console_buffer(
                 CONSOLE_BUFFER.cast(),

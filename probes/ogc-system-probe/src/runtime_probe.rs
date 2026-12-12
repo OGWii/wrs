@@ -8915,10 +8915,39 @@ fn probe_video_console_init_ex(logger: &mut ProbeLogger) {
     } else {
         unsafe { (*second_console).destbuffer }
     };
-    let installed_callback = video::set_post_retrace_callback(previous_callback);
+    // The application has taken the post-retrace slot back from the buffered
+    // console. Switching to a direct XFB must not silently remove its callback.
+    static TICKED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn marker(_: u32) {
+        TICKED.store(true, Ordering::Release);
+    }
+    let installed_callback = video::set_post_retrace_callback(Some(marker));
     let reused_buffer = !first_buffer.is_null() && first_buffer == second_buffer;
-    let restored =
-        unsafe { video::console_init_framebuffer(mode, framebuffer, 0, 0, width, height).is_ok() };
+    let direct = || unsafe {
+        video::console_init_framebuffer(mode, framebuffer, 0, 0, width, height).is_ok()
+    };
+    let restored = direct();
+    TICKED.store(false, Ordering::Release);
+    let retraced = video::wait_vsync_timeout_us(250_000);
+    let delivered = TICKED.load(Ordering::Acquire);
+    let app_hook = video::set_post_retrace_callback(None);
+
+    // When the console still owns the slot, the opposite rule applies.
+    let buffered = unsafe { video::console_init_ex(mode, 0, 0, 32, 32) }.is_ok();
+    let reset = direct();
+    let remaining = video::set_post_retrace_callback(previous_callback);
+    logger.record("Video direct console observes a fresh retrace", retraced);
+    logger.record(
+        "Video direct console preserves application post-retrace delivery",
+        restored
+            && delivered
+            && app_hook
+                .is_some_and(|cb| core::ptr::fn_addr_eq(cb, marker as unsafe extern "C" fn(u32))),
+    );
+    logger.record(
+        "Video direct console removes its buffered copy callback",
+        buffered && reset && remaining.is_none(),
+    );
     logger.record(
         "Video console_init_ex initializes and reuses its console buffer",
         first.is_ok()
