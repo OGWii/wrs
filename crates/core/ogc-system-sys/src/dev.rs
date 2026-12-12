@@ -29,6 +29,7 @@ static IDENTITY: Shared<Option<Identity>> = Shared(UnsafeCell::new(None));
 static STUB: Shared<[u8; STUB_BYTES]> = Shared(UnsafeCell::new([0; STUB_BYTES]));
 static STUB_SAVED: AtomicBool = AtomicBool::new(false);
 static STATUS: AtomicI32 = AtomicI32::new(0);
+static DEADLINE_EXPIRED: AtomicBool = AtomicBool::new(false);
 static FINAL_READY: AtomicBool = AtomicBool::new(false);
 static FINISHING: AtomicBool = AtomicBool::new(false);
 static REPORT_DONE: AtomicBool = AtomicBool::new(false);
@@ -396,14 +397,8 @@ pub fn finish(status: i32) {
     // The first finisher owns both the result and its terminal log. All
     // signed application results, including i32::MIN, are valid.
     let expired = OGC_DEV_STATE.load(Ordering::Acquire) == 2;
-    if expired {
-        capture(format_args!("FAIL dev application deadline expired\n"));
-    }
-    STATUS.store(
-        if expired { DEADLINE_STATUS } else { status },
-        Ordering::Relaxed,
-    );
-    capture(format_args!("INFO dev main exit status={status}\n"));
+    STATUS.store(status, Ordering::Relaxed);
+    DEADLINE_EXPIRED.store(expired, Ordering::Relaxed);
     FINAL_READY.store(true, Ordering::Release);
     let started = now_ms();
     while !REPORT_DONE.load(Ordering::Acquire)
@@ -588,6 +583,36 @@ unsafe extern "C" fn report_worker(_: *mut c_void) -> *mut c_void {
     finish_report(result.err().unwrap_or(0));
     core::ptr::null_mut()
 }
+
+// Keep the terminal lines in the final snapshot even if application output
+// filled the log. Account for each byte displaced, including a line break.
+fn append_exit(
+    bytes: &mut [u8; LOG_CAPACITY],
+    length: usize,
+    lost: usize,
+    status: i32,
+    expired: bool,
+) -> Result<(usize, usize), i32> {
+    let deadline = if expired {
+        "FAIL dev application deadline expired\n"
+    } else {
+        ""
+    };
+    let mut tail = LogBuffer::<96>::new();
+    writeln!(tail, "{deadline}INFO dev main exit status={status}").map_err(|_| -22)?;
+    if tail.lost != 0 {
+        return Err(-75);
+    }
+    let mut kept = length.min(bytes.len() - tail.len);
+    let end = kept + tail.len;
+    bytes[kept..end].copy_from_slice(&tail.bytes[..tail.len]);
+    if kept < length && kept > 0 && bytes[kept - 1] != b'\n' {
+        kept -= 1;
+        bytes[kept] = b'\n';
+    }
+    Ok((end, lost.saturating_add(length - kept)))
+}
+
 fn run_reporter(identity: &Identity) -> Result<(), i32> {
     let socket = connect(identity)?;
     let result = (|| {
@@ -602,6 +627,8 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
                 let started = now_ms();
                 if ready {
                     let status = STATUS.load(Ordering::Relaxed);
+                    let expired = DEADLINE_EXPIRED.load(Ordering::Relaxed);
+                    let (length, lost) = append_exit(&mut bytes, length, lost, status, expired)?;
                     report_step(14);
                     let mut final_segment = 4u32;
                     protocol::write_final_report(
@@ -609,7 +636,7 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
                         &bytes[..length],
                         lost,
                         LOST_CONTENTION.load(Ordering::Relaxed),
-                        status,
+                        if expired { DEADLINE_STATUS } else { status },
                         |part| {
                             let segment = final_segment;
                             final_segment = final_segment.wrapping_add(1);
