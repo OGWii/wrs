@@ -17,9 +17,10 @@ use alloc::alloc::{Layout, alloc_zeroed, dealloc};
 
 pub use ogc_video_sys as sys;
 pub use sys::{
-    Bool, GxrModeObj, PlatformClock, ViPositionCallback, ViRetraceCallback, VideoRegisterSnapshot,
-    VideoStandard, get_current_framebuffer, get_next_framebuffer, retrace_count,
-    retrace_period_ticks, ticks_to_microseconds, timer_clock_hz, video_standard_for_mode,
+    Bool, GxrModeObj, PlatformClock, ViPositionCallback, ViRetraceCallback, VideoHardwareProof,
+    VideoRegisterSnapshot, VideoStandard, get_current_framebuffer, get_next_framebuffer,
+    retrace_count, retrace_period_ticks, ticks_to_microseconds, timer_clock_hz,
+    video_standard_for_mode,
 };
 
 include!("console_font.rs");
@@ -595,14 +596,6 @@ pub fn snapshot() -> VideoSnapshot {
     }
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct VideoHardwareProof {
-    pub registers: VideoRegisterSnapshot,
-    pub control_register_matches: bool,
-    pub next_framebuffer_registers_match: bool,
-}
-
 /// Reads video state back from the hardware-facing sys layer.
 ///
 /// On Wii this reads VI registers directly through the target sys layer.
@@ -615,13 +608,7 @@ pub unsafe fn hardware_proof(
     rmode: *mut GxrModeObj,
     expected_next_framebuffer: *mut c_void,
 ) -> VideoHardwareProof {
-    VideoHardwareProof {
-        registers: sys::read_register_snapshot(),
-        control_register_matches: unsafe { sys::control_register_matches(rmode) } != 0,
-        next_framebuffer_registers_match: unsafe {
-            sys::framebuffer_registers_match(expected_next_framebuffer, rmode)
-        } != 0,
-    }
+    unsafe { sys::hardware_proof(rmode, expected_next_framebuffer) }
 }
 
 pub fn read_register_snapshot() -> VideoRegisterSnapshot {

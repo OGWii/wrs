@@ -67,6 +67,14 @@ pub struct VideoRegisterSnapshot {
     pub next_right_framebuffer: usize,
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct VideoHardwareProof {
+    pub registers: VideoRegisterSnapshot,
+    pub control_register_matches: bool,
+    pub next_framebuffer_registers_match: bool,
+}
+
 static VIDEO_BLACK: black_state::BlackState = black_state::BlackState::new();
 static LAST_CURRENT_TV_MODE: AtomicU32 = AtomicU32::new(0);
 static LAST_VIDEO_SCAN_MODE: AtomicU32 = AtomicU32::new(0);
@@ -726,7 +734,22 @@ pub fn timer_clock_hz() -> u64 {
     platform_timing::timer_clock_hz(PlatformClock::GameCube)
 }
 
+/// Sample both VI field addresses and the associated pointer caches at one retrace state.
 pub fn read_register_snapshot() -> VideoRegisterSnapshot {
+    capture_registers().0
+}
+
+fn capture_registers() -> (VideoRegisterSnapshot, usize) {
+    // Keep only the MMIO and pointer loads inside the critical section.
+    #[cfg(target_arch = "powerpc")]
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
+    (
+        read_registers_unlocked(),
+        LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire),
+    )
+}
+
+fn read_registers_unlocked() -> VideoRegisterSnapshot {
     unsafe {
         let current_framebuffer = LAST_FRAMEBUFFER.load(Ordering::Acquire);
         let next_framebuffer = LAST_NEXT_FRAMEBUFFER.load(Ordering::Acquire);
@@ -775,6 +798,30 @@ pub fn read_register_snapshot() -> VideoRegisterSnapshot {
     }
 }
 
+/// Compare both expectations with a single VI sample, not later retraces.
+///
+/// # Safety
+/// A non-null mode must point to an initialized mode object. A non-null
+/// framebuffer must identify a valid XFB for that mode.
+pub unsafe fn hardware_proof(rmode: *mut GxrModeObj, fb: *mut c_void) -> VideoHardwareProof {
+    let (registers, right) = capture_registers();
+    let mut proof = VideoHardwareProof {
+        registers,
+        ..VideoHardwareProof::default()
+    };
+    // SAFETY: The caller keeps a non-null mode readable for this call.
+    if let Some(mode) = unsafe { rmode.as_ref() } {
+        proof.control_register_matches = registers.control == expected_control_reg(mode);
+        if !fb.is_null() {
+            let [top, bottom, _, _] = encode_framebuffer_regs(fb as usize, right, mode);
+            proof.next_framebuffer_registers_match =
+                (registers.top_field_high, registers.top_field_low) == top
+                    && (registers.bottom_field_high, registers.bottom_field_low) == bottom;
+        }
+    }
+    proof
+}
+
 /// Checks whether the VI registers describe the supplied framebuffer and mode.
 ///
 /// # Safety
@@ -784,18 +831,7 @@ pub unsafe fn framebuffer_registers_match(fb: *mut c_void, rmode: *mut GxrModeOb
     if fb.is_null() || rmode.is_null() {
         return 0;
     }
-    let right = LAST_RIGHT_FRAMEBUFFER.load(Ordering::Acquire);
-    let [top, bottom, _, _] = unsafe { encode_framebuffer_regs(fb as usize, right, &*rmode) };
-    let observed = read_register_snapshot();
-    if observed.top_field_high == top.0
-        && observed.top_field_low == top.1
-        && observed.bottom_field_high == bottom.0
-        && observed.bottom_field_low == bottom.1
-    {
-        1
-    } else {
-        0
-    }
+    Bool::from(unsafe { hardware_proof(rmode, fb) }.next_framebuffer_registers_match)
 }
 
 /// Checks whether the VI control register matches a mode.
@@ -806,12 +842,7 @@ pub unsafe fn control_register_matches(rmode: *mut GxrModeObj) -> Bool {
     if rmode.is_null() {
         return 0;
     }
-    let expected = unsafe { expected_control_reg(&*rmode) };
-    if read_register_snapshot().control == expected {
-        1
-    } else {
-        0
-    }
+    Bool::from(unsafe { hardware_proof(rmode, core::ptr::null_mut()) }.control_register_matches)
 }
 
 pub fn init() {

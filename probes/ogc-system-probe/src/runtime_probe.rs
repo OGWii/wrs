@@ -8598,6 +8598,100 @@ fn probe_video_register_checks(logger: &mut ProbeLogger) {
 }
 
 #[cfg(feature = "dolphin-automation")]
+fn probe_video_snapshot_consistency(
+    logger: &mut ProbeLogger,
+    mode: *mut ogc_video::GxrModeObj,
+    original: *mut core::ffi::c_void,
+    other: *mut core::ffi::c_void,
+) {
+    use ogc_video as video;
+
+    // Keep blackout active while swapping the probe's two retained buffers.
+    unsafe extern "C" fn alternate(count: u32) {
+        if let Some([a, b]) = crate::probe_support::framebuffer_regions() {
+            let next = if count & 1 == 0 { a.start } else { b.start };
+            // SAFETY: The probe keeps both XFBs live for this entire callback.
+            unsafe { video::set_next_framebuffer(next as *mut core::ffi::c_void) };
+            video::flush();
+        }
+    }
+
+    let saved_pre = video::set_pre_retrace_callback(None);
+    let saved_post = video::set_post_retrace_callback(None);
+    let select = |fb| {
+        // SAFETY: This test uses the probe's two live, mode-sized XFBs.
+        unsafe { video::set_next_framebuffer(fb) };
+        video::flush();
+        video::wait_vsync_timeout_us(200_000)
+            && video::get_current_framebuffer() == fb
+            && unsafe { video::framebuffer_registers_match(fb, mode) }
+    };
+    video::set_black(true);
+    let first = select(original);
+    let a = video::read_register_snapshot();
+    let second = select(other);
+    let b = video::read_register_snapshot();
+    let field_words = |s: video::VideoRegisterSnapshot| {
+        [
+            s.top_field_high,
+            s.top_field_low,
+            s.bottom_field_high,
+            s.bottom_field_low,
+        ]
+    };
+    let mut torn = 0u32;
+    let mut contradictory = 0u32;
+    let mut seen = 0u8;
+    const RETRACES: u32 = 16;
+    let start = video::retrace_count();
+    let now = ogc_core::powerpc::read_timebase();
+    let limit = u64::from(video::timer_clock_hz());
+    video::set_pre_retrace_callback(Some(alternate));
+    while video::retrace_count().wrapping_sub(start) < RETRACES
+        && ogc_core::powerpc::read_timebase().wrapping_sub(now) < limit
+    {
+        // SAFETY: The mode and buffers outlive the retrace callback.
+        let proof = unsafe { video::hardware_proof(mode, original) };
+        if proof.registers == a {
+            seen |= 1;
+        } else if proof.registers == b {
+            seen |= 2;
+        } else {
+            torn += 1;
+        }
+        if !proof.control_register_matches
+            || proof.next_framebuffer_registers_match
+                != (field_words(proof.registers) == field_words(a))
+        {
+            contradictory += 1;
+        }
+    }
+    video::set_pre_retrace_callback(None);
+    let frames = video::retrace_count().wrapping_sub(start);
+    video::set_black(false);
+    let restored = select(original);
+    video::set_post_retrace_callback(saved_post);
+    video::set_pre_retrace_callback(saved_pre);
+    logger.note_u32("VI snapshot retraces", frames);
+    logger.note_u32("VI snapshot mixed fields", torn);
+    logger.note_u32("VI snapshot contradictory verdicts", contradictory);
+    logger.record(
+        "VI snapshot observes both buffers and restores display",
+        first
+            && second
+            && restored
+            && field_words(a) != field_words(b)
+            && seen == 3
+            && frames >= RETRACES,
+    );
+    logger.record("VI snapshot contains one retrace state", torn == 0);
+    logger.record(
+        "VI verdict agrees with recorded registers",
+        contradictory == 0,
+    );
+}
+
+#[cfg(feature = "dolphin-automation")]
 fn probe_video_framebuffer_updates(logger: &mut ProbeLogger) {
     use ogc_video as video;
     use ogc_video::sys as raw_video;
@@ -8624,6 +8718,7 @@ fn probe_video_framebuffer_updates(logger: &mut ProbeLogger) {
     } else {
         regions[0].start
     } as *mut core::ffi::c_void;
+    probe_video_snapshot_consistency(logger, mode, original, other);
     // SAFETY: Both framebuffers remain allocated for the complete probe.
     unsafe { raw_video::set_framebuffer(other) };
     let raw_immediate = unsafe { raw_video::framebuffer_registers_match(other, mode) == 1 };
