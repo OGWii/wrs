@@ -8921,6 +8921,8 @@ fn probe_video_console_init_ex(logger: &mut ProbeLogger) {
     unsafe extern "C" fn marker(_: u32) {
         TICKED.store(true, Ordering::Release);
     }
+    unsafe extern "C" fn pre_marker(_: u32) {}
+    let previous_pre = video::sys::set_pre_retrace_callback(Some(pre_marker));
     let installed_callback = video::set_post_retrace_callback(Some(marker));
     let reused_buffer = !first_buffer.is_null() && first_buffer == second_buffer;
     let direct = || unsafe {
@@ -8930,12 +8932,23 @@ fn probe_video_console_init_ex(logger: &mut ProbeLogger) {
     TICKED.store(false, Ordering::Release);
     let retraced = video::wait_vsync_timeout_us(250_000);
     let delivered = TICKED.load(Ordering::Acquire);
+    // Sample without unregistering either callback. A raw VI registration and
+    // a wrapper registration must be visible through the same snapshot.
+    let active_hooks = video::snapshot();
+    let pre_hook = video::set_pre_retrace_callback(previous_pre);
     let app_hook = video::set_post_retrace_callback(None);
+    let no_post = video::snapshot().post_retrace_callback == 0;
 
     // When the console still owns the slot, the opposite rule applies.
     let buffered = unsafe { video::console_init_ex(mode, 0, 0, 32, 32) }.is_ok();
     let reset = direct();
     let remaining = video::set_post_retrace_callback(previous_callback);
+    logger.record(
+        "Video snapshot sees raw VI and wrapper callbacks",
+        pre_hook.is_some_and(|cb| active_hooks.pre_retrace_callback == cb as usize)
+            && app_hook.is_some_and(|cb| active_hooks.post_retrace_callback == cb as usize),
+    );
+    logger.record("Video snapshot tracks post-retrace removal", no_post);
     logger.record("Video direct console observes a fresh retrace", retraced);
     logger.record(
         "Video direct console preserves application post-retrace delivery",

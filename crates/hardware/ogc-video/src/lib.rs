@@ -61,8 +61,6 @@ static LAST_NEXT_FIELD: AtomicU32 = AtomicU32::new(0);
 static LAST_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
 static LAST_NEXT_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
 static LAST_NEXT_RIGHT_FRAMEBUFFER: AtomicUsize = AtomicUsize::new(0);
-static PRE_RETRACE_CALLBACK_PTR: AtomicUsize = AtomicUsize::new(0);
-static POST_RETRACE_CALLBACK_PTR: AtomicUsize = AtomicUsize::new(0);
 #[cfg(not(target_arch = "powerpc"))]
 static HOST_VSYNC_COUNT: AtomicU32 = AtomicU32::new(0);
 static CONSOLE_BUFFER_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -454,7 +452,7 @@ pub fn wait_vsync() {
         let retrace_cnt = HOST_VSYNC_COUNT
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
-        if let Some(callback) = decode_callback(PRE_RETRACE_CALLBACK_PTR.load(Ordering::Acquire)) {
+        if let Some(callback) = sys::retrace_callbacks().0 {
             unsafe {
                 callback(retrace_cnt);
             }
@@ -465,7 +463,7 @@ pub fn wait_vsync() {
         }
         LAST_NEXT_FIELD.fetch_xor(1, Ordering::AcqRel);
         LAST_CURRENT_LINE.fetch_add(1, Ordering::AcqRel);
-        if let Some(callback) = decode_callback(POST_RETRACE_CALLBACK_PTR.load(Ordering::Acquire)) {
+        if let Some(callback) = sys::retrace_callbacks().1 {
             unsafe {
                 callback(retrace_cnt);
             }
@@ -557,49 +555,11 @@ pub fn get_video_scan_mode() -> u32 {
 }
 
 pub fn set_pre_retrace_callback(callback: ViRetraceCallback) -> ViRetraceCallback {
-    #[cfg(target_arch = "powerpc")]
-    {
-        sys::set_pre_retrace_callback(callback)
-    }
-    #[cfg(not(target_arch = "powerpc"))]
-    {
-        let previous =
-            PRE_RETRACE_CALLBACK_PTR.swap(callback.map_or(0, |cb| cb as usize), Ordering::AcqRel);
-        decode_callback(previous)
-    }
+    sys::set_pre_retrace_callback(callback)
 }
 
 pub fn set_post_retrace_callback(callback: ViRetraceCallback) -> ViRetraceCallback {
-    #[cfg(target_arch = "powerpc")]
-    {
-        sys::set_post_retrace_callback(callback)
-    }
-    #[cfg(not(target_arch = "powerpc"))]
-    {
-        let previous =
-            POST_RETRACE_CALLBACK_PTR.swap(callback.map_or(0, |cb| cb as usize), Ordering::AcqRel);
-        decode_callback(previous)
-    }
-}
-
-#[cfg(target_arch = "powerpc")]
-use sys::clear_post_retrace_callback_if;
-
-// Mirror the VI slot on the host, as in set_post_retrace_callback.
-#[cfg(not(target_arch = "powerpc"))]
-fn clear_post_retrace_callback_if(callback: unsafe extern "C" fn(u32)) -> bool {
-    POST_RETRACE_CALLBACK_PTR
-        .compare_exchange(callback as usize, 0, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-}
-
-#[cfg(not(target_arch = "powerpc"))]
-fn decode_callback(ptr: usize) -> ViRetraceCallback {
-    if ptr == 0 {
-        None
-    } else {
-        Some(unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(ptr) })
-    }
+    sys::set_post_retrace_callback(callback)
 }
 
 #[repr(C)]
@@ -619,6 +579,7 @@ pub struct VideoSnapshot {
 }
 
 pub fn snapshot() -> VideoSnapshot {
+    let (pre, post) = sys::retrace_callbacks();
     VideoSnapshot {
         black: VIDEO_BLACK.load(Ordering::Acquire),
         current_tv_mode: LAST_CURRENT_TV_MODE.load(Ordering::Acquire),
@@ -629,8 +590,8 @@ pub fn snapshot() -> VideoSnapshot {
         framebuffer: LAST_FRAMEBUFFER.load(Ordering::Acquire),
         next_framebuffer: LAST_NEXT_FRAMEBUFFER.load(Ordering::Acquire),
         next_right_framebuffer: LAST_NEXT_RIGHT_FRAMEBUFFER.load(Ordering::Acquire),
-        pre_retrace_callback: PRE_RETRACE_CALLBACK_PTR.load(Ordering::Acquire),
-        post_retrace_callback: POST_RETRACE_CALLBACK_PTR.load(Ordering::Acquire),
+        pre_retrace_callback: pre.map_or(0, |cb| cb as usize),
+        post_retrace_callback: post.map_or(0, |cb| cb as usize),
     }
 }
 
@@ -1077,7 +1038,7 @@ pub unsafe fn console_init_framebuffer(
         }
         let (width, height) =
             console_dimensions(&*rmode, con_x_origin, con_y_origin, con_width, con_height)?;
-        clear_post_retrace_callback_if(console_vipostcb);
+        sys::clear_post_retrace_callback_if(console_vipostcb);
         if !CONSOLE_BUFFER.is_null() {
             free_console_buffer(
                 CONSOLE_BUFFER.cast(),

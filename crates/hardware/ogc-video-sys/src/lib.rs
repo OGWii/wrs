@@ -1137,6 +1137,15 @@ pub fn clear_post_retrace_callback_if(callback: unsafe extern "C" fn(u32)) -> bo
         .is_ok()
 }
 
+/// Read the pre- and post-retrace slots without changing either registration.
+/// Each slot is sampled independently; the pair is not an atomic transaction.
+pub fn retrace_callbacks() -> (ViRetraceCallback, ViRetraceCallback) {
+    (
+        decode_callback(PRE_RETRACE_CALLBACK_PTR.load(Ordering::Acquire)),
+        decode_callback(POST_RETRACE_CALLBACK_PTR.load(Ordering::Acquire)),
+    )
+}
+
 pub fn have_component_cable() -> u32 {
     #[cfg(target_arch = "powerpc")]
     unsafe {
