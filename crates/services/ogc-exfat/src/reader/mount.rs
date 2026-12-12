@@ -5,7 +5,7 @@ use alloc::{vec, vec::Vec};
 use crate::Error;
 
 use super::{
-    directory::{Entry, Record, new_file_set, next_record, next_removal_record, valid_name},
+    directory::{Entry, Record, new_file_set, next_record, scan_record, valid_name},
     metadata::{MAX_UPCASE_BYTES, Upcase, check_bits},
     partition::{Mode, locate},
     stream::{Cursor, Data, Stream, WriteSector},
@@ -151,9 +151,8 @@ where
             let hash = self.upcase.hash(name.iter().copied());
             let mut walk = Directory::new(entry.stream);
             entry = loop {
-                let mut candidate = self.next_file(&mut walk, at_root)?.ok_or(Error::NotFound)?;
+                let candidate = self.next_file(&mut walk, at_root)?.ok_or(Error::NotFound)?;
                 if candidate.name_hash == hash && self.upcase.matches(&candidate.name, name) {
-                    candidate.parent = entry.stream;
                     break candidate;
                 }
             };
@@ -180,20 +179,11 @@ where
         at_root: bool,
         removing: bool,
     ) -> Result<Option<Entry>, Error> {
-        while let Some(record) = walk.next_with_policy(&mut self.data, removing, at_root)? {
-            match record {
-                Record::File(mut entry) => {
-                    if self.upcase.hash(entry.name.iter().copied()) != entry.name_hash {
-                        return Err(Error::Corrupt);
-                    }
-                    entry.parent = walk.stream;
-                    let entry_bytes = (u64::from(entry.secondary_count) + 1) * 32;
-                    entry.entry_offset =
-                        walk.offset.checked_sub(entry_bytes).ok_or(Error::Corrupt)?;
-                    return Ok(Some(entry));
-                }
-                _ if at_root => continue,
-                _ => return Err(Error::Corrupt),
+        while let Some(record) =
+            walk.next_with_policy(&mut self.data, removing, at_root, Some(&self.upcase))?
+        {
+            if let Record::File(entry) = record {
+                return Ok(Some(entry));
             }
         }
         Ok(None)
@@ -836,7 +826,8 @@ impl Directory {
         R: FnMut(u64, &mut [u8]) -> Result<(), Error>,
         W: FnMut(u64, &[u8]) -> Result<(), Error>,
     {
-        self.next_with_policy(data, false, true)
+        // Root discovery precedes loading the volume's up-case table.
+        self.next_with_policy(data, false, true, None)
     }
 
     fn next_with_policy<R, W>(
@@ -844,6 +835,7 @@ impl Directory {
         data: &mut Data<R, W>,
         removing: bool,
         at_root: bool,
+        upcase: Option<&Upcase>,
     ) -> Result<Option<Record>, Error>
     where
         R: FnMut(u64, &mut [u8]) -> Result<(), Error>,
@@ -865,11 +857,15 @@ impl Directory {
             offset += slot.len() as u64;
             Ok(Some(slot))
         };
-        let record = if removing {
-            next_removal_record(&mut read_slot, at_root)?
-        } else {
-            next_record(&mut read_slot)?
-        };
+        let mut record = scan_record(&mut read_slot, removing, at_root)?;
+        if let (Some(Record::File(entry)), Some(table)) = (&mut record, upcase) {
+            if table.hash(entry.name.iter().copied()) != entry.name_hash {
+                return Err(Error::Corrupt);
+            }
+            entry.parent = self.stream;
+            let entry_bytes = (u64::from(entry.secondary_count) + 1) * 32;
+            entry.entry_offset = offset.checked_sub(entry_bytes).ok_or(Error::Corrupt)?;
+        }
         self.cursor = cursor;
         self.offset = if record.is_some() {
             offset
@@ -1055,6 +1051,40 @@ pub(crate) mod tests {
         assert_eq!(volume.write_handle(&mut f, b"x"), Err(write_error));
         assert_eq!(volume.sync_handle(&f), Err(Error::Dirty));
         assert_eq!(volume.write_handle(&mut f, b"x"), Err(Error::Dirty));
+    }
+
+    #[test]
+    fn subdirectory_metadata_and_name_errors_are_not_end_of_directory() {
+        // Each invalid record is directly before the end marker. A failed scan
+        // must not consume the record, including failures after set decoding.
+        let results = [0x81, 0x82, 0x83, 0x85].map(|kind| {
+            let mut sectors = app_delete_fixture(0, false).take();
+            let root = sectors[56];
+            sectors[60].fill(0);
+            match kind {
+                0x81 => sectors[60][..32].copy_from_slice(&root[..32]),
+                0x82 => sectors[60][..32].copy_from_slice(&root[32..64]),
+                0x83 => sectors[60][..4].copy_from_slice(&[0x83, 1, b'L', 0]),
+                _ => {
+                    // Checksum-valid set, but the wrong upcased name hash for "x".
+                    let set = new_file_set(&[u16::from(b'x')], 0).unwrap();
+                    sectors[60][..set.len()].copy_from_slice(&set);
+                }
+            }
+            let mut volume = crate::Volume::mount_with_reader(4096, 512, move |lba, count, out| {
+                assert_eq!(count, 1);
+                out.copy_from_slice(&sectors[lba as usize]);
+                Ok(())
+            })
+            .unwrap();
+            let mut dir = volume.open_dir_handle("/apps").unwrap();
+            [0; 2].map(|_| {
+                volume
+                    .next_dir_handle(&mut dir)
+                    .map(|entry| entry.is_some())
+            })
+        });
+        assert_eq!(results, [[Err(Error::Corrupt); 2]; 4]);
     }
 
     #[test]

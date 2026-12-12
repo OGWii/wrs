@@ -42,15 +42,8 @@ pub(crate) fn next_record(
     scan_record(read, false, true)
 }
 
-/// A delete preflight must not silently skip an unknown in-use record.
-pub(crate) fn next_removal_record(
-    read: &mut impl FnMut() -> Result<Option<Slot>, Error>,
-    at_root: bool,
-) -> Result<Option<Record>, Error> {
-    scan_record(read, true, at_root)
-}
-
-fn scan_record(
+/// Root metadata is invalid below root. Removal also rejects unknown active records.
+pub(crate) fn scan_record(
     read: &mut impl FnMut() -> Result<Option<Slot>, Error>,
     strict: bool,
     at_root: bool,
@@ -59,13 +52,13 @@ fn scan_record(
         let record = match entry[0] {
             0 => return Ok(None),
             1..=0x7f => continue,
-            0x81 => {
+            0x81 if at_root => {
                 if entry[1] & 1 != 0 {
                     return Err(Error::Corrupt);
                 }
                 Record::Bitmap(metadata_stream(&entry))
             }
-            0x82 => Record::Upcase(metadata_stream(&entry), le32(&entry, 4)),
+            0x82 if at_root => Record::Upcase(metadata_stream(&entry), le32(&entry, 4)),
             0x83 if entry[1] <= 11 && at_root => continue,
             0x85 => Record::File(file_entry(entry, read)?),
             0x83 | 0xa0..=0xbf if strict => return Err(Error::Unsupported),

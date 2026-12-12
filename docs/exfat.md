@@ -24,6 +24,11 @@ length, even when a shorter FAT fits before the same cluster heap. The
 backup volume flags and percent in use can be stale. A failed sector
 transfer is not a recoverable checksum error.
 
+A directory cursor rejects root-only allocation bitmap, up-case table and
+volume label entries inside a subdirectory. An entry error, including a
+name hash mismatch, does not advance the cursor past the invalid record.
+Only a successful end of directory returns `Ok(None)`.
+
 The experimental `Volume::mount_writable` rejects a dirty volume or one marked
 with media failures. It is not a general write-safety guarantee. The
 mount sets this flag before it changes file data or metadata. A successful
