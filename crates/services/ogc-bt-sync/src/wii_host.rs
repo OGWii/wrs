@@ -58,6 +58,11 @@ impl WiiHidHost {
         }
         if self.closing {
             d.stage = HostStage::Closing;
+            if let Some(result) = self.close.as_ref().and_then(|r| r.raw_result()).filter(|r| *r < 0) {
+                d.failed_stage = Some(HostStage::Closing);
+                d.failure = Some(Failure::Transport(result));
+                d.stage = HostStage::Failed;
+            }
         }
         d
     }
@@ -103,14 +108,18 @@ impl WiiHidHost {
         self.protocol.load_guest_link_key(address, key);
     }
     pub fn start(&mut self, now: u64) -> Result<()> {
-        if self.open.is_some() || self.adapter.is_some() {
-            return Ok(());
-        }
         if self.closing && !self.shutdown_complete() {
             return Err(Error::UnexpectedEvent);
         }
-        if self.close.as_ref().is_some_and(|r| !r.is_complete()) {
-            return Err(Error::UnexpectedEvent);
+        if self.open.is_some() || self.adapter.is_some() {
+            return Ok(());
+        }
+        if let Some(request) = self.close.as_ref() {
+            match request.raw_result() {
+                None => return Err(Error::UnexpectedEvent),
+                Some(code) if code < 0 => return Err(Error::Ipc(code)),
+                Some(_) => {}
+            }
         }
         self.close.take();
         self.closing = false;
@@ -245,15 +254,12 @@ impl WiiHidHost {
     pub fn poll(&mut self, now: u64) {
         if self.closing {
             self.submit_close();
-            if let Some(request) = self.close.as_ref() {
-                if let Some(result) = request.raw_result() {
-                    if result < 0 {
-                        self.protocol.fail_transport(result);
-                    }
-                    self.close.take();
-                } else if now >= self.close_deadline {
+            match crate::request::poll_close(&mut self.close, HciCommandRequest::raw_result) {
+                Some(result) if result < 0 => self.protocol.fail_transport(result),
+                None if self.close.is_some() && now >= self.close_deadline => {
                     self.protocol.fail_timeout();
                 }
+                _ => {}
             }
             return;
         }

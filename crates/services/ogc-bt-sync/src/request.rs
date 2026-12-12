@@ -68,9 +68,40 @@ impl TransferRequest {
     }
 }
 
+#[cfg(any(target_arch = "powerpc", test))]
+pub(crate) fn poll_close<T>(
+    request: &mut Option<T>,
+    read: impl FnOnce(&T) -> Option<i32>,
+) -> Option<i32> {
+    let result = read(request.as_ref()?)?;
+    // Success releases the descriptor. Retain a failed completion so
+    // repeated polling cannot turn a failure into permission to hand off.
+    if result >= 0 {
+        request.take();
+    }
+    Some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shutdown_keeps_failed_ios_close_pending_for_handoff() {
+        for status in [-37, 0] {
+            let state = Arc::new(TransferState::new());
+            let mut request = Some(TransferRequest { state: state.clone() });
+            assert_eq!(poll_close(&mut request, TransferRequest::raw_result), None);
+            assert!(request.is_some());
+            state.complete(status);
+            assert_eq!(poll_close(&mut request, TransferRequest::raw_result), Some(status));
+            assert_eq!(request.is_none(), status >= 0);
+            if status < 0 {
+                assert_eq!(poll_close(&mut request, TransferRequest::raw_result), Some(-37));
+                assert!(request.is_some());
+            }
+        }
+    }
+
     #[test]
     fn pending_and_immediate_completion_preserve_owned_data() {
         let state = Arc::new(TransferState::new());
