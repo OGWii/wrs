@@ -463,6 +463,18 @@ unsafe extern "C" fn watchdog_worker(_: *mut c_void) -> *mut c_void {
 fn checked(result: i32) -> Result<(), i32> {
     if result < 0 { Err(result) } else { Ok(()) }
 }
+
+// net_init can reuse a process-wide service or publish one to the application.
+// The reporter owns only its socket. Keep an earlier operation error on close.
+fn close_report_socket<T>(socket: i32, result: Result<T, i32>) -> Result<T, i32> {
+    let close = net::net_close(socket);
+    if close < 0 {
+        capture(format_args!("FAIL dev socket cleanup error={close}\n"));
+        return result.and(Err(close));
+    }
+    result
+}
+
 fn connect(identity: &Identity) -> Result<i32, i32> {
     // The development DOL boots directly, so initialize NWC24 and the IOS
     // socket service instead of assuming an HBC process already started them.
@@ -490,13 +502,7 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
     // Select the default TCP protocol for an IPv4 stream socket.
     let socket = net::net_socket(net::AF_INET, net::SOCK_STREAM, 0);
     OGC_DEV_REPORT_STEP_RESULT.store(socket, Ordering::Release);
-    if socket < 0 {
-        let deinit = net::net_deinit();
-        if deinit < 0 {
-            capture(format_args!("FAIL dev network cleanup error={deinit}\n"));
-        }
-        return Err(socket);
-    }
+    checked(socket)?;
     report_step(4);
     let result = (|| {
         let mut address = net::SockaddrIn {
@@ -522,15 +528,7 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
         Ok(())
     })();
     if let Err(error) = result {
-        let close = net::net_close(socket);
-        if close < 0 {
-            capture(format_args!("FAIL dev socket cleanup error={close}\n"));
-        }
-        let deinit = net::net_deinit();
-        if deinit < 0 {
-            capture(format_args!("FAIL dev network cleanup error={deinit}\n"));
-        }
-        return Err(error);
+        return close_report_socket(socket, Err(error));
     }
     report_step(11);
     Ok(socket)
@@ -650,11 +648,7 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
             pause();
         }
     })();
-    let close = net::net_close(socket);
-    if close < 0 {
-        capture(format_args!("FAIL dev socket cleanup error={close}\n"));
-    }
-    result.and(checked(close))
+    close_report_socket(socket, result)
 }
 
 fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
