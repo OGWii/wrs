@@ -479,18 +479,7 @@ pub fn soc_get_fd(fd: i32) -> i32 {
 }
 
 pub fn socket_release_fd(fd: i32) -> i32 {
-    let _guard = SOC_LOCK.lock();
-    let Some(raw_socket) = socket_lookup(fd) else {
-        return SOCKET_ERROR;
-    };
-    let ret = sys::net_close(raw_socket);
-    if ret < 0 {
-        SOCKET_ERROR
-    } else {
-        let released = socket_release(fd);
-        debug_assert_eq!(released, Some(raw_socket));
-        0
-    }
+    close(fd)
 }
 
 /// # Safety
@@ -816,13 +805,23 @@ pub fn poll_raw_slice(fds: &mut [PollSd], timeout: i32) -> i32 {
 }
 
 pub fn close(s: i32) -> i32 {
+    if close_status(s) < 0 { SOCKET_ERROR } else { 0 }
+}
+
+/// Close a socket and preserve the signed backend error. A failed close
+/// retains the slot so that soc_exit can still account for its owner.
+pub fn close_status(s: i32) -> i32 {
+    close_with(s, sys::net_close)
+}
+
+fn close_with(s: i32, backend: impl FnOnce(i32) -> i32) -> i32 {
     let _guard = SOC_LOCK.lock();
     let Some(raw_socket) = socket_lookup(s) else {
         return SOCKET_ERROR;
     };
-    let ret = sys::net_close(raw_socket);
+    let ret = backend(raw_socket);
     if ret < 0 {
-        SOCKET_ERROR
+        ret
     } else {
         let released = socket_release(s);
         debug_assert_eq!(released, Some(raw_socket));
@@ -1431,6 +1430,19 @@ mod tests {
         assert!(fds.iter().all(|fd| fd.revents == 0));
 
         assert_eq!(soc_exit(), 0);
+    }
+
+    #[test]
+    fn failed_close_reports_backend_status_and_keeps_ownership() {
+        let _guard = test_guard();
+        assert_eq!(soc_init(), 0);
+        let fd = socket(AF_INET, SOCK_DGRAM, 0);
+        assert!(fd >= 0);
+        let raw = socket_raw_fd(fd).unwrap();
+        assert_eq!(close_with(fd, |actual| { assert_eq!(actual, raw); -37 }), -37);
+        assert_eq!(socket_raw_fd(fd), Some(raw));
+        assert_eq!(soc_exit(), 0);
+        assert_eq!(socket_raw_fd(fd), None);
     }
 
     #[test]
