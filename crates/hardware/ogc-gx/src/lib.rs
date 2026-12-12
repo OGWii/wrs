@@ -3662,6 +3662,13 @@ fn copy_control_word(clear: bool, y_scale: u16) -> u32 {
         | (u32::from(clear) << 11)
 }
 
+// Only persistent frame setup uses this path. Temporary clear and texture
+// overrides must not replace the shadow words restored after a copy.
+fn write_frame_bp(shadow: &AtomicU32, word: u32) {
+    shadow.store(word, Ordering::Relaxed);
+    write_bp_word(word);
+}
+
 /// Configure a basic RGB8/Z24 display copy for HBC-style 2D rendering.
 ///
 /// This emits GX FIFO commands. It does not select or configure a VI mode and it does not create
@@ -3709,17 +3716,17 @@ pub unsafe fn configure_frame_with_progress(
     }
     progress("GX SCISSOR OFFSET DONE");
 
-    if let Some(words) = copy_source_words(config.width, config.efb_height) {
-        load_bp_reg(GX_BP_COPY_SRC, words[0] & 0x00ff_ffff);
-        load_bp_reg(GX_BP_COPY_SIZE, words[1] & 0x00ff_ffff);
+    if let Some([tl, wh]) = copy_source_words(config.width, config.efb_height) {
+        write_frame_bp(&GX_DISP_COPY_TL, tl);
+        write_frame_bp(&GX_DISP_COPY_WH, wh);
     }
     progress("GX COPY SOURCE DONE");
 
-    load_bp_reg(GX_BP_COPY_DEST, copy_dest_word(config.width) & 0x00ff_ffff);
+    write_frame_bp(&GX_DISP_COPY_DST, copy_dest_word(config.width));
     progress("GX COPY DEST DONE");
 
     if let Some(y_scale) = copy_y_scale(config.efb_height, config.xfb_height) {
-        load_bp_reg(GX_BP_COPY_Y_SCALE, u32::from(y_scale));
+        apply_disp_copy_y_scale(u32::from(y_scale));
     }
     progress("GX COPY SCALE DONE");
 
@@ -3732,12 +3739,15 @@ pub unsafe fn configure_frame_with_progress(
     progress("GX COPY FILTER DONE");
 
     // Match GX_Init's GX_SetZCompLoc(GX_TRUE), including the early-Z control bit.
-    load_bp_reg(GX_BP_PIXEL_ENGINE, 0x40);
+    write_frame_bp(&GX_PE_CONTROL, (u32::from(GX_BP_PIXEL_ENGINE) << 24) | 0x40);
     progress("GX PIXEL ENGINE DONE");
 
     // Match GX_Init's GX_SetZMode(GX_ENABLE, GX_LEQUAL, GX_TRUE) baseline.
-    load_bp_reg(GX_BP_Z_MODE, 0x17);
-    load_bp_reg(GX_BP_COLOR_MODE, 0x1c);
+    unsafe { set_z_mode(GX_ENABLE, GX_LEQUAL, GX_TRUE) };
+    write_frame_bp(
+        &GX_PE_COLOR_MODE0,
+        (u32::from(GX_BP_COLOR_MODE) << 24) | 0x1c,
+    );
     progress("GX DEPTH AND COLOR MODE DONE");
 
     // Match GX_SetFieldMask(GX_ENABLE, GX_ENABLE). The display copy uses
@@ -3853,14 +3863,18 @@ pub unsafe fn set_disp_copy_y_scale(yscale: f32) -> u32 {
         return 0;
     }
     let y_scale = ((256.0 / yscale) as u32) & 0x1ff;
+    apply_disp_copy_y_scale(y_scale);
+    let height = ((GX_DISP_COPY_WH.load(Ordering::Relaxed) >> 10) & 0x3ff) as u16 + 1;
+    num_xfb_lines(height, y_scale)
+}
+
+fn apply_disp_copy_y_scale(y_scale: u32) {
     load_bp_reg(GX_BP_COPY_Y_SCALE, y_scale);
     let current = GX_DISP_COPY_CONTROL.load(Ordering::Relaxed);
     GX_DISP_COPY_CONTROL.store(
         update_bits(current, 0x400, scale_enable_bit(y_scale)),
         Ordering::Relaxed,
     );
-    let height = ((GX_DISP_COPY_WH.load(Ordering::Relaxed) >> 10) & 0x3ff) as u16 + 1;
-    num_xfb_lines(height, y_scale)
 }
 
 /// # Safety

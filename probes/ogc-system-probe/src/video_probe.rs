@@ -238,6 +238,7 @@ pub fn run_gx_api_probe(logger: &mut ProbeLogger) {
     probe_texture_sizes(logger);
     probe_texture_field_vectors(logger);
     probe_tpl_file_backing(logger);
+    probe_frame_shadow_reconfiguration(logger, rmode);
     logger.summary();
 }
 
@@ -4557,7 +4558,7 @@ fn probe_unsigned_texture_commands(logger: &mut ProbeLogger) {
 }
 
 fn check_gx_bp_words(words: &[u32], emit: impl FnOnce()) -> bool {
-    let mut expected = [0; 30];
+    let mut expected = [0; 55];
     if words.len() > expected.len() / 5 {
         return false;
     }
@@ -4572,6 +4573,76 @@ fn check_gx_bp_words(words: &[u32], emit: impl FnOnce()) -> bool {
         bytes[1..].copy_from_slice(&word.to_be_bytes());
     }
     check_gx_command_bytes(&expected[..size], emit)
+}
+
+fn probe_frame_shadow_reconfiguration(logger: &mut ProbeLogger, rmode: *mut video::GxrModeObj) {
+    use ogc_gx as gx;
+
+    logger.report_step("GX display frame shadow state");
+    // SAFETY: init_display provides a live mode and two retained XFBs.
+    let (buffer, mode) = unsafe { (DRAW_FRAMEBUFFER, &*rmode) };
+    let Some(config) = gx::FrameConfig::new(buffer, 320, 240, 240)
+        .filter(|_| mode.fb_width >= 320 && mode.xfb_height >= 240)
+    else {
+        logger.record("GX frame shadow fixture valid", false);
+        return;
+    };
+    // SAFETY: This probe has exclusive FIFO ownership. Seed a previous copy
+    // and a 2D pass, then configure the new frame without legacy setters.
+    unsafe {
+        gx::set_disp_copy_src(0, 0, 640, 480);
+        gx::set_disp_copy_dst(640, 480);
+        gx::set_disp_copy_y_scale(0.75);
+        gx::set_copy_clamp(3);
+        gx::set_disp_copy_gamma(0);
+        gx::set_disp_copy_frame2_field(0);
+        gx::set_z_mode(0, gx::GX_ALWAYS, 0);
+        gx::set_color_update(0);
+        gx::set_z_comp_loc(0);
+        gx::configure_frame(config);
+    }
+    // Capture actual BP words in guarded display lists, not pixel colors.
+    let addr = 0x4b00_0000 | (((buffer as u32) >> 5) & 0x00ff_ffff);
+    let [source, size, stride, dest] = [0x4900_0000, 0x4a03_bd3f, 0x4d00_0014, addr];
+    let copy = check_gx_bp_words(&[source, size, stride, dest, 0x5200_4003], || unsafe {
+        gx::copy_disp(buffer, 0)
+    });
+    let clear = check_gx_bp_words(
+        &[
+            0x4000_001f,
+            0x4100_001c,
+            0x4300_0000,
+            source,
+            size,
+            stride,
+            dest,
+            0x5200_4803,
+            0x4000_0017,
+            0x4100_001c,
+            0x4300_0040,
+        ],
+        || unsafe { gx::copy_display(config, true) },
+    );
+    let mut lines = 0;
+    let scaled = check_gx_bp_words(&[0x4e00_0100], || unsafe {
+        lines = gx::set_disp_copy_y_scale(1.0);
+    });
+    logger.record("GX reconfigured display geometry and scale bit", copy);
+    logger.record(
+        "GX reconfigured height controls unity scale",
+        scaled && lines == 240,
+    );
+    logger.record("GX clearing copy restores configured Z color and PE", clear);
+    // Submit the same clearing copy for real, with a bounded completion fence.
+    // The non-displayed destination and FIFO remain live through probe exit.
+    let completed = unsafe {
+        gx::copy_display(config, true);
+        gx::finish_frame_and_wait()
+    };
+    logger.record(
+        "GX reconfigured frame completes on the live FIFO",
+        completed,
+    );
 }
 
 fn probe_copy_scale_vectors(logger: &mut ProbeLogger) {
