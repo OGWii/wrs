@@ -2897,7 +2897,12 @@ unsafe fn configure_2d_state(projection: &Mtx44, textured: bool) {
         load_bp_reg(GX_BP_TEV_ORDER, tev_order);
         load_xf_regs(0x103f, &[TEXTURE_GENERATOR_COUNT]);
         load_xf_regs(POST_IDENTITY_ADDRESS, &position_identity);
+        // These direct XF loads supersede only TEX0 and COLOR0A0. Keep
+        // their shadows current so the final flush cannot replay older state.
         let texgen = textured_texgen_words();
+        GX_TEX_COORD_GEN[0].store(texgen[0], Ordering::Relaxed);
+        GX_TEX_COORD_GEN2[0].store(texgen[1], Ordering::Relaxed);
+        GX_TEXGEN_DIRTY_MASK.fetch_and(!1, Ordering::Relaxed);
         load_xf_regs(0x1040, &texgen[..1]);
         load_xf_regs(0x1050, &texgen[1..]);
         for (index, word) in identity_swap_words().into_iter().enumerate() {
@@ -2913,8 +2918,12 @@ unsafe fn configure_2d_state(projection: &Mtx44, textured: bool) {
         GX_TEV_ALPHA_ENV[0].store(tev[1], Ordering::Relaxed);
         load_bp_reg(0xc0, tev[0] & 0x00ff_ffff);
         load_bp_reg(0xc1, tev[1] & 0x00ff_ffff);
-        load_xf_regs(0x100e, &[solid_channel_control()]);
-        load_xf_regs(0x1010, &[solid_channel_control()]);
+        let channel = solid_channel_control();
+        GX_CHAN_CONTROL[0].store(channel, Ordering::Relaxed);
+        GX_CHAN_CONTROL[2].store(channel, Ordering::Relaxed);
+        GX_CHAN_CONTROL_DIRTY.fetch_and(!0x5, Ordering::Relaxed);
+        load_xf_regs(0x100e, &[channel]);
+        load_xf_regs(0x1010, &[channel]);
         load_bp_reg(0xf3, 0x003f_0000); // GX_ALWAYS, GX_AOP_AND, GX_ALWAYS
         let blend = solid_blend_mode();
         GX_PE_COLOR_MODE0.store(

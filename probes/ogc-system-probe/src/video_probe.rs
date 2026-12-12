@@ -4575,6 +4575,71 @@ fn check_gx_bp_words(words: &[u32], emit: impl FnOnce()) -> bool {
     check_gx_command_bytes(&expected[..size], emit)
 }
 
+fn probe_2d_setup_overrides(logger: &mut ProbeLogger, projection: &ogc_gx::Mtx44) {
+    use ogc_gx as gx;
+
+    #[repr(align(32))]
+    struct Commands([u8; 1056]);
+    let mut channels = true;
+    let mut texture = true;
+    let mut other_slots = true;
+    for textured in [false, true] {
+        let mut bytes = Commands([0xa5; 1056]);
+        // SAFETY: The probe owns GX. Capture both the deferred updates and
+        // the setup flush, with a final 32-byte guard. Never replay this list.
+        unsafe {
+            gx::begin_disp_list(bytes.0.as_mut_ptr().cast(), 1024);
+            for channel in [gx::GX_COLOR0A0, gx::GX_COLOR1A1] {
+                gx::set_chan_ctrl(
+                    i32::from(channel),
+                    1,
+                    1,
+                    1,
+                    0xa5,
+                    gx::GX_DF_CLAMP,
+                    gx::GX_AF_SPOT,
+                );
+            }
+            for coord in [0, 1] {
+                gx::set_tex_coord_gen2(
+                    coord,
+                    gx::GX_TG_SRTG,
+                    gx::GX_TG_COLOR1,
+                    gx::GX_IDENTITY,
+                    1,
+                    gx::GX_DTTMTX0 + 5,
+                );
+            }
+            if textured {
+                gx::configure_textured_2d(projection);
+            } else {
+                gx::configure_solid_2d(projection);
+            }
+        }
+        let size = gx::end_disp_list() as usize;
+        if size == 0 || size > 1024 || bytes.0[size..].iter().any(|&b| b != 0xa5) {
+            logger.record("GX 2D setup capture size and guard", false);
+            return;
+        }
+        // Exactly one single-word load per checked XF register. A stale
+        // deferred update would append another load after the right value.
+        let once = |reg, value: u32| {
+            bytes.0[..size]
+                .windows(9)
+                .filter(|w| w[..5] == [0x10, 0, 0, 0x10, reg])
+                .map(|w| &w[5..])
+                .eq(core::iter::once(&value.to_be_bytes()[..]))
+        };
+        channels &= once(0x0e, 1) && once(0x10, 1);
+        texture &= once(0x40, 0x280) && once(0x50, 0x3d);
+        other_slots &=
+            once(0x0f, 0x5757) && once(0x11, 0x5757) && once(0x41, 0x130) && once(0x51, 0x105);
+    }
+    logger.record("GX 2D setup supersedes queued channel settings", channels);
+    logger.record("GX 2D setup supersedes queued TEX0 settings", texture);
+    logger.record("GX 2D setup retains other queued XF state", other_slots);
+}
+
 fn probe_frame_shadow_reconfiguration(logger: &mut ProbeLogger, rmode: *mut video::GxrModeObj) {
     use ogc_gx as gx;
 
@@ -4690,14 +4755,15 @@ fn probe_frame_shadow_reconfiguration(logger: &mut ProbeLogger, rmode: *mut vide
             },
         )
     };
+    let projection = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
     // SAFETY: We still own GX. Start with a known 2D generation word.
     unsafe {
-        gx::configure_solid_2d(&[
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ]);
+        gx::configure_solid_2d(&projection);
         gx::set_pixel_fmt(gx::GX_PF_RGB565_Z16, gx::GX_ZC_MID);
     }
     logger.record(
@@ -4710,10 +4776,14 @@ fn probe_frame_shadow_reconfiguration(logger: &mut ProbeLogger, rmode: *mut vide
         "GX RGB8 frame clears previous multisample mode",
         check_format(0x40, 0),
     );
+    let completed = unsafe { gx::finish_frame_and_wait() };
     logger.record(
         "GX RGB8 and multisample transition commands complete",
-        unsafe { gx::finish_frame_and_wait() },
+        completed,
     );
+    if completed {
+        probe_2d_setup_overrides(logger, &projection);
+    }
 }
 
 fn probe_copy_scale_vectors(logger: &mut ProbeLogger) {
