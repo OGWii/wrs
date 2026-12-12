@@ -33,6 +33,29 @@ static STATUS: AtomicI32 = AtomicI32::new(RUNNING);
 static FINISHING: AtomicBool = AtomicBool::new(false);
 static REPORT_DONE: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
+// Only begin() owns this transition. STARTED prevents re-entry, and
+// neither the reporter nor application threads exist during the sweep.
+#[cfg(any(not(gamecube), test))]
+static INHERITED_IOS_CLOSED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(not(gamecube), test))]
+pub(super) fn inherited_ios_closed() -> bool {
+    INHERITED_IOS_CLOSED.load(Ordering::Acquire)
+}
+
+#[cfg(not(gamecube))]
+fn close_inherited_ios() -> Result<(), i32> {
+    use ogc_ipc::FileCloseError::{Reply, Submission};
+
+    for fd in super::inherited_ios_descriptors() {
+        match fd.close_with_status() {
+            Ok(()) | Err(Reply(ogc_ipc::IPC_EINVAL)) => continue,
+            Err(Submission(_, rc) | Reply(rc)) => return Err(rc),
+        }
+    }
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 pub static OGC_DEV_STATE: AtomicU32 = AtomicU32::new(0);
 #[unsafe(no_mangle)]
@@ -259,8 +282,11 @@ unsafe fn begin(argc: i32, argv: *mut *mut u8) -> i32 {
     }
     // The normal system initializer is idempotent. Arm after its scheduler and
     // IPC setup, before entering application code. No Rust heap is required.
-    unsafe {
-        super::sys_init();
+    // SAFETY: Called from the runtime entry. A pre-initialized caller
+    // (including the network probe) can already own live IOS descriptors.
+    let owns_startup = unsafe { super::sys_init_once() };
+    if !owns_startup && !super::SYS_RUNTIME_INIT_COMPLETED.load(Ordering::Acquire) {
+        return -16;
     }
     OGC_DEV_ENTRY_STAGE.store(2, Ordering::Release);
     capture(format_args!("INFO dev system init returned\n"));
@@ -320,6 +346,17 @@ unsafe fn begin(argc: i32, argv: *mut *mut u8) -> i32 {
         identity.deadline_ms,
         STUB_SAVED.load(Ordering::Acquire)
     ));
+    // The watchdog must cover IOS close. The reporter must not acquire
+    // /dev/net/ip/top until inherited descriptors have been released.
+    #[cfg(not(gamecube))]
+    if let Err(error) = net_start::prepare_reporter_ios(
+        owns_startup && super::SYS_RUNTIME_IS_WII.load(Ordering::Acquire),
+        &INHERITED_IOS_CLOSED,
+        close_inherited_ios,
+    ) {
+        finish_report(error);
+        return error;
+    }
     let mut reporter = 0;
     let result = unsafe {
         lwp::create_thread(
@@ -333,8 +370,7 @@ unsafe fn begin(argc: i32, argv: *mut *mut u8) -> i32 {
     };
     if result != 0 || reporter == 0 {
         let error = if result != 0 { result } else { -1 };
-        OGC_DEV_REPORT_RESULT.store(error, Ordering::Release);
-        REPORT_DONE.store(true, Ordering::Release);
+        finish_report(error);
         return error;
     }
     OGC_DEV_ENTRY_STAGE.store(6, Ordering::Release);
@@ -538,11 +574,15 @@ fn write_all(socket: i32, mut bytes: &[u8], started: u64, segment: u32) -> Resul
     }
     Ok(())
 }
+fn finish_report(status: i32) {
+    OGC_DEV_REPORT_RESULT.store(status, Ordering::Release);
+    REPORT_DONE.store(true, Ordering::Release);
+}
+
 unsafe extern "C" fn report_worker(_: *mut c_void) -> *mut c_void {
     let identity = unsafe { (*IDENTITY.0.get()).expect("identity published before workers") };
     let result = run_reporter(&identity);
-    OGC_DEV_REPORT_RESULT.store(result.err().unwrap_or(0), Ordering::Release);
-    REPORT_DONE.store(true, Ordering::Release);
+    finish_report(result.err().unwrap_or(0));
     core::ptr::null_mut()
 }
 fn run_reporter(identity: &Identity) -> Result<(), i32> {

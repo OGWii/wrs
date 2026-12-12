@@ -1512,6 +1512,12 @@ pub fn _check_argv() {
 ///
 /// Matches the runtime entry ABI. The unreachable non-PowerPC fallback does not access any pointers.
 pub unsafe fn sys_init() {
+    // SAFETY: Forward the caller's startup contract.
+    unsafe { sys_init_once() };
+}
+
+/// Only the caller that started the runtime owns inherited IOS slots.
+unsafe fn sys_init_once() -> bool {
     unsafe {
         SYS_RUNTIME_INIT_CALLED.store(true, Ordering::Release);
         SYS_RUNTIME_FP_DISABLED_STAGE.store(0, Ordering::Release);
@@ -1520,7 +1526,7 @@ pub unsafe fn sys_init() {
         #[cfg(target_arch = "powerpc")]
         record_fp_disabled_stage(0);
         if SYS_RUNTIME_INIT_STARTED.swap(true, Ordering::AcqRel) {
-            return;
+            return false;
         }
 
         // The C libogc startup stores runtime state in C globals. This Rust
@@ -1651,6 +1657,7 @@ pub unsafe fn sys_init() {
         #[cfg(target_arch = "powerpc")]
         ogc_sys::enable_runtime_interrupts();
     }
+    true
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -2007,6 +2014,26 @@ fn finish_pre_main(result: i32, failed_stage: u32, completed: bool) -> i32 {
     result
 }
 
+// The loader may leave any of these IOS slots open. Once a new service
+// owns a slot, the same numerical descriptor is no longer inherited.
+#[cfg(any(not(gamecube), test))]
+fn inherited_ios_descriptors() -> impl Iterator<Item = ogc_ipc::FileDescriptor> {
+    (0..32).map(ogc_ipc::FileDescriptor::new)
+}
+
+#[cfg(any(not(gamecube), test))]
+fn close_inherited_ios_for_pre_main() {
+    #[cfg(ogc_dev)]
+    if dev::inherited_ios_closed() {
+        return;
+    }
+    // Preserve C libogc's best-effort sweep outside the development entry.
+    // Unused descriptors normally report an error.
+    for fd in inherited_ios_descriptors() {
+        let _ = fd.close();
+    }
+}
+
 #[cfg(any(not(gamecube), test))]
 fn sys_pre_main_with_operations(operations: &PreMainOperations) -> i32 {
     SYS_RUNTIME_PRE_MAIN_CALLED.store(true, Ordering::Release);
@@ -2014,13 +2041,8 @@ fn sys_pre_main_with_operations(operations: &PreMainOperations) -> i32 {
     SYS_RUNTIME_PRE_MAIN_FAILED_STAGE.store(0, Ordering::Release);
     SYS_RUNTIME_PRE_MAIN_RESULT.store(0, Ordering::Release);
 
-    // C libogc closes the inherited IOS descriptors before loading startup
-    // services. HBC can leave these descriptors open, so close them even
-    // though an unused descriptor is expected to report an error.
     report_pre_main_progress(0);
-    for fd in 0..32 {
-        let _ = ogc_ipc::FileDescriptor::new(fd).close();
-    }
+    close_inherited_ios_for_pre_main();
 
     report_pre_main_progress(1);
     let result = (operations.load_startup_ios)();

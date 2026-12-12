@@ -1,5 +1,23 @@
 //! Wait for shared network initialization without taking ownership from another client.
 
+#[cfg(any(not(gamecube), test))]
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Called by the exclusive development entry after watchdog arming.
+/// An existing runtime can own descriptors. Never mark it as swept.
+#[cfg(any(not(gamecube), test))]
+pub(crate) fn prepare_reporter_ios(
+    owns_wii_startup: bool,
+    closed: &AtomicBool,
+    sweep: impl FnOnce() -> Result<(), i32>,
+) -> Result<(), i32> {
+    if owns_wii_startup {
+        sweep()?;
+        closed.store(true, Ordering::Release);
+    }
+    Ok(())
+}
+
 const NET_INIT_RETRY: i32 = -11;
 const NET_INIT_ADMISSION_TIMEOUT_MS: u64 = 10_000;
 
@@ -29,6 +47,24 @@ pub(crate) fn wait_for_report_network(
 mod tests {
     use super::*;
     use core::cell::Cell;
+
+    #[test]
+    fn reporter_owns_only_a_completed_startup_sweep() {
+        let closed = AtomicBool::new(false);
+        assert_eq!(
+            prepare_reporter_ios(false, &closed, || panic!("live IOS")),
+            Ok(())
+        );
+        assert!(!closed.load(Ordering::Acquire));
+        assert_eq!(prepare_reporter_ios(true, &closed, || Err(-8)), Err(-8));
+        assert!(!closed.load(Ordering::Acquire));
+        let result = prepare_reporter_ios(true, &closed, || {
+            assert!(!closed.load(Ordering::Acquire));
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert!(closed.load(Ordering::Acquire));
+    }
 
     #[test]
     fn already_available_does_not_sleep() {
