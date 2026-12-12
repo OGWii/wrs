@@ -655,7 +655,8 @@ fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
     let started = now_ms();
     let mut acknowledgement = [0; protocol::FINAL_REPORT_ACK.len()];
     let mut received = 0;
-    while now_ms().wrapping_sub(started) < FINAL_REPORT_ACK_TIMEOUT_MS {
+    let in_time = || now_ms().wrapping_sub(started) < FINAL_REPORT_ACK_TIMEOUT_MS;
+    while in_time() {
         let mut descriptor = net::PollSd {
             socket,
             events: POLLIN as u32,
@@ -669,6 +670,10 @@ fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
         }
         checked(ready)?;
         if descriptor.revents & POLLIN as u32 != 0 {
+            // The synchronous IOS poll can finish after the deadline.
+            if !in_time() {
+                break;
+            }
             let remaining = acknowledgement.len() - received;
             // SAFETY: The destination covers the remaining acknowledgement
             // bytes, and the socket is live until the reporter closes it.
@@ -696,12 +701,14 @@ fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
             }
             received += count as usize;
             if received == acknowledgement.len() {
-                return if acknowledgement == protocol::FINAL_REPORT_ACK {
-                    Ok(())
-                } else {
-                    Err(-71)
-                };
+                if acknowledgement != protocol::FINAL_REPORT_ACK {
+                    return Err(-71);
+                }
+                return if in_time() { Ok(()) } else { Err(-110) };
             }
+            // A short read can leave more bytes queued. Poll again before
+            // backing off. Each such retry consumes at least one ACK byte.
+            continue;
         } else if descriptor.revents & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
             return Err(-32);
         }
