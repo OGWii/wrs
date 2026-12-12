@@ -477,17 +477,24 @@ fn video_retrace_tick() {
     let right_changed =
         right_framebuffer_to_latch(flushed, scan_mode, next_right, current_right).is_some();
     let address_write = flushed && FLUSHED_FRAMEBUFFER_DIRTY.swap(false, Ordering::AcqRel);
-    if mode_pending || address_write || left_changed || right_changed {
+    // VIDEO_Init clears the register change masks but retains the pointer
+    // caches. A later blank-only flush can therefore change currentFb
+    // without submitting any framebuffer registers.
+    if mode_pending || address_write {
         #[cfg(target_arch = "powerpc")]
         unsafe {
             let mode = &*core::ptr::addr_of!(DEFAULT_MODE);
             program_framebuffer_registers(next as *mut c_void, next_right as *mut c_void, mode);
         }
+        if mode_pending || right_changed {
+            LAST_RIGHT_FRAMEBUFFER.store(
+                if scan_mode == 3 { next_right } else { 0 },
+                Ordering::Release,
+            );
+        }
+    }
+    if left_changed {
         LAST_FRAMEBUFFER.store(next, Ordering::Release);
-        LAST_RIGHT_FRAMEBUFFER.store(
-            if scan_mode == 3 { next_right } else { 0 },
-            Ordering::Release,
-        );
     }
     if let Some(black) = black_update {
         unsafe {
@@ -696,6 +703,8 @@ pub fn get_next_framebuffer() -> *mut c_void {
     LAST_NEXT_FRAMEBUFFER.load(Ordering::Acquire) as *mut c_void
 }
 
+/// The pointer latched at retrace, not a readback of the VI address registers.
+/// Immediate writes and reinitialization can leave these values different.
 pub fn get_current_framebuffer() -> *mut c_void {
     LAST_FRAMEBUFFER.load(Ordering::Acquire) as *mut c_void
 }
@@ -1064,8 +1073,8 @@ fn retrace_wait_queue() -> lwp::LwpQueue {
 }
 
 // Call with VI interrupts excluded so a retrace cannot split staging.
-fn stage_framebuffer(fb: *mut c_void) {
-    CONFIGURED_FRAMEBUFFER.store(fb as usize, Ordering::Release);
+fn stage_framebuffer(slot: &AtomicUsize, fb: *mut c_void) {
+    slot.store(fb as usize, Ordering::Release);
     CONFIGURED_FRAMEBUFFER_DIRTY.store(true, Ordering::Release);
 }
 
@@ -1078,7 +1087,7 @@ fn stage_framebuffer(fb: *mut c_void) {
 pub unsafe fn set_framebuffer(fb: *mut c_void) {
     #[cfg(target_arch = "powerpc")]
     let _interrupt_guard = ogc_sys::InterruptGuard::new();
-    stage_framebuffer(fb);
+    stage_framebuffer(&CONFIGURED_FRAMEBUFFER, fb);
     #[cfg(target_arch = "powerpc")]
     unsafe {
         let current_mode = &*core::ptr::addr_of!(CONFIGURED_MODE);
@@ -1094,7 +1103,7 @@ pub unsafe fn set_framebuffer(fb: *mut c_void) {
 pub unsafe fn set_next_framebuffer(fb: *mut c_void) {
     #[cfg(target_arch = "powerpc")]
     let _interrupt_guard = ogc_sys::InterruptGuard::new();
-    stage_framebuffer(fb);
+    stage_framebuffer(&CONFIGURED_FRAMEBUFFER, fb);
 }
 
 /// Schedules the right-eye framebuffer address.
@@ -1102,7 +1111,10 @@ pub unsafe fn set_next_framebuffer(fb: *mut c_void) {
 /// # Safety
 /// A non-null `fb` must remain a valid framebuffer while VI may scan it out.
 pub unsafe fn set_next_right_framebuffer(fb: *mut c_void) {
-    LAST_NEXT_RIGHT_FRAMEBUFFER.store(fb as usize, Ordering::Release);
+    // C's right-eye setter also stages the paired address registers.
+    #[cfg(target_arch = "powerpc")]
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
+    stage_framebuffer(&LAST_NEXT_RIGHT_FRAMEBUFFER, fb);
 }
 
 pub fn set_pre_retrace_callback(callback: ViRetraceCallback) -> ViRetraceCallback {

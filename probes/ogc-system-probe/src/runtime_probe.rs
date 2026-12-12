@@ -8748,6 +8748,74 @@ fn probe_video_framebuffer_updates(logger: &mut ProbeLogger) {
         && copied.xfb_height == current.xfb_height
         && copied.vi_height == current.vi_height
         && copied.xfb_mode == current.xfb_mode;
+
+    // VIDEO_Init clears pending register writes, not currentFb / nextFb.
+    // Both XFBs remain allocated. Hold off retrace until after reinitialization,
+    // then check the actual VI register pairs separately from those getters.
+    let matches = |fb| unsafe { raw_video::framebuffer_registers_match(fb, mode) == 1 };
+    let reset = |publish: bool, immediate: bool| {
+        let saved_irq = ogc_irq::irq_disable();
+        let pre = raw_video::set_pre_retrace_callback(None);
+        let post = raw_video::set_post_retrace_callback(None);
+        if immediate {
+            unsafe { raw_video::set_framebuffer(other) };
+        }
+        let (shown, staged) = if immediate {
+            (other, original)
+        } else {
+            (original, other)
+        };
+        unsafe { raw_video::set_next_framebuffer(staged) };
+        if publish {
+            raw_video::flush();
+        }
+        let before = matches(shown) && !matches(staged);
+        raw_video::init();
+        let unchanged = matches(shown) && !matches(staged);
+        let retained = raw_video::get_current_framebuffer() == original
+            && raw_video::get_next_framebuffer() == if publish { staged } else { original };
+        raw_video::set_black(1);
+        raw_video::flush();
+        let published = raw_video::get_next_framebuffer() == staged
+            && raw_video::get_current_framebuffer() == original;
+        ogc_irq::irq_restore(saved_irq);
+        let latched = raw_video::wait_v_sync_timeout_us(100_000);
+        let unchanged_after = matches(shown) && !matches(staged);
+        let getters = retained && published && raw_video::get_current_framebuffer() == staged;
+
+        unsafe { raw_video::set_next_framebuffer(original) };
+        raw_video::set_black(0);
+        raw_video::flush();
+        let back =
+            raw_video::wait_v_sync_timeout_us(100_000) && matches(original) && original_latched();
+        raw_video::set_pre_retrace_callback(pre);
+        raw_video::set_post_retrace_callback(post);
+        (
+            before && unchanged && latched && back,
+            unchanged_after,
+            getters,
+        )
+    };
+    let staged = reset(false, false);
+    let published_reset = reset(true, false);
+    let immediate_reset = reset(true, true);
+    logger.record(
+        "VI reinit before, retraces and restores",
+        staged.0 && published_reset.0 && immediate_reset.0,
+    );
+    logger.record(
+        "VI reinit retains getter publication and latching",
+        staged.2 && published_reset.2 && immediate_reset.2,
+    );
+    logger.record("VI reinit drops staged B before blank-only flush", staged.1);
+    logger.record(
+        "VI reinit drops published B before blank-only flush",
+        published_reset.1,
+    );
+    logger.record(
+        "VI reinit leaves immediate B in hardware",
+        immediate_reset.1,
+    );
     logger.record("Video raw immediate framebuffer programs VI", raw_immediate);
     logger.record(
         "Video immediate preserves published getters",
