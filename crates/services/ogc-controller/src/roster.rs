@@ -105,16 +105,20 @@ impl ControllerRoster {
 
     /// Return true only if at least one Bluetooth selection was committed.
     pub fn try_apply_bluetooth_order(&mut self, order: Self) -> bool {
-        if !order
-            .slots
-            .iter()
-            .flatten()
-            .any(|p| is_bluetooth(p.id.source))
-        {
+        let mut next = self.begin_bluetooth_order();
+        // A disconnect can leave a hole before a live selection. Preserve
+        // the previewed number, never replacing an active wired reservation.
+        let mut committed = false;
+        for (seat, choice) in next.slots.iter_mut().zip(order.slots) {
+            if seat.is_none() && choice.is_some_and(|p| is_bluetooth(p.id.source)) {
+                *seat = choice;
+                committed = true;
+            }
+        }
+        if !committed {
             return false;
         }
-        let mut next = self.begin_bluetooth_order();
-        for p in order.slots.into_iter().chain(self.slots).flatten() {
+        for p in self.slots.into_iter().flatten() {
             if is_bluetooth(p.id.source) {
                 next.admit(p.id, p.kind);
             }
@@ -346,6 +350,34 @@ mod tests {
             assert_eq!(roster.slots()[slot].unwrap().id, usb.0);
             assert_eq!(roster.slots().iter().flatten().count(), 1);
         }
+    }
+
+    #[test]
+    fn apply_keeps_a_selected_player_beside_an_assigned_usb_pad_after_disconnect() {
+        let idle = Buttons::empty();
+        let chord = Buttons::X | Buttons::Y;
+        let mut usb = input(ControllerSource::UsbHid(3), 1, idle, idle);
+        usb.1.kind = ControllerKind::GenericUsbHid;
+        let first = input(ControllerSource::WiiBluetooth(0), 1, chord, chord);
+        let second = input(ControllerSource::WiiBluetooth(1), 1, chord, chord);
+        let mut snapshot = crate::ControllerSnapshot::empty();
+        snapshot.push_identified(usb.1, usb.0);
+        snapshot.assign_player(1, usb.1);
+        let mut roster = ControllerRoster::with_automatic_bluetooth();
+        roster.reserve_assigned_usb(&snapshot);
+        roster.sync_presence([first, second, usb].into_iter());
+        let mut order = roster.begin_bluetooth_order();
+        order.collect_bluetooth_order([first, second, usb].into_iter());
+        let live = [input(second.0.source, 1, idle, idle), usb];
+        roster.sync_presence(live.into_iter());
+        order.collect_bluetooth_order(live.into_iter());
+        let preview = *order.slots();
+        assert_eq!(
+            preview.map(|p| p.map(|p| p.id)),
+            [None, Some(usb.0), Some(second.0), None]
+        );
+        assert!(roster.try_apply_bluetooth_order(order));
+        assert_eq!(roster.slots(), &preview);
     }
 
     #[test]

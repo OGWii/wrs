@@ -60,9 +60,11 @@ Wii Remote 1+2, single Joy-Con SL+SR, or pad L+R. Wired GameCube ports stay
 fixed. The preview is separate from the committed roster and does not
 drive player lights or controller actions.
 
-Use `PlayerOrderAction` for Confirm, Back, and HOME. Apply uses the latest
-sampled roster; unselected connected controllers fill the remaining slots
-in their previous order. Back and HOME discard the preview. The app uses
+Use `PlayerOrderAction` for Confirm, Back, and HOME. Apply keeps each
+selected controller in the slot shown in the latest preview. For example,
+if P1 disconnects while a wired pad occupies P2, the player shown in P3
+stays in P3. Unselected connected controllers fill open slots in their
+previous order. Back and HOME discard the preview. The app uses
 the committed roster for player lights and gameplay routing. The order
 editor does not change WPAD channels, the controller manager's default
 player assignment, or saved Bluetooth pairings.

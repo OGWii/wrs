@@ -1382,6 +1382,40 @@ mod tests {
     }
 
     #[test]
+    fn apply_keeps_the_displayed_number_after_an_earlier_player_reconnects() {
+        let pad = |source, generation, keys| {
+            (
+                ControllerId { source, generation },
+                controller(source, keys, keys),
+            )
+        };
+        let idle = Buttons::empty();
+        let chord = Buttons::X | Buttons::Y;
+        let wired = pad(ControllerSource::GameCube(1), 1, idle);
+        let early = ControllerSource::WiiBluetooth(0);
+        let late = ControllerSource::WiiBluetooth(1);
+        let other = pad(ControllerSource::WiiBluetooth(2), 1, idle);
+        let mut dashboard = ControllerDashboard::default();
+        dashboard.open_panel();
+        dashboard.start_player_order();
+        let first = [wired, pad(early, 1, chord), pad(late, 1, chord), other];
+        dashboard.update_roster(first.into_iter(), false, false, false);
+        // The first player's new generation has not made a fresh claim.
+        let live = [wired, pad(early, 2, idle), pad(late, 1, idle), other];
+        dashboard.update_roster(live.into_iter(), false, false, false);
+        let ids = |slots: &[Option<RosterPlayer>; 4]| slots.map(|p| p.map(|p| p.id));
+        assert_eq!(
+            ids(dashboard.display_slots()),
+            [None, Some(wired.0), Some(live[2].0), None]
+        );
+        assert!(dashboard.commit_order(true, &ControllerSnapshot::empty()));
+        assert_eq!(
+            ids(dashboard.slots()),
+            [Some(live[1].0), Some(wired.0), Some(live[2].0), Some(other.0)]
+        );
+    }
+
+    #[test]
     fn order_commands_prioritize_home_and_cancel_over_apply() {
         use PlayerOrderAction::*;
         assert_eq!(PlayerOrderAction::from_keys([], false), Stay);
