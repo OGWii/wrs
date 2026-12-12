@@ -1102,9 +1102,18 @@ mod wii_backend {
 
         let total_len = len as usize;
         let first_block = total_len.min(MAX_RECV_BLOCK);
-        let mut message = match AlignedSocketBuffer::new(first_block) {
-            Ok(buffer) => buffer,
-            Err(error) => return error,
+        // The development reporter can receive its ACK before the app heap
+        // exists. Keep one aligned cache line live for synchronous short reads.
+        let mut inline = Aligned([0u8; 32]);
+        let mut heap;
+        let message = if first_block <= inline.0.len() {
+            &mut inline.0[..first_block]
+        } else {
+            heap = match AlignedSocketBuffer::new(first_block) {
+                Ok(buffer) => buffer,
+                Err(error) => return error,
+            };
+            heap.as_mut_slice(first_block)
         };
         let mut params = [s as u32, crate::ios_socket_flags::to_ios(flags)];
         let from_out = if from.is_null() || fromlen.is_null() {
@@ -1119,7 +1128,7 @@ mod wii_backend {
         let mut total = 0usize;
         loop {
             let block_len = (total_len - total).min(MAX_RECV_BLOCK);
-            let block = message.as_mut_slice(block_len);
+            let block = &mut message[..block_len];
             block.fill(0);
             let (received, address_length) =
                 ioctlv_recvfrom_block(block, &mut params, from_out);
