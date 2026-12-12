@@ -3740,6 +3740,7 @@ pub unsafe fn configure_frame_with_progress(
 
     // Match GX_Init's GX_SetZCompLoc(GX_TRUE), including the early-Z control bit.
     write_frame_bp(&GX_PE_CONTROL, (u32::from(GX_BP_PIXEL_ENGINE) << 24) | 0x40);
+    stage_pixel_sample_mode(GX_PF_RGB8_Z24, false);
     progress("GX PIXEL ENGINE DONE");
 
     // Match GX_Init's GX_SetZMode(GX_ENABLE, GX_LEQUAL, GX_TRUE) baseline.
@@ -6985,6 +6986,18 @@ pub unsafe fn set_alpha_update(enable: u8) {
     load_bp_reg((word >> 24) as u8, word & 0x00ff_ffff);
 }
 
+// GX_SetPixelFmt always schedules a generation write. Frame setup only
+// needs one when switching away from multisampling; keep pending work intact.
+fn stage_pixel_sample_mode(pix_fmt: u8, force_emit: bool) {
+    let current = GX_GEN_MODE.load(Ordering::Relaxed);
+    let sample = u32::from(pix_fmt == GX_PF_RGB565_Z16) << 9;
+    let updated = update_bits(current, 0x200, sample);
+    if force_emit || updated != current {
+        GX_GEN_MODE.store(updated, Ordering::Relaxed);
+        GX_GEN_MODE_DIRTY.store(true, Ordering::Release);
+    }
+}
+
 /// Configures EFB color/depth format. Invalid pixel formats are rejected
 /// rather than indexing beyond libogc's private mapping table.
 /// # Safety
@@ -7001,10 +7014,7 @@ pub unsafe fn set_pixel_fmt(pix_fmt: u8, z_fmt: u8) {
     GX_PE_CONTROL.store(control, Ordering::Relaxed);
     load_bp_reg((control >> 24) as u8, control & 0x00ff_ffff);
 
-    let ms_enable = u32::from(pix_fmt == GX_PF_RGB565_Z16);
-    let r#gen = GX_GEN_MODE.load(Ordering::Relaxed);
-    GX_GEN_MODE.store(update_bits(r#gen, 0x200, ms_enable << 9), Ordering::Relaxed);
-    GX_GEN_MODE_DIRTY.store(true, Ordering::Release);
+    stage_pixel_sample_mode(pix_fmt, true);
 
     if real_fmt == u32::from(GX_PF_Y8) {
         let yuv_fmt = pix_fmt.wrapping_sub(GX_PF_Y8);

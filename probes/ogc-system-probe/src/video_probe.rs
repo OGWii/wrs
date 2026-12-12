@@ -4673,6 +4673,47 @@ fn probe_frame_shadow_reconfiguration(logger: &mut ProbeLogger, rmode: *mut vide
         gx::finish_frame_and_wait()
     };
     logger.record("GX field transition commands complete", restored);
+    if !restored {
+        return;
+    }
+
+    // Changing the format must update both PE control and the deferred
+    // generation register. Re-emit each without changing its format bits.
+    let check_format = |pe, sample| {
+        check_gx_command_bytes(
+            &[0x61, 0x43, 0, 0, pe, 0x61, 0, 0, sample, 0x11, 0x90, 0, 0],
+            || unsafe {
+                gx::set_z_comp_loc(1);
+                gx::set_cull_mode(gx::GX_CULL_NONE);
+                gx::begin(gx::GX_TRIANGLES, 0, 0);
+                gx::end();
+            },
+        )
+    };
+    // SAFETY: We still own GX. Start with a known 2D generation word.
+    unsafe {
+        gx::configure_solid_2d(&[
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]);
+        gx::set_pixel_fmt(gx::GX_PF_RGB565_Z16, gx::GX_ZC_MID);
+    }
+    logger.record(
+        "GX multisample mode active before reconfiguration",
+        check_format(0x52, 2),
+    );
+    // SAFETY: Same retained XFB and exclusive FIFO as above.
+    unsafe { gx::configure_frame(config) };
+    logger.record(
+        "GX RGB8 frame clears previous multisample mode",
+        check_format(0x40, 0),
+    );
+    logger.record(
+        "GX RGB8 and multisample transition commands complete",
+        unsafe { gx::finish_frame_and_wait() },
+    );
 }
 
 fn probe_copy_scale_vectors(logger: &mut ProbeLogger) {
