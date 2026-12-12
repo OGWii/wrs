@@ -96,21 +96,28 @@ impl HomeOverlaySession {
 
     /// Run the overlay synchronously in the calling application's thread.
     /// A successful return means the menu closed normally; host failures are
-    /// returned and never converted into success.
+    /// returned and never converted into success. A failed run leaves the
+    /// session closed for a later retry. Display restoration is host-owned.
     pub fn run<H: OverlayLoopHost>(
         &mut self,
         host: &mut H,
     ) -> Result<(), HostFrameError<H::Error>> {
         self.open_programmatically()
             .map_err(HostFrameError::Control)?;
-        while self.is_open() {
-            let input = host.poll_overlay_input().map_err(HostFrameError::Host)?;
-            self.frame(host, &input)?;
-            if self.is_open() {
-                host.wait_overlay_frame().map_err(HostFrameError::Host)?;
+        let result = (|| {
+            while self.is_open() {
+                let input = host.poll_overlay_input().map_err(HostFrameError::Host)?;
+                self.frame(host, &input)?;
+                if self.is_open() {
+                    host.wait_overlay_frame().map_err(HostFrameError::Host)?;
+                }
             }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.ui.discard_session();
         }
-        Ok(())
+        result
     }
 
     /// Handle a controller frame and paint the overlay. Actions are completed
@@ -199,6 +206,7 @@ mod tests {
     struct FakeHost {
         events: alloc::vec::Vec<&'static str>,
         fail_action: bool,
+        fail_poll_once: bool,
         pixels: alloc::vec::Vec<u8>,
         text: FakeText,
     }
@@ -207,6 +215,7 @@ mod tests {
             Self {
                 events: alloc::vec::Vec::new(),
                 fail_action: false,
+                fail_poll_once: false,
                 pixels: alloc::vec![0; 320*240*4],
                 text: FakeText,
             }
@@ -238,6 +247,9 @@ mod tests {
     impl OverlayLoopHost for FakeHost {
         fn poll_overlay_input(&mut self) -> Result<OverlayInput, Self::Error> {
             self.events.push("poll");
+            if core::mem::take(&mut self.fail_poll_once) {
+                return Err("input unavailable");
+            }
             Ok(frame_with(&[Key::Back], &[]))
         }
         fn wait_overlay_frame(&mut self) -> Result<(), Self::Error> {
@@ -313,6 +325,17 @@ mod tests {
             }
         );
         assert!(session.is_open());
+    }
+
+    #[test]
+    fn synchronous_loop_can_retry_after_host_error() {
+        let mut session = HomeOverlaySession::default();
+        let mut host = FakeHost::new();
+        host.fail_poll_once = true;
+        assert_eq!(session.run(&mut host), Err(HostFrameError::Host("input unavailable")));
+        assert!(!session.is_open());
+        assert_eq!(session.run(&mut host), Ok(()));
+        assert!(!session.is_open());
     }
 
     #[test]

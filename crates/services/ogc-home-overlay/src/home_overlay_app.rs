@@ -346,6 +346,12 @@ impl AppHomeOverlay {
         self.open(false)
     }
 
+    // A synchronous host has unwound; no operation can still be completed.
+    // The next open initializes all other per-open state and keeps capabilities.
+    pub(crate) fn discard_session(&mut self) {
+        self.control = OverlayControl::default();
+    }
+
     pub fn count(&self) -> usize {
         match self.page {
             Page::Strip => 5,
