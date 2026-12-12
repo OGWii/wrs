@@ -439,6 +439,20 @@ pub fn exfat_is_mounted() -> bool {
     MOUNT.lock().is_some()
 }
 
+/// Read the cached exFAT state without waiting for the storage worker.
+/// No mount can exist before the first mutex initialization.
+pub fn try_exfat_is_online() -> Option<bool> {
+    if !MUTEX_READY.load(Ordering::Acquire) {
+        return Some(false);
+    }
+    let mutex = blockfs_mutex();
+    if lwp::mutex_try_lock(mutex) != lwp::LWP_SUCCESSFUL {
+        return None;
+    }
+    let slot = LockGuard { lock: &MOUNT, mutex };
+    Some(slot.as_ref().is_some_and(|mount| mount.online && mount.registered))
+}
+
 /// Cached state, without calling IOS on the UI thread.
 pub fn exfat_is_online() -> bool {
     MOUNT

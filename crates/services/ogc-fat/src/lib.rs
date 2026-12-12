@@ -2422,6 +2422,19 @@ pub fn media_generation(name: &CStr) -> Option<u32> {
         .map(|registered| registered.mount.lock().media_generation())
 }
 
+/// Read cached mount state without waiting for a transport operation.
+/// None means the monitor or another user owns the lock. Try next frame.
+pub fn try_is_mounted(name: &CStr) -> Option<bool> {
+    let Some(key) = normalize_lookup_name(name) else {
+        return Some(false);
+    };
+    let mounts = MOUNTS.try_lock()?;
+    let Some(registered) = mounts.get(&key) else {
+        return Some(false);
+    };
+    Some(registered.registered && registered.mount.try_lock()?.is_online())
+}
+
 pub fn is_mounted(name: &CStr) -> bool {
     let Some(key) = normalize_lookup_name(name) else {
         return false;
