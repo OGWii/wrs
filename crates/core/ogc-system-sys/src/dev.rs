@@ -258,6 +258,9 @@ pub unsafe extern "C" fn __ogc_dev_begin(argc: i32, argv: *mut *mut u8) -> i32 {
     let result = unsafe { begin(argc, argv) };
     OGC_DEV_ENTRY_RESULT.store(result, Ordering::Release);
     if result != 0 {
+        // No reporter was created. Publish the actual startup failure so
+        // exit does not wait for a worker that cannot run.
+        finish_report(result);
         capture(format_args!(
             "FAIL dev entry stage={} error={result}\n",
             OGC_DEV_ENTRY_STAGE.load(Ordering::Acquire)
@@ -356,7 +359,6 @@ unsafe fn begin(argc: i32, argv: *mut *mut u8) -> i32 {
         &INHERITED_IOS_CLOSED,
         close_inherited_ios,
     ) {
-        finish_report(error);
         return error;
     }
     let mut reporter = 0;
@@ -371,9 +373,7 @@ unsafe fn begin(argc: i32, argv: *mut *mut u8) -> i32 {
         )
     };
     if result != 0 || reporter == 0 {
-        let error = if result != 0 { result } else { -1 };
-        finish_report(error);
-        return error;
+        return if result != 0 { result } else { -1 };
     }
     OGC_DEV_ENTRY_STAGE.store(6, Ordering::Release);
     capture(format_args!("INFO dev application entry ready\n"));
