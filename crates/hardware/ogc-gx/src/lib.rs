@@ -3755,14 +3755,14 @@ pub unsafe fn configure_frame_with_progress(
     load_bp_reg(GX_BP_FIELD_MASK, 0x03);
     progress("GX FIELD MASK DONE");
 
-    // Match GX_SetFieldMode from HBC/libogc.
-    load_bp_reg(
-        0x22,
-        (u32::from(config.half_aspect_ratio) << 22) & 0x00ff_ffff,
-    );
-    load_bp_reg(0x0f, 0x00ff);
-    load_bp_reg(0x68, u32::from(config.field_rendering));
-    load_bp_reg(0x0f, 0x00ff);
+    // BP 0x22 also owns line and point dimensions. Use the stateful setter
+    // so both texture-state flushes carry the active indirect mask.
+    unsafe {
+        set_field_mode(
+            u8::from(config.field_rendering),
+            u8::from(config.half_aspect_ratio),
+        );
+    }
     progress("GX FRAME CONFIG DONE");
 }
 

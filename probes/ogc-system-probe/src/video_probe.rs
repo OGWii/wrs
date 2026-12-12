@@ -4643,6 +4643,36 @@ fn probe_frame_shadow_reconfiguration(logger: &mut ProbeLogger, rmode: *mut vide
         "GX reconfigured frame completes on the live FIFO",
         completed,
     );
+    if !completed {
+        return;
+    }
+
+    // Field aspect shares BP 0x22 with line/point dimensions. A subsequent
+    // line-width write must retain the just-configured aspect in either direction.
+    let check_aspect = |half: bool, expected| {
+        // SAFETY: This probe still owns GX and its allocated draw buffer.
+        unsafe {
+            gx::set_point_size(34, 5);
+            gx::set_field_mode(0, u8::from(!half));
+            gx::configure_frame(config.with_field_mode(half, half));
+        }
+        check_gx_bp_words(&[expected], || unsafe { gx::set_line_width(12, 3) })
+    };
+    logger.record(
+        "GX frame sets half aspect across line update",
+        check_aspect(true, 0x226b_220c),
+    );
+    logger.record(
+        "GX frame clears half aspect across line update",
+        check_aspect(false, 0x222b_220c),
+    );
+    // SAFETY: Restore the normal dimensions, and drain the live setup writes.
+    let restored = unsafe {
+        gx::set_line_width(6, 0);
+        gx::set_point_size(6, 0);
+        gx::finish_frame_and_wait()
+    };
+    logger.record("GX field transition commands complete", restored);
 }
 
 fn probe_copy_scale_vectors(logger: &mut ProbeLogger) {
