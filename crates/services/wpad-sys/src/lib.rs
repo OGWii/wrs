@@ -1334,7 +1334,20 @@ pub(crate) fn probe_expansion_type_for_wii(exp_type: i32) -> u32 {
     }
 }
 
-/// Installs caller-owned event buffers for a channel in the host-compat state.
+fn retire_event_bufs(chan: usize) {
+    // SAFETY: the application thread processes the final disconnect for this
+    // channel. Discard only the registration; never touch the caller's storage.
+    unsafe {
+        EVENT_BUFS[chan] = core::ptr::null_mut();
+        EVENT_BUF_COUNTS[chan] = 0;
+        EVENT_BUF_WRITE[chan] = 0;
+        EVENT_BUF_HEAD[chan] = 0;
+        EVENT_BUF_QUEUED[chan] = 0;
+    }
+}
+
+/// Installs a caller-owned event queue for a channel, including before connection.
+/// A completed Wii Remote disconnect retires it. A disconnect request alone does not.
 ///
 /// # Safety
 /// `bufs` must point to at least `cnt` writable `WpadData` entries when

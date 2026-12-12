@@ -432,8 +432,12 @@ impl ControllerSlot {
         }
     }
 
+    fn owns_wpad_channel(&self) -> bool {
+        self.active && self.kind == ControllerKind::WiiRemote
+    }
+
     fn is_wii_remote(&self) -> bool {
-        self.active && self.kind == ControllerKind::WiiRemote && !self.search_disconnect_pending
+        self.owns_wpad_channel() && !self.search_disconnect_pending
     }
 }
 
@@ -548,7 +552,7 @@ fn should_accept_connected_event(slot: &ControllerSlot) -> bool {
 }
 
 fn mark_search_disconnect(slot: &mut ControllerSlot) -> bool {
-    if slot.active && slot.kind == ControllerKind::WiiRemote {
+    if slot.owns_wpad_channel() {
         slot.search_disconnect_pending = true;
         true
     } else {
@@ -1994,6 +1998,16 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
     }
 }
 
+fn finish_hid_disconnect(slot: usize) {
+    // Search can hide a Remote before its final disconnect. Retire its queue
+    // before clear_slot notifies the caller, which may register a new one.
+    if with_slot(slot, ControllerSlot::owns_wpad_channel).unwrap_or(false) {
+        crate::retire_event_bufs(slot);
+    }
+    clear_slot(slot);
+    clear_hid_snapshot(slot);
+}
+
 fn clear_slot(slot_idx: usize) {
     cancel_idle_timer(slot_idx);
     DISCONNECT_REQUESTS.fetch_and(!(1 << slot_idx), Ordering::AcqRel);
@@ -2316,8 +2330,7 @@ fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -
                 return Err(WPAD_ERR_TRANSFER as i32);
             }
             enqueue_hid_disconnect(slot, reason)?;
-            clear_slot(slot);
-            clear_hid_snapshot(slot);
+            finish_hid_disconnect(slot);
         }
         bt::HidEvent::ChannelDisconnected { slot, channel } => {
             if slot >= bt::HID_SLOTS {
@@ -2337,8 +2350,7 @@ fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -
             })
             .unwrap_or(false);
             if all_closed {
-                clear_slot(slot);
-                clear_hid_snapshot(slot);
+                finish_hid_disconnect(slot);
             }
         }
         bt::HidEvent::HostSyncButton { held } => {
@@ -2705,13 +2717,17 @@ mod tests {
         assert!(mark_search_disconnect(&mut slot));
         assert!(slot.active);
         assert!(slot.search_disconnect_pending);
+        assert!(slot.owns_wpad_channel());
         assert!(!slot.is_wii_remote());
         assert!(!should_accept_connected_event(&slot));
-        assert!(!mark_search_disconnect(&mut ControllerSlot {
+        let mut generic = ControllerSlot {
             active: true,
             kind: super::ControllerKind::Generic,
             ..ControllerSlot::new()
-        }));
+        };
+        assert!(!mark_search_disconnect(&mut generic));
+        assert!(!generic.owns_wpad_channel());
+        assert!(!ControllerSlot::new().owns_wpad_channel());
     }
 
     #[test]

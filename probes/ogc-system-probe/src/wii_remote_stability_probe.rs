@@ -74,6 +74,20 @@ pub fn run(logger: &mut ProbeLogger) {
         init == 0 && format == 0,
     );
 
+    // One static writable slot stays valid for the entire guest. Never re-register it.
+    static mut SLOT: core::mem::MaybeUninit<wpad::WpadData> = core::mem::MaybeUninit::uninit();
+    let ptr = core::ptr::addr_of_mut!(SLOT).cast::<wpad::WpadData>();
+    // SAFETY: the aligned static slot outlives every scan and both transitions.
+    let registered = unsafe { wpad::set_event_bufs(wpad::WPAD_CHAN_0, ptr, 1) };
+    logger.record("Register one live caller event slot", registered == 0);
+    if registered != 0 {
+        finish_bluetooth(logger, &mut manager);
+        return;
+    }
+    // SAFETY: registration initialized the slot. Sample only after the application
+    // thread has returned from a scan; the adapter worker does not write WPAD data.
+    let last = || unsafe { ((*ptr).btns_h, (*ptr).ir.valid, (*ptr).ir.x as i32) };
+
     fn wait_until(
         manager: &mut ControllerManager,
         mut ready: impl FnMut(ogc_bt_sync::HostDiagnostics, crate::controller::RawInputFrame) -> bool,
@@ -109,6 +123,7 @@ pub fn run(logger: &mut ProbeLogger) {
         finish_bluetooth(logger, &mut manager);
         return;
     }
+    logger.record("Preconnect caller registration received native IR", last().1 != 0);
     for cycle in 1..=2 {
         let before = manager.bluetooth_diagnostics();
         let request = wpad::disconnect(wpad::WPAD_CHAN_0);
@@ -139,6 +154,20 @@ pub fn run(logger: &mut ProbeLogger) {
             break;
         }
 
+        let mut data = wpad::WpadData::default();
+        // SAFETY: data is valid and writable for this synchronous call.
+        let empty = unsafe { wpad::read_event(wpad::WPAD_CHAN_0, &mut data) };
+        logger.note_i32("Native channel after disconnect", empty);
+        logger.note_u32(
+            "HCI disconnects delta",
+            manager.bluetooth_diagnostics().disconnects.saturating_sub(before.disconnects),
+        );
+        let absent = empty == wpad::WPAD_ERR_NO_CONTROLLER as i32;
+        logger.record("Native WPAD entry reports no controller", absent);
+        if !absent {
+            break;
+        }
+        let saved = last();
         let mut initial_x = None;
         let reconnected = wait_until(&mut manager, |diag, frame| {
             if diag.connections > before.connections
@@ -160,10 +189,19 @@ pub fn run(logger: &mut ProbeLogger) {
         ));
         let Some(initial_x) = initial_x else { break };
 
+        logger.note_u32(
+            "HCI connections delta",
+            manager.bluetooth_diagnostics().connections.saturating_sub(before.connections),
+        );
+        let mut overwritten = last() != saved;
+        let mut changed_a = false;
         let mut pressed = false;
         let mut released = false;
         let mut moved = false;
         let controls = wait_until(&mut manager, |_, frame| {
+            let current = last();
+            overwritten |= current != saved;
+            changed_a |= (current.0 ^ saved.0) & wpad::WPAD_BUTTON_A != 0;
             pressed |= frame.wpad_buttons_down[0] & wpad::WPAD_BUTTON_A != 0;
             released |= pressed && frame.wpad_buttons_up[0] & wpad::WPAD_BUTTON_A != 0;
             moved |= pointer(&frame).is_some_and(|x| x.abs_diff(initial_x) > 100);
@@ -180,6 +218,10 @@ pub fn run(logger: &mut ProbeLogger) {
             u8::from(pressed),
             u8::from(released),
         ));
+        if controls {
+            logger.note_u32("Old caller buffer A changed", changed_a as u32);
+            logger.record("Disconnect retires old caller registration", !overwritten);
+        }
         if !controls {
             break;
         }
