@@ -13,8 +13,7 @@ mod net_start;
 #[path = "dev_stub.rs"]
 mod stub_evidence;
 
-const RUNNING: i32 = i32::MIN;
-const DEADLINE: i32 = i32::MIN + 1;
+const DEADLINE_STATUS: i32 = -124;
 const STUB_BYTES: usize = 0x1800;
 const REPORT_WRITE_TIMEOUT_MS: u64 = 3_000;
 const FINAL_REPORT_ACK_TIMEOUT_MS: u64 = 1_000;
@@ -29,7 +28,8 @@ static LOST_CONTENTION: AtomicUsize = AtomicUsize::new(0);
 static IDENTITY: Shared<Option<Identity>> = Shared(UnsafeCell::new(None));
 static STUB: Shared<[u8; STUB_BYTES]> = Shared(UnsafeCell::new([0; STUB_BYTES]));
 static STUB_SAVED: AtomicBool = AtomicBool::new(false);
-static STATUS: AtomicI32 = AtomicI32::new(RUNNING);
+static STATUS: AtomicI32 = AtomicI32::new(0);
+static FINAL_READY: AtomicBool = AtomicBool::new(false);
 static FINISHING: AtomicBool = AtomicBool::new(false);
 static REPORT_DONE: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -393,14 +393,18 @@ pub fn finish(status: i32) {
         restore_loader_stub();
         return;
     }
-    if let Err(previous) =
-        STATUS.compare_exchange(RUNNING, status, Ordering::AcqRel, Ordering::Acquire)
-    {
-        capture(format_args!(
-            "INFO dev retained earlier result={previous}\n"
-        ));
+    // The first finisher owns both the result and its terminal log. All
+    // signed application results, including i32::MIN, are valid.
+    let expired = OGC_DEV_STATE.load(Ordering::Acquire) == 2;
+    if expired {
+        capture(format_args!("FAIL dev application deadline expired\n"));
     }
+    STATUS.store(
+        if expired { DEADLINE_STATUS } else { status },
+        Ordering::Relaxed,
+    );
     capture(format_args!("INFO dev main exit status={status}\n"));
+    FINAL_READY.store(true, Ordering::Release);
     let started = now_ms();
     while !REPORT_DONE.load(Ordering::Acquire)
         && now_ms().wrapping_sub(started) < REPORT_FINISH_TIMEOUT_MS
@@ -453,13 +457,7 @@ unsafe extern "C" fn watchdog_worker(_: *mut c_void) -> *mut c_void {
         pause();
     }
     OGC_DEV_STATE.store(2, Ordering::Release);
-    if STATUS
-        .compare_exchange(RUNNING, DEADLINE, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-    {
-        capture(format_args!("FAIL dev application deadline expired\n"));
-    }
-    super::sys_exit_to_loader(-124)
+    super::sys_exit_to_loader(DEADLINE_STATUS)
 }
 
 fn checked(result: i32) -> Result<(), i32> {
@@ -600,10 +598,12 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
         let mut sequence = 1;
         let mut heartbeat = now_ms();
         loop {
+            // Only a snapshot taken after publication can be final.
+            let ready = FINAL_READY.load(Ordering::Acquire);
             if let Some((length, lost)) = snapshot(&mut bytes) {
-                let status = STATUS.load(Ordering::Acquire);
                 let started = now_ms();
-                if status != RUNNING {
+                if ready {
+                    let status = STATUS.load(Ordering::Relaxed);
                     report_step(14);
                     let mut final_segment = 4u32;
                     protocol::write_final_report(
@@ -624,6 +624,9 @@ fn run_reporter(identity: &Identity) -> Result<(), i32> {
                         report_step(39);
                     }
                     return Ok(());
+                }
+                if FINAL_READY.load(Ordering::Acquire) {
+                    continue;
                 }
                 if length > cursor || now_ms().wrapping_sub(heartbeat) >= 1000 {
                     let delta = if length > cursor {
