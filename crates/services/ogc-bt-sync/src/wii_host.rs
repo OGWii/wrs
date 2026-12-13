@@ -285,50 +285,53 @@ impl WiiHidHost {
                 None => return,
             }
         }
-        self.protocol.tick(now);
-        let mut failure = None;
-        self.writes
-            .retain(|(request, deadline)| match request.result() {
-                Some(result) => {
-                    if result < 0 {
-                        failure = Some(result);
+        let (writes, event_read, acl_read) =
+            (&mut self.writes, &mut self.event_read, &mut self.acl_read);
+        self.protocol.service_transport(now, |protocol| {
+            let mut failure = None;
+            writes
+                .retain(|(request, deadline)| match request.result() {
+                    Some(result) => {
+                        if result < 0 {
+                            failure = Some(result);
+                        }
+                        false
                     }
-                    false
-                }
-                None if now >= *deadline => {
-                    failure = Some(-116);
-                    false
-                }
-                None => true,
-            });
-        if let Some(result) = failure {
-            self.protocol.fail_transport(result);
-        }
-        for event in [true, false] {
-            if !self.protocol.has_event_capacity() {
-                // Keep completed reads and their bytes until the consumer has
-                // room. Either HCI or ACL input can publish protocol events.
-                continue;
+                    None if now >= *deadline => {
+                        failure = Some(-116);
+                        false
+                    }
+                    None => true,
+                });
+            if let Some(result) = failure {
+                protocol.fail_transport(result);
             }
-            let pending = if event {
-                &mut self.event_read
-            } else {
-                &mut self.acl_read
-            };
-            if let Some(request) = pending.as_ref() {
-                let mut bytes = [0; 1024];
-                if let Some(result) = request.copy_to(&mut bytes) {
-                    pending.take();
-                    match result {
-                        Ok(0) => {}
-                        Ok(used) if event => self.protocol.receive_event(&bytes[..used], now),
-                        Ok(used) => self.protocol.receive_acl(&bytes[..used]),
-                        Err(Error::Ipc(result)) => self.protocol.fail_transport(result),
-                        Err(_) => self.protocol.fail_transport(-4),
+            for event in [true, false] {
+                if !protocol.has_event_capacity() {
+                    // Keep completed reads and their bytes until the consumer has
+                    // room. Either HCI or ACL input can publish protocol events.
+                    continue;
+                }
+                let pending = if event {
+                    &mut *event_read
+                } else {
+                    &mut *acl_read
+                };
+                if let Some(request) = pending.as_ref() {
+                    let mut bytes = [0; 1024];
+                    if let Some(result) = request.copy_to(&mut bytes) {
+                        pending.take();
+                        match result {
+                            Ok(0) => {}
+                            Ok(used) if event => protocol.receive_event(&bytes[..used], now),
+                            Ok(used) => protocol.receive_acl(&bytes[..used]),
+                            Err(Error::Ipc(result)) => protocol.fail_transport(result),
+                            Err(_) => protocol.fail_transport(-4),
+                        }
                     }
                 }
             }
-        }
+        });
         if self.protocol.diagnostics().stage == HostStage::Failed {
             self.submit_close();
             return;

@@ -1379,6 +1379,15 @@ impl HidHost {
         }
     }
 
+    #[cfg(any(test, target_arch = "powerpc"))]
+    pub(crate) fn service_transport(&mut self, now: u64, service: impl FnOnce(&mut Self)) {
+        // Consume completed requests before expiring their protocol deadlines.
+        // An empty transport poll does not extend a deadline.
+        self.now_ms = now;
+        service(self);
+        self.tick(now);
+    }
+
     /// Services timeouts only. Pending IOS read buffers belong to the transport.
     pub fn tick(&mut self, now: u64) {
         self.now_ms = now;
@@ -2516,6 +2525,13 @@ impl HidHost {
             }
             HciEvent::CommandStatus { opcode, status } => {
                 if !self.command.as_ref().is_some_and(|c| c.opcode == opcode) {
+                    return;
+                }
+                if opcode == HciOpcode::RESET
+                    && self.diagnostic.stage == HostStage::Reset
+                    && status == 0
+                {
+                    // Reset requires Command Complete. Keep its original deadline.
                     return;
                 }
                 if opcode == READ_LOCAL_VERSION
@@ -7776,6 +7792,52 @@ mod tests {
         complete(&mut host, HciOpcode::RESET, &[]);
         assert_eq!(host.diagnostics().stage, HostStage::BufferSize);
     }
+    #[test]
+    fn reset_transport_services_waiting_completion_at_deadline() {
+        let mut host = HidHost::new();
+        host.start();
+        assert_eq!(next_hci(&mut host).0, HciOpcode::RESET);
+
+        host.service_transport(COMMAND_TIMEOUT_MS, |host| {
+            host.receive_event(&[0x0e, 4, 1, 0x03, 0x0c, 0], COMMAND_TIMEOUT_MS);
+        });
+
+        assert_eq!(host.diagnostics().stage, HostStage::BufferSize);
+        assert_eq!(host.diagnostics().failure, None);
+    }
+
+    #[test]
+    fn reset_transport_missing_completion_times_out_at_deadline() {
+        let mut host = HidHost::new();
+        host.start();
+        assert_eq!(next_hci(&mut host).0, HciOpcode::RESET);
+        host.service_transport(COMMAND_TIMEOUT_MS, |_| {});
+        assert_eq!(host.diagnostics().failure, Some(Failure::Timeout));
+        assert_eq!(host.diagnostics().failed_opcode, Some(HciOpcode::RESET));
+    }
+
+    #[test]
+    fn reset_transport_success_status_does_not_replace_complete() {
+        let mut host = HidHost::new();
+        host.start();
+        assert_eq!(next_hci(&mut host).0, HciOpcode::RESET);
+        command_status(&mut host, HciOpcode::RESET, 0);
+        assert_eq!(host.diagnostics().stage, HostStage::Reset);
+        complete(&mut host, HciOpcode::RESET, &[]);
+        assert_eq!(host.diagnostics().stage, HostStage::BufferSize);
+    }
+
+    #[test]
+    fn reset_transport_success_status_preserves_deadline() {
+        let mut host = HidHost::new();
+        host.start();
+        assert_eq!(next_hci(&mut host).0, HciOpcode::RESET);
+        command_status(&mut host, HciOpcode::RESET, 0);
+        host.tick(COMMAND_TIMEOUT_MS);
+        assert_eq!(host.diagnostics().failure, Some(Failure::Timeout));
+        assert_eq!(host.diagnostics().failed_opcode, Some(HciOpcode::RESET));
+    }
+
     #[test]
     fn startup_timeout_is_terminal_and_idempotent_start_does_not_duplicate_reset() {
         let mut host = HidHost::new();
