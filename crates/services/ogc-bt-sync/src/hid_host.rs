@@ -611,6 +611,13 @@ impl Link {
         self.require_encryption();
     }
 
+    // ACL direction does not decide who initiates HID. A waking Joy-Con
+    // may page us and still wait for the host to open both HID channels.
+    fn secured_joycon(&self) -> bool {
+        self.authenticated && self.encryption == LinkEncryption::Enabled
+            && matches!(self.family, ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight)
+    }
+
     fn hid_security_satisfied(&self) -> bool {
         matches!(self.encryption, LinkEncryption::Legacy | LinkEncryption::Enabled)
     }
@@ -1882,9 +1889,21 @@ impl HidHost {
         {
             return false;
         }
-        // The original adapter needs an actual inquiry result for legacy
-        // Joy-Con setup. An argv address alone must never authorize that path.
-        if self.diagnostic.simple_pairing_supported != Some(true) {
+        // The launch hint does not identify a device type or prove a bond.
+        // Never let it claim a Wii Remote, Board or temporary guest.
+        let stored = self.keys.iter().flatten().find(|peer| peer.address == address);
+        if address == self.saved_balance_board
+            || self.saved_active_remotes.contains(&address)
+            || self.saved_wii_remotes.contains(&address)
+            || stored.is_some_and(|peer| peer.origin == LinkKeyOrigin::Guest)
+        {
+            return false;
+        }
+        // A non-discoverable peer with a registered record may still answer
+        // a page. Without that independent record retain filtered inquiry on
+        // the original adapter; argv alone never authorizes legacy setup.
+        let registered = stored.is_some();
+        if !registered && self.diagnostic.simple_pairing_supported != Some(true) {
             if !self.search(now) {
                 return false;
             }
@@ -1894,7 +1913,11 @@ impl HidHost {
         let Some(slot) = self.allocate(address, now) else {
             return false;
         };
-        self.links[slot].as_mut().unwrap().general_scan_pending = true;
+        let link = self.links[slot].as_mut().unwrap();
+        link.general_scan_pending = true;
+        if registered {
+            link.require_encryption();
+        }
         self.prepare_general_link(slot, 2, 0);
         self.page(address, 2, 0);
         true
@@ -2758,6 +2781,24 @@ impl HidHost {
                         link.display_name = BluetoothControllerName::from_reported_name(name);
                     }
                     link.naming = false;
+                    // A registered peer waking outside discovery is not a new
+                    // legacy pairing. Name and authentication may finish in
+                    // either order. Require the normal encrypted HID path.
+                    if link.incoming && !link.is_native_wii_pairing()
+                        && link.legacy_joycon == LegacyJoyCon::None
+                        && link.encryption == LinkEncryption::Legacy
+                        && matches!(link.family, ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight)
+                        && self.keys.iter().flatten().any(|peer| {
+                            peer.address == address && peer.origin == LinkKeyOrigin::Registered
+                        })
+                    {
+                        link.require_encryption();
+                        if link.authenticated && let Some(handle) = link.handle {
+                            let [low, high] = handle.to_le_bytes();
+                            self.queue_hci(HciOpcode::SET_CONNECTION_ENCRYPTION, &[low, high, 1]);
+                            return;
+                        }
+                    }
                     if link.legacy_joycon == LegacyJoyCon::AwaitName {
                         if status == 0 && !link.is_native_wii_pairing()
                             && link.handle.is_some()
@@ -3595,10 +3636,16 @@ impl HidHost {
     fn check_ready(&mut self, slot: usize) {
         // bte_connectasync_step2 starts only after control configuration has
         // completed. Ordinary inbound links keep listening. The explicit
-        // legacy Joy-Con setup owns both HID opens even if the peer won the ACL race.
+        // legacy setup and secured Joy-Con wakes own both HID opens. Do
+        // not race a channel the peer has already begun configuring.
+        if self.links[slot].as_ref().is_some_and(|link| {
+            link.incoming && link.secured_joycon() && !link.channels.control.active
+        }) {
+            self.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+        }
         if self.links[slot].as_ref().is_some_and(|link| {
             link.hid_security_satisfied()
-                && (!link.incoming || link.legacy_joycon == LegacyJoyCon::Setup)
+                && (!link.incoming || link.legacy_joycon == LegacyJoyCon::Setup || link.secured_joycon())
                 && link.channels.control.ready() && !link.channels.interrupt.active
         }) {
             self.connect_channel(slot, L2CAP_PSM_HID_INTR, L2CAP_HID_INTR_LOCAL_CID);
@@ -5428,6 +5475,84 @@ mod tests {
     }
 
     const OTHER_SCAN_RESULT: &[u8] = &[0x02, 15, 1, 2, 2, 2, 2, 2, 2, 1, 0, 0, 4, 5, 0, 0, 0];
+
+    #[test]
+    fn registered_joycon_wake_secures_link_and_opens_control_in_either_name_order() {
+        for auth_first in [false, true] {
+            let mut host = ready();
+            let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
+            host.load_link_key(address, [0x33; 16]);
+            host.receive_event(&[0x04, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 1], 0);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
+            command_status(&mut host, HciOpcode::ACCEPT_CONNECTION_REQUEST, 0);
+            host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+            command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
+            assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+            command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+            let name = b"Joy-Con (L)";
+            let mut named = alloc::vec![0x07, (7 + name.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
+            named.extend_from_slice(name);
+            let auth = [0x06, 3, 0, 1, 0];
+            if auth_first {
+                host.receive_event(&auth, 1);
+                assert_eq!(next_hci(&mut host).0, HciOpcode::WRITE_LINK_POLICY);
+                complete(&mut host, HciOpcode::WRITE_LINK_POLICY, &[1, 0]);
+                host.receive_event(&named, 2);
+            } else {
+                host.receive_event(&named, 1);
+                host.receive_event(&auth, 2);
+            }
+            assert_eq!(next_hci(&mut host), (HciOpcode::SET_CONNECTION_ENCRYPTION, alloc::vec![1, 0, 1]));
+            command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
+            assert!(!host.links[0].as_ref().unwrap().channels.control.active);
+            host.receive_event(&[0x08, 4, 0, 1, 0, 1], 3);
+            let link = host.links[0].as_ref().unwrap();
+            assert!(link.authenticated && link.encryption == LinkEncryption::Enabled);
+            assert!(link.channels.control.active && !link.channels.interrupt.active);
+        }
+    }
+
+    #[test]
+    fn registered_handoff_pages_directly_without_legacy_setup() {
+        let mut host = ready();
+        let address = BluetoothAddress::new([1; 6]);
+        host.load_link_key(address, [0x33; 16]);
+        assert!(host.reconnect_hid(address, 1));
+        let (opcode, params) = next_hci(&mut host);
+        assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
+        assert_eq!(&params[..6], &address.bytes);
+        let link = host.links[0].as_ref().unwrap();
+        assert!(link.naming && link.legacy_joycon == LegacyJoyCon::None);
+        assert!(link.encryption == LinkEncryption::Required);
+        assert!(!link.authenticated && !link.hid_security_satisfied());
+        command_status(&mut host, opcode, 0);
+        host.receive_event(&[0x03, 11, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0], 2);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::REMOTE_NAME_REQUEST);
+        command_status(&mut host, HciOpcode::REMOTE_NAME_REQUEST, 0);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::AUTH_REQUESTED);
+        command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
+        host.receive_event(&[0x06, 3, 5, 1, 0], 3);
+        assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
+        assert_eq!(host.diagnostics().authentication_failures, 1);
+        assert!(!host.diagnostics().searching);
+    }
+
+    #[test]
+    fn registered_handoff_does_not_treat_native_remotes_or_guests_as_joycons() {
+        for native in [true, false] {
+            let mut host = ready();
+            let address = BluetoothAddress::new([1; 6]);
+            if native {
+                host.set_saved_wii_remotes(&[address]);
+                host.load_link_key(address, [0x33; 16]);
+            } else {
+                host.save_key(address, [0x33; 16], LinkKeyOrigin::Guest);
+            }
+            assert!(!host.reconnect_hid(address, 1));
+            assert!(host.next_outgoing(1).is_none());
+        }
+    }
 
     #[test]
     fn handoff_on_legacy_radio_requires_matching_inquiry_and_releases_filter() {

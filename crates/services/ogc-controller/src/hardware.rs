@@ -2635,6 +2635,9 @@ impl ControllerManager {
             && let Some(pair) = crate::handoff::startup_pair()
         {
             self.pending_pair = crate::joycon::PendingPair::new(pair.0);
+            if let Some(hook) = self.bluetooth_event_hook {
+                hook("JOY-CON LAUNCH HINT RECEIVED");
+            }
         }
         self.joycon_join_chord = true;
     }

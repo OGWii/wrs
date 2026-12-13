@@ -31,9 +31,13 @@ SDK byte order. It contains no Bluetooth keys, slot numbers or input state.
 On first use, `enable_joycon_join_chord` reads this hint from the sheltered
 startup arguments with `JoyConHandoff::receive`. Keep scanning normally.
 The manager attempts each missing address once, then resumes general
-discovery. The original adapter needs a matching inquiry result. An SSP
-adapter can page the peer without a cached clock. Normal link setup still
-applies. The pair resumes after both addresses and controller types match
+discovery. An independently registered non-native peer can be paged
+directly, including on the original adapter. With no record the original
+adapter still requires matching inquiry; SSP adapters can page without
+a cached clock. A hint never substitutes for authentication. A registered
+Joy-Con waking the host may wait for the host to open HID even on an
+inbound ACL. Wait for authentication and encryption before doing so,
+and never reopen a control or interrupt channel already in progress. The pair resumes after both addresses and controller types match
 live input. SL + SR cancels the pending pair.
 
 Host tests cover the argument contract, reordered slots, single mode,
