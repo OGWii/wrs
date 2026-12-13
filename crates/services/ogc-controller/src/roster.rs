@@ -211,7 +211,7 @@ impl ControllerRoster {
                     _ => (Buttons::START, Buttons::B),
                 };
                 if state.buttons_down.contains(leave) && !joins(state) {
-                    if matches!(id.source, ControllerSource::GameCube(_)) || auto_seated {
+                    if matches!(id.source, ControllerSource::GameCube(_)) || is_usb(id.source) || auto_seated {
                         return RosterAction::Back;
                     }
                     *slot = None;
@@ -310,6 +310,18 @@ mod tests {
                 ..ControllerState::empty()
             },
         )
+    }
+
+    #[test]
+    fn back_keeps_the_reserved_usb_player_seated() {
+        let (id, pad) = input(ControllerSource::UsbHid(3), 2, Buttons::B, Buttons::B);
+        let mut snapshot = crate::ControllerSnapshot::empty();
+        snapshot.push_identified(pad, id);
+        snapshot.assign_player(1, pad);
+        let mut roster = ControllerRoster::with_automatic_bluetooth();
+        roster.reserve_assigned_usb(&snapshot);
+        assert_eq!(roster.update([(id, pad)].into_iter()), RosterAction::Back);
+        assert_eq!(roster.slots()[1].unwrap().id, id);
     }
 
     #[test]

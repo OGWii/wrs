@@ -627,10 +627,6 @@ impl ControllerDashboard {
     /// Direct editor only. Keep fixed assignments live even while waiting
     /// for release, but never admit a grip chord during that wait.
     pub(crate) fn update_direct_order(&mut self, snapshot: &ControllerSnapshot, waiting: bool) {
-        self.roster.reserve_assigned_usb(snapshot);
-        if let Some(order) = &mut self.pending_order {
-            order.roster.reserve_assigned_usb(snapshot);
-        }
         self.sample_roster(snapshot, false, false, false, waiting);
     }
 
@@ -850,6 +846,12 @@ impl ControllerDashboard {
         allow_find_shortcuts: bool,
         suppress_chords: bool,
     ) -> (bool, bool) {
+        // Both the normal HOME roster and the direct order editor must
+        // use the manager's assigned USB player, not its transport index.
+        self.roster.reserve_assigned_usb(snapshot);
+        if let Some(order) = &mut self.pending_order {
+            order.roster.reserve_assigned_usb(snapshot);
+        }
         let connected = snapshot.controllers().iter().copied().filter_map(|mut state| {
             if suppress_chords {
                 state.buttons_down = Buttons::empty();
