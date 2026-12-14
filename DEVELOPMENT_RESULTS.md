@@ -1,5 +1,26 @@
 # Development results
 
+## 2026-12-14: Wii std developer preview
+
+The [developer preview](docs/wii-std-developer-preview.md) at SDK
+`35b70339b06652286cc272e5eb489fdc669b19e6` built both application modes from a
+locked standalone project with no Git repository. Both packages verified
+their DOL, metadata, and build receipt before launch.
+
+Exact packages ran through an installed Homebrew Channel fixture in
+Dolphin 2609b. There were two launch and return cycles per case:
+
+| Case | DOL SHA-256 | Observed result |
+| --- | --- | --- |
+| Default | `8ed7fa50b4ba0c9d5e761ba0d47e3edf200eee4385890e4a93184342bd39c9ef` | Worker output, exit 0, and return to an interactive channel. |
+| SD | `8b8d6056a3ada34cf9f63a64b7f87c1156d6ffe7d62a8cf1cbb284871ff599a5` | Reopened file matched all 11 bytes. The app removed it, unmounted the image, exited 0, and returned. |
+| Existing SD file | Same SD DOL | The app refused to overwrite the file, returned status 1 as expected, and returned to the channel. The original bytes remained intact. |
+
+Every case tested a second launch of the same DOL. The package used the
+current IOS for app startup. This does not verify application-requested IOS
+reload or real-console launch, storage, or return. To reproduce, follow the
+preview guide with its pinned toolchain and matching local test fixture.
+
 ## 2026-12-11: Joy-Con reconnect and shared adapter storage
 
 These checks used local diagnostic builds with unpublished changes.

@@ -2,6 +2,12 @@
 
 Use this guide to find the current state of the project and the evidence behind it.
 
+Start with the [Wii std developer preview](wii-std-developer-preview.md) to
+build and package a first application. See the
+[example source and setup](../examples/hello-wii/README.md) and
+[recorded Dolphin results](../DEVELOPMENT_RESULTS.md#2026-12-14-wii-std-developer-preview).
+The installed-channel acceptance run needs a separately supplied fixture.
+
 - [Implementation status](implementation-status.md) describes completed work,
   open work, and acceptance limits. The [generated inventory](generated/implementation-status.md)
   gives the detailed crate and API inventory.

@@ -14,8 +14,12 @@ the SDK and keep application policy in the application.
 | Compatibility | Compare relevant behavior to the C reference. Record intentional differences and keep native Rust interfaces available without a C runtime dependency. |
 
 Prioritize device ownership and launch recovery: HBC can validate those SDK
-contracts on a path real users take. Keep HBC and Nintendont as separate
-reference applications. A result in one is not automatic evidence for the other.
+contracts on a path real users take. Test reference applications separately;
+a result in one is not automatic evidence for another.
+
+The [Wii std developer preview](wii-std-developer-preview.md) now covers an
+independent starter, locked build, HBC package, and repeated application
+launch and return in Dolphin. Physical Wii acceptance remains open.
 
 Track current status in [Implementation status](implementation-status.md).
 Host tests establish portable logic. A Wii target build checks compilation and
