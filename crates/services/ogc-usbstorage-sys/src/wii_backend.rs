@@ -2971,9 +2971,10 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
             entry.vid != 0
                 && entry.pid != 0
                 && !(entry.vid == 0x0b95 && entry.pid == 0x7720)
-                && DRIVES
-                    .iter()
-                    .all(|other| core::ptr::eq(other, drive) || other.can_select(entry.device_id))
+                && DRIVES.iter().all(|other| {
+                    core::ptr::eq(other, drive)
+                        || other.can_select(entry.device_id, entry.vid, entry.pid)
+                })
         };
         let available = buffer
             .iter()
@@ -2987,7 +2988,7 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
             }
             drive.removed.store(false, Ordering::Release);
             // Retain ownership through open, mount failure, and failed close.
-            if !drive.claim_transport(entry.device_id) {
+            if !drive.claim_transport(entry.device_id, entry.vid, entry.pid) {
                 return false;
             }
             drive.read_only_owner.store(read_only, Ordering::Release);
@@ -3020,9 +3021,6 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
                 }
 
                 drive.lun.store(lun as u32, Ordering::Release);
-                drive.device_id.store(entry.device_id, Ordering::Release);
-                drive.vid.store(entry.vid as u32, Ordering::Release);
-                drive.pid.store(entry.pid as u32, Ordering::Release);
                 drive
                     .last_used
                     .store(storage_now_seconds().wrapping_sub(100), Ordering::Release);

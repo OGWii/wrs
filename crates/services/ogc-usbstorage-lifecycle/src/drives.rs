@@ -4,6 +4,8 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 // IOS encodes USB v5 vendor identities with the sign bit set. Only the
 // explicitly reserved value means that no device identity is present.
 const NO_DEVICE_ID: i32 = -1;
+// IOS OH0 reports zero for each legacy entry and opens it by VID/PID.
+const LEGACY_OH0_DEVICE_ID: i32 = 0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaIdentity {
@@ -75,7 +77,7 @@ impl DriveState {
     }
 
     /// Reserve an identity before opening IOS, with the selection lock held.
-    pub fn claim_transport(&self, device_id: i32) -> bool {
+    pub fn claim_transport(&self, device_id: i32, vid: u16, pid: u16) -> bool {
         if device_id == NO_DEVICE_ID || self.claim_active.load(Ordering::Acquire) {
             return false;
         }
@@ -84,6 +86,8 @@ impl DriveState {
         };
         self.claim_epoch.store(epoch, Ordering::Release);
         self.device_id.store(device_id, Ordering::Release);
+        self.vid.store(u32::from(vid), Ordering::Release);
+        self.pid.store(u32::from(pid), Ordering::Release);
         self.claim_active.store(true, Ordering::Release);
         true
     }
@@ -109,8 +113,17 @@ impl DriveState {
         self.mounted.store(false, Ordering::Release);
     }
 
-    pub fn can_select(&self, candidate_id: i32) -> bool {
-        candidate_id != NO_DEVICE_ID && self.device_id.load(Ordering::Acquire) != candidate_id
+    /// Test a candidate with the selection lock held, including unpublished claims.
+    pub fn can_select(&self, candidate_id: i32, vid: u16, pid: u16) -> bool {
+        if candidate_id == NO_DEVICE_ID {
+            return false;
+        }
+        if self.device_id.load(Ordering::Acquire) != candidate_id {
+            return true;
+        }
+        candidate_id == LEGACY_OH0_DEVICE_ID
+            && (self.vid.load(Ordering::Acquire) != u32::from(vid)
+                || self.pid.load(Ordering::Acquire) != u32::from(pid))
     }
 
     /// Snapshot the identity while the caller holds the selection and close lock.
@@ -202,13 +215,13 @@ mod tests {
     #[test]
     fn failed_unpublished_open_retains_only_its_own_cleanup_claim() {
         let drive = DriveState::new();
-        assert!(drive.claim_transport(17));
+        assert!(drive.claim_transport(17, 0x1234, 0x5678));
         let old = drive.transport_claim().unwrap();
         assert!(drive.media_identity().is_none());
         assert_eq!(drive.close_if_claimed(old, || -7), Some(-7));
-        assert!(!drive.claim_transport(17));
+        assert!(!drive.claim_transport(17, 0x1234, 0x5678));
         assert_eq!(drive.close_if_claimed(old, || drive.reset()), Some(()));
-        assert!(drive.claim_transport(17));
+        assert!(drive.claim_transport(17, 0x1234, 0x5678));
         assert_eq!(
             drive.close_if_claimed(old, || panic!("closed the replacement")),
             None::<()>
@@ -359,14 +372,30 @@ mod tests {
         assert!(!drive.removed.load(Ordering::Acquire));
     }
     #[test]
+    fn oh0_claim_keeps_other_models_eligible_through_unpublished_failure() {
+        let first = DriveState::new();
+        let second = DriveState::new();
+        assert!(first.claim_transport(0, 0x1234, 0x5678));
+        assert!(!first.can_select(0, 0x1234, 0x5678));
+        assert!(first.can_select(0, 0x1234, 0x9012));
+        assert!(first.can_select(0, 0x4321, 0x5678));
+        assert!(second.claim_transport(0, 0x1234, 0x9012));
+        first.remove();
+        assert!(!first.can_select(0, 0x1234, 0x5678));
+        first.reset();
+        assert!(first.can_select(0, 0x1234, 0x5678));
+        assert!(!second.can_select(0, 0x1234, 0x9012));
+    }
+
+    #[test]
     fn identical_models_remain_distinct_by_ios_id() {
         let first = DriveState::new();
         first.device_id.store(41, Ordering::Release);
         first.vid.store(0x1234, Ordering::Release);
         first.pid.store(0x5678, Ordering::Release);
-        assert!(!first.can_select(41));
-        assert!(first.can_select(42));
-        assert!(!first.can_select(-1));
+        assert!(!first.can_select(41, 0x1234, 0x5678));
+        assert!(first.can_select(42, 0x1234, 0x5678));
+        assert!(!first.can_select(-1, 0x1234, 0x5678));
     }
     #[test]
     fn removing_or_closing_one_drive_preserves_the_other() {
@@ -379,12 +408,12 @@ mod tests {
         }
         drives[0].remove();
         assert!(!drives[0].mounted.load(Ordering::Acquire));
-        assert!(!drives[0].can_select(41)); // failed close retains the claim
+        assert!(!drives[0].can_select(41, 0x1234, 0x5678)); // failed close retains the claim
         assert!(drives[1].mounted.load(Ordering::Acquire));
         assert_eq!(drives[1].lun.load(Ordering::Acquire), 1);
         assert_eq!(drives[1].last_used.load(Ordering::Acquire), 101);
         drives[0].reset(); // successful close
-        assert!(drives[0].can_select(41));
+        assert!(drives[0].can_select(41, 0x1234, 0x5678));
         assert_eq!(drives[1].device_id.load(Ordering::Acquire), 42);
         assert!(drives[1].mounted.load(Ordering::Acquire));
     }
@@ -417,7 +446,7 @@ mod tests {
         drive.remove();
         assert!(!drive.publish());
         assert!(!drive.mounted.load(Ordering::Acquire));
-        assert!(!drive.can_select(41));
+        assert!(!drive.can_select(41, 0x1234, 0x5678));
     }
 }
 
@@ -429,21 +458,21 @@ mod signed_ios_device_tests {
         let a = DriveState::new();
         let b = DriveState::new();
         let vendor = 0x8001_0101_u32 as i32;
-        assert!(a.can_select(vendor));
-        assert!(a.claim_transport(vendor));
-        assert!(!b.claim_transport(-1));
+        assert!(a.can_select(vendor, 0x1234, 0x5678));
+        assert!(a.claim_transport(vendor, 0x1234, 0x5678));
+        assert!(!b.claim_transport(-1, 0x1234, 0x5678));
         assert!(a.publish());
         let identity = a.media_identity().unwrap();
         assert_eq!(identity.device_id, vendor);
-        assert!(!a.can_select(vendor));
-        assert!(b.can_select(vendor));
+        assert!(!a.can_select(vendor, 0x1234, 0x5678));
+        assert!(b.can_select(vendor, 0x1234, 0x5678));
         a.remove();
         assert!(a.media_identity().is_none());
         assert_eq!(a.close_if_current(identity, || 0), Some(0));
         a.reset();
         // The discovery path clears a latched removal before the new claim.
         a.removed.store(false, Ordering::Release);
-        assert!(a.claim_transport(vendor));
+        assert!(a.claim_transport(vendor, 0x1234, 0x5678));
         assert!(a.publish());
         assert_ne!(a.media_identity(), Some(identity));
         assert_eq!(
