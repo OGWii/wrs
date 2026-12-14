@@ -87,7 +87,7 @@ def metadata(sd):
     root = ET.Element("app", version="1")
     description = "Runs a Rust worker and prints the result."
     if sd:
-        description += " Writes and removes sd:/hello-wii.tmp. Use disposable test media."
+        description += " Uses sd:/WIISTD/hello-wii.tmp on marked disposable FAT media only."
     for key, text in (("name", "Hello Wii" + (" (SD test)" if sd else "")),
                       ("coder", "libogc-rs"), ("version", "0.1.0"),
                       ("short_description", description)):
@@ -163,12 +163,28 @@ def package(app, output, sd):
         seal(output, sd)
 
 
+def demo(output, sd=False):
+    """Create and package a standalone starter; never install or launch it."""
+    if output.resolve().is_relative_to(ROOT):
+        raise ValueError("choose a new demo directory outside the SDK")
+    with fresh(output):
+        app = output / "source"
+        destination = output / "package"
+        new(app)
+        package(app, destination, sd)
+    print("Built and verified package; not run:", destination / APP)
+    print("SD: marked FAT32 test only." if sd else "SD: not selected.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor")
     commands.add_parser("new").add_argument("app", type=Path)
     commands.add_parser("verify").add_argument("output", type=Path)
+    example = commands.add_parser("demo", help="create, build and verify an external Hello Wii app")
+    example.add_argument("output", type=Path, help="new directory outside the SDK")
+    example.add_argument("--sd", action="store_true", help="opt into the marked FAT32 test")
     build = commands.add_parser("package")
     build.add_argument("app", type=Path)
     build.add_argument("output", type=Path)
@@ -177,6 +193,8 @@ def main():
     try:
         if args.command == "doctor":
             doctor()
+        elif args.command == "demo":
+            demo(args.output.absolute(), args.sd)
         elif args.command == "new":
             new(args.app.absolute())
         elif args.command == "verify":

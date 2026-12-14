@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("starter", Path(__file__).resolve().parents[1] / "wii-std-package.py")
 starter = importlib.util.module_from_spec(SPEC)
@@ -17,11 +18,36 @@ class Starter(unittest.TestCase):
         self.base = Path(tmp.name).resolve()
         self.app = self.base / 'owner "A" project'
 
+    def test_demo_is_external_and_storage_is_opt_in(self):
+        for args, expected in [((), False), ((True,), True)]:
+            with self.subTest(sd=expected), patch.object(starter, "package") as build:
+                root = self.base / f"Hello Wii {expected}"
+                starter.demo(root, *args)
+                build.assert_called_once_with(root / "source", root / "package", expected)
+                self.assertTrue((root / "source/src/main.rs").is_file())
+                with self.assertRaises(FileExistsError):
+                    starter.demo(root)
+                self.assertTrue((root / "source/src/main.rs").is_file())
+
+    def test_demo_never_writes_inside_sdk_or_leaves_a_failed_build(self):
+        with self.assertRaisesRegex(ValueError, "outside"):
+            starter.demo(starter.ROOT / "demo")
+        with patch.object(starter, "package", side_effect=ValueError("failed")):
+            with self.assertRaisesRegex(ValueError, "failed"):
+                starter.demo(self.app)
+        self.assertFalse(self.app.exists())
+
     def test_metadata_keeps_the_active_ios(self):
         for sd in (False, True):
             root = starter.ET.fromstring(starter.metadata(sd))
             self.assertEqual(len(root.findall("no_ios_reload")), 1)
             self.assertIsNone(root.find("ahb_access"))
+
+    def test_sd_metadata_describes_the_only_destination(self):
+        for sd in (False, True):
+            root = starter.ET.fromstring(starter.metadata(sd))
+            self.assertIsNone(root.find("arguments"))
+            self.assertEqual("sd:/WIISTD/hello-wii.tmp" in root.findtext("short_description"), sd)
 
     def test_new_requires_a_fresh_directory(self):
         starter.new(self.app)
@@ -63,6 +89,13 @@ class Starter(unittest.TestCase):
             "target_kind": "--bin", "target_triple": "powerpc-nintendo-none", "standard_library": "std,panic_abort"}))
         starter.seal(output, False)
         starter.verify(output)
+        meta = payload / "meta.xml"
+        for override in (b"sd:/outside.tmp", b"../outside.tmp"):
+            meta.write_bytes(starter.metadata(False).replace(
+                b"</app>", b"<arguments><arg>" + override + b"</arg></arguments></app>"))
+            with self.assertRaisesRegex(ValueError, "unexpected HBC metadata"):
+                starter.seal(output, False)
+        meta.write_bytes(starter.metadata(False))
         dol.write_bytes(b"TEST payload")
         with self.assertRaises(ValueError):
             starter.verify(output)

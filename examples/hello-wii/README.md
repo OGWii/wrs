@@ -35,8 +35,16 @@ SD: not selected.
 
 ## Optional SD check
 
-Use only a disposable FAT SD fixture. The app mounts SD, **creates a new**
-`sd:/hello-wii.tmp`, writes the worker result, syncs the file, closes it,
+Designate only a disposable FAT32 SD card, not exFAT or a personal card.
+Set `card` to its verified mount point. Never reuse an existing test directory.
+
+```sh
+mkdir "${card:?}/WIISTD" && printf 'HELLO-WII\n' > "$card/WIISTD/ALLOW.TXT"
+```
+
+The app mounts SD and requires that exact marker (including the final LF)
+before attempting file creation. It leaves the marker in place for repeat
+launches. It **creates a new** `sd:/WIISTD/hello-wii.tmp`, writes the worker result, syncs the file, closes it,
 reopens it, compares every byte, deletes only its file and unmounts SD.
 An existing file, missing medium, data mismatch or cleanup error is a
 failure. Never remove a file from a previous run automatically.
@@ -49,50 +57,40 @@ cargo xtask build-wii-std-app hello-wii --bin hello-wii \
 
 On success, the second line reads:
 `SD: 11 bytes match. File removed. Volume unmounted.`
-The app returns immediately. The loader can replace the display before
-you can read the text. Return from main and return to HBC are different
+The Wii build holds the result for two seconds before returning. Return from main and return to HBC are different
 checks. Verify the latter separately with the same DOL on the console.
 
-## Build a separate application checkout
+## Hardware checklist
 
-Start with the SDK cloned as `sdk` in a directory with no enclosing Git
-repository. From that SDK root, create a new adjacent project. The SDK
-[starter helper](../../docs/wii-std-application.md) can now create and
-package the app without Git. The commands below use Git as an alternative.
-They create a local commit only in the new application repository.
+Start with the [one-command developer preview](../../docs/wii-std-developer-preview.md#from-sdk-checkout-to-an-hbc-app-folder).
+Use a known working Homebrew Channel (HBC) and a dedicated test card. This is
+a normal app, not a channel installer or recovery-enabled diagnostic.
 
-```sh
-set -eu
-export CARGO_NET_OFFLINE=true
-app="../external demo"
-mkdir "$app"
-mkdir "$app/src"
-cp examples/hello-wii/src/main.rs "$app/src/"
-sed 's|../../crates/|../sdk/crates/|g' examples/hello-wii/Cargo.toml > "$app/Cargo.toml"
-cp examples/hello-wii/Cargo.lock "$app/Cargo.lock"
-git -C "$app" init
-git -C "$app" add Cargo.toml Cargo.lock src/main.rs
-git -C "$app" commit -m "Create standalone Wii std app"
-cargo xtask build-wii-std-app hello-wii --bin hello-wii \
-  --manifest-path "$app/Cargo.toml" --output target/external-default.dol
-cargo xtask build-wii-std-app hello-wii --bin hello-wii \
-  --manifest-path "$app/Cargo.toml" --features sd --output target/external-sd.dol
-```
+1. From the SDK root, run `python3 scripts/wii-std-package.py verify "../Wii demo/package"`
+   (substitute `../Wii SD demo/package` for the marked build). Record the DOL
+   SHA-256, SDK revision, console model, IOS, HBC version and media. Use
+   `package.json` to compare the hashes of the two deployed files after copying.
+2. Copy the package's `apps/hello-wii/` folder into the card's `apps/` folder
+   only if that destination is unused. Use one build per fixture. Prepare
+   the marker above **only** for the opt-in FAT32 test. Safely eject.
+3. Select **Hello Wii** (or **Hello Wii (SD test)**) in HBC. Record the worker
+   line and second line shown above. The app holds the result for two seconds.
+   A successful build or a launch alone is not a test pass.
+4. Confirm HBC returns to the browser without intervention. Check input by
+   opening details and launching the app again. Record each return separately.
+5. For the marked variant, power down safely and check the marker is unchanged
+   and the temporary file absent. The on-screen comparison matters: absence
+   alone does not prove the write. For a collision test on a separate owned
+   fixture place the 11 bytes `KEEP INTACT` (no newline) in `WIISTD/hello-wii.tmp`.
+   Expect a file-exists error, return to HBC and an unchanged sentinel. Missing
+   or malformed markers must never authorize creation. Keep unexpected files
+   for review rather than deleting them.
 
-Read each adjacent `*.manifest.json` for the compiled sources, enabled
-features, DOL hash and matching ELF path. Preserve the application's lockfile.
-An offline build does not populate an empty dependency cache.
+## Verification scope
 
-## Verification status
-
-The default and `sd` builds ran in Dolphin 2609b with private profiles.
-Both displayed the worker result and exited Rust main with status zero.
-The SD build matched all 11 bytes after reopening the file, then removed
-it and unmounted the volume. Without an SD card, that build returned status
-one. A separate collision test kept the existing file intact.
-
-The Dolphin tests started the DOL directly. They do not prove launch or
-return through an installed Homebrew Channel. On a real Wii, run the
-default build from HBC, then run the SD build with a disposable FAT card.
-Confirm the worker output, the SD operation, and that HBC returns and can
-start a second application. No physical Wii run is recorded for this example.
+The supplied runner tests the HBC and return stub pinned in its source,
+using disposable Dolphin profiles. It checks app output, runtime status,
+HBC relaunch, browser input and the FAT image independently. Results for that
+loader do not establish behavior on another HBC build or physical hardware.
+A successful create/reopen/remove check is not proof of persistence across
+a power cycle. This example makes no USB or exFAT claim.

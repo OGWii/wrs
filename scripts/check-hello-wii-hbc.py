@@ -42,6 +42,7 @@ FRAMES = {
     "collision": "6beb9f4a7bc9f21741b851631b3502b862bb45dfd4e685a698216c38081db7df",
 }
 KEEP = b"KEEP INTACT"
+MARKER = b"HELLO-WII\n"
 
 
 def sha(path):
@@ -59,7 +60,7 @@ def check(condition, detail):
 
 
 def fat32(profile, mode):
-    """Inspect only this fixture's first FAT32 root cluster after Dolphin exits."""
+    """Inspect this fixture's FAT32 root and designated directory after Dolphin exits."""
     with (profile / "Load/WiiSD.raw").open("rb") as disk:
         boot = disk.read(512)
         little = lambda b: int.from_bytes(b, "little")
@@ -70,27 +71,53 @@ def fat32(profile, mode):
         root = sector * (little(boot[14:16]) + boot[16] * little(boot[36:40]))
         disk.seek(root)
         buf = disk.read(size)
-        check(len(buf) == size and buf[:11] == b"APPS       ", "missing fixture apps")
-        synced = profile / "Load/WiiSDSync/hello-wii.tmp"
+        check(len(buf) == size, "short root cluster")
+        count = 1 if mode == "default" else 2
+        # Dolphin may sort upper-case WIISTD before lower-case apps.
+        dirs = {buf[i:i+11]: buf[i:i+32] for i in range(0, count * 32, 32)}
+        check(b"APPS       " in dirs and all(entry[11] & 16 for entry in dirs.values())
+              and not buf[count * 32], "unexpected fixture root")
+        media = profile / "Load/WiiSDSync"
+        synced = media / "hello-wii.tmp"
         if mode == "default":
             check(not buf[32] and not synced.exists(), "unexpected SD output")
             return dict(state="absent", entry_hex="", payload_hex="")
-        # The only other root entry is the app's long name and short name.
-        long, entry = buf[32:64], buf[64:96]
+        check(not synced.exists(), "unexpected root scratch file")
+        synced = media / "WIISTD/hello-wii.tmp"
+        check(synced.with_name("ALLOW.TXT").read_bytes() == MARKER, "changed marker")
+
+        def data(entry):
+            cluster = little(entry[20:22]) * 65536 + little(entry[26:28])
+            check(cluster > 2, "invalid fixture cluster")
+            disk.seek(root + (cluster - 2) * size)
+            block = disk.read(size)
+            check(len(block) == size, "short fixture cluster")
+            return block
+
+        check(b"WIISTD     " in dirs, "missing marked directory")
+        buf = data(dirs[b"WIISTD     "])
+        marker = buf[64:96]
+        check(marker[:11] == b"ALLOW   TXT" and little(marker[28:]) == len(MARKER)
+              and data(marker)[:len(MARKER)] == MARKER, "wrong marker")
+        long, entry = buf[96:128], buf[128:160]
         name = long[1:11] + long[14:26] + long[28:32]
-        check(name == "hello-wii.tmp".encode("utf-16le") and not buf[96], "wrong file")
+        check(name == "hello-wii.tmp".encode("utf-16le") and not buf[160], "wrong file")
         preserve = mode == "collision"
         expected = KEEP if preserve else b"HELLO, WII!"
         short = b"HELLO-~1TMP" if preserve else b"\xe5ELLO-~1TMP"
         check(entry[:11] == short and little(entry[28:]) == len(expected), "wrong short entry")
+        payload = data(entry)[:len(expected)]
         cluster = little(entry[20:22]) * 65536 + little(entry[26:28])
-        check(cluster > 2, "invalid file cluster")
-        disk.seek(root + (cluster - 2) * size)
-        payload = disk.read(len(expected))
+        disk.seek(sector * little(boot[14:16]) + cluster * 4)
+        fat = disk.read(4)
+        check(len(fat) == 4, "short FAT entry")
+        link = little(fat) & 0x0fffffff
+        check(link >= 0x0ffffff8 if preserve else link == 0, "wrong FAT allocation")
         check(payload == expected, "unexpected FAT payload")
         check(synced.read_bytes() == KEEP if preserve else not synced.exists(), "wrong sync state")
         # Removed content remains in a freed cluster; NOT a persistence claim.
         return dict(state="preserved" if preserve else "removed",
+                    cluster=cluster, fat_link=link, marker_hex=MARKER.hex(),
                     entry_hex=entry.hex(), payload_hex=payload.hex())
 
 
@@ -155,8 +182,12 @@ def setup(profile, args, stack):
     shutil.copyfile(args.app, app / "boot.dol")
     check(sha(app / "boot.dol") == sha(args.app), "SD staging mismatch")
     (app / "meta.xml").write_bytes(args.metadata)
-    if args.mode == "collision":
-        (media / "hello-wii.tmp").write_bytes(KEEP)
+    if args.mode != "default":
+        directory = media / "WIISTD"
+        directory.mkdir()
+        (directory / "ALLOW.TXT").write_bytes(MARKER)
+        if args.mode == "collision":
+            (directory / "hello-wii.tmp").write_bytes(KEEP)
     fd = configure_profile(profile, config / "Dolphin.ini")
     stack.callback(os.close, fd)
     with (config / "WiimoteNew.ini").open("a") as stream:

@@ -28,15 +28,29 @@ fn worker_message(mut input: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(any(test, all(feature = "sd", target_arch = "powerpc")))]
-fn verify_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+fn verify_file(directory: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     use std::fs::{self, File};
+    use std::io::Read;
+    const MARKER: &[u8] = b"HELLO-WII\n";
+    // Never allocate according to the size of a file on removable media.
+    let mut actual = Vec::new();
+    File::open(directory.join("ALLOW.TXT"))?
+        .take((MARKER.len() + 1) as u64)
+        .read_to_end(&mut actual)?;
+    if actual != MARKER {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "incorrect SD test marker",
+        ));
+    }
+    let path = directory.join("hello-wii.tmp");
     // Acquire ownership first. A collision must not overwrite or remove a file.
-    let mut file = File::create_new(path)?;
+    let mut file = File::create_new(&path)?;
     let check = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        if fs::read(path)? != bytes {
+        if fs::read(&path)? != bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reopened bytes differ",
@@ -61,7 +75,7 @@ fn finish(check: io::Result<()>, cleanup: io::Result<()>) -> io::Result<()> {
 #[cfg(all(feature = "sd", target_arch = "powerpc"))]
 fn verify_sd(bytes: &[u8]) -> io::Result<()> {
     ogc_fat::mount_sd().map_err(|err| io::Error::other(format!("mount sd: {err:?}")))?;
-    let check = verify_file(std::path::Path::new("sd:/hello-wii.tmp"), bytes);
+    let check = verify_file(std::path::Path::new("sd:/WIISTD"), bytes);
     finish(
         check,
         ogc_fat::unmount(c"sd").map_err(|err| io::Error::other(format!("unmount sd: {err:?}"))),
@@ -104,13 +118,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match run() {
+    let status = match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("hello-wii: {error}");
             ExitCode::FAILURE
         }
-    }
+    };
+    // Keep the result readable before the loader replaces the display.
+    #[cfg(target_arch = "powerpc")]
+    thread::sleep(std::time::Duration::from_secs(2));
+    status
 }
 
 #[cfg(test)]
@@ -129,16 +147,50 @@ mod tests {
     fn file_round_trip_and_collision() -> io::Result<()> {
         let dir = std::env::temp_dir().join(format!("hello-wii-{}", std::process::id()));
         fs::create_dir(&dir)?;
-        let path = dir.join("owned.tmp");
-        verify_file(&path, b"a\x00b\xff")?;
+        let path = dir.join("hello-wii.tmp");
+        let marker = dir.join("ALLOW.TXT");
+        fs::write(&marker, b"HELLO-WII\n")?;
+        verify_file(&dir, b"a\x00b\xff")?;
         assert!(!path.try_exists()?);
         fs::write(&path, b"retain")?;
         assert_eq!(
-            verify_file(&path, b"replacement").unwrap_err().kind(),
+            verify_file(&dir, b"replacement").unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&path)?, b"retain");
         fs::remove_file(&path)?;
+        fs::remove_file(&marker)?;
+        fs::remove_dir(dir)
+    }
+
+    #[test]
+    fn only_an_exact_marker_allows_writes() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("hello-marker-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let marker = dir.join("ALLOW.TXT");
+        assert_eq!(
+            verify_file(&dir, b"").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        for wrong in [
+            b"".as_slice(),
+            b"HELLO-WII",
+            b"HELLO-WII\n!",
+            b"hello-wii\n",
+        ] {
+            fs::write(&marker, wrong)?;
+            assert_eq!(
+                verify_file(&dir, b"").unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+            assert_eq!(fs::read(&marker)?, wrong);
+            assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        }
+        fs::write(&marker, b"HELLO-WII\n")?;
+        verify_file(&dir, b"")?;
+        assert_eq!(fs::read(&marker)?, b"HELLO-WII\n");
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        fs::remove_file(&marker)?;
         fs::remove_dir(dir)
     }
 

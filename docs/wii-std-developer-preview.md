@@ -6,28 +6,41 @@ or physical hardware acceptance.
 
 ## From SDK checkout to an HBC app folder
 
-Use a clean SDK Git checkout. Install the pinned compiler, Rust sources and
-development tools before going offline, and populate the Cargo cache. Run
-these commands from the SDK root. Set `work` to an existing, private scratch
-directory outside both the SDK and application tree; the named children must
-not exist yet.
+From a clean SDK Git checkout, [prepare the pinned toolchain and offline
+cache](wii-std-application.md#offline-developer-preview). Use a new sibling
+directory outside any other Git checkout. From the SDK root run:
 
 ```sh
-python3 scripts/wii-std-package.py doctor
-python3 scripts/wii-std-package.py new "$work/hello project"
-python3 scripts/wii-std-package.py package "$work/hello project" "$work/sd-package" --sd
-python3 scripts/wii-std-package.py verify "$work/sd-package"
+python3 scripts/wii-std-package.py demo "../Wii demo"
 ```
 
-Omit `--sd` for the default app. The SD variant requires disposable FAT media.
-Only the `apps/hello-wii/` directory is the deployable app. The local receipts
-identify the source, toolchain, DOL, metadata, and matching ELF. Keep the
-receipts and the original build output while verifying; do not distribute
-machine-local paths from the raw build manifest. The non-Git input contract is
-limited to the locked standalone starter shape. Retain an independent Git
-project for applications that need extra sources or unsupported inputs.
+This creates an independent Cargo project in `../Wii demo/source/`, builds it,
+and verifies the package in `../Wii demo/package/`. It never installs or runs
+the app. The default demo uses a worker thread and console output; **the app
+does not mount or write storage**. HBC still needs a way to load it.
+
+For the [optional marked FAT32 test](../examples/hello-wii/README.md#optional-sd-check),
+use a separate new destination and opt in:
+
+```sh
+python3 scripts/wii-std-package.py demo "../Wii SD demo" --sd
+```
+
+Only `package/apps/hello-wii/` is deployable. Both variants share that folder
+name: use one at a time and never overwrite an existing app. Keep the local
+build and package receipts for verification, not distribution. See the
+[hardware checklist](../examples/hello-wii/README.md#hardware-checklist)
+for the expected output, failure cases and separate return checks. To edit
+and repackage this source, use the [standalone build workflow](wii-std-application.md).
+The source must keep its relative path to this SDK.
 
 ## HBC acceptance in Dolphin
+
+Run one HBC emulator at a time on an isolated test network. The runner's
+`--port` selects only the debugger socket. The emulated HBC can also listen
+on TCP 4299, including on the host's network interface. Do not start another
+HBC run or send Wiiload traffic until the emulator has exited. The listener
+can disappear temporarily while an app runs.
 
 Use an unmodified HBC tools checkout and the exact reference WAD, sibling
 return stub and Dolphin expected by the runner. These are explicit local inputs;
@@ -38,9 +51,13 @@ disposable emulator profile and verifies the installed HBC identity. Set
 ```sh
 python3 scripts/check-hello-wii-hbc.py \
   --hbc-tools "$hbc_tools" --wad "$hbc_wad" --dolphin "$dolphin" \
-  --package-root "$work/sd-package" --source "$work/hello project" \
-  --scratch "$work" --out "$work/sd-hbc-result" --mode sd --llvm-nm "$llvm_nm"
+  --package-root "../Wii demo/package" --source "../Wii demo/source" \
+  --scratch "$work" --out "$work/default-hbc-result" --mode default --llvm-nm "$llvm_nm"
 ```
+
+Use Python 3.11+ for this runner. Set `work` to an existing private scratch
+directory and each output to a new path. For the marked variant, use the
+two paths under `../Wii SD demo` and change the mode to `sd` or `collision`.
 
 Read `result.json`, `run.json` and the raw log. A pass requires the worker's
 output and return status, HBC returning through IOS, working menu input, and a
