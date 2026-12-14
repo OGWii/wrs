@@ -99,9 +99,15 @@ synchronization, input, storage, clocks, network, and entropy requirements.
 Test the services that it uses through their production APIs on a real Wii.
 Record the console model, DOL hash, test results, and open failures.
 
-Default `HashMap` seeding still requires a verified entropy source. A game
-pseudorandom sequence is not a secure entropy source. Do not enable a service
-from a successful link or an emulator result alone.
+On Wii, even an empty `HashMap::new()` or `HashSet::new()` constructs
+`RandomState`. Its first seed request on a thread panics and aborts the app.
+Use `BTreeMap` or `BTreeSet` when the keys implement `Ord`. Check transitive
+dependencies too: a successful build does not test their initialization paths.
+
+An empty `SystemRng` fill needs no entropy. A nonempty fill panics; it does not
+return a recoverable error. The external `getrandom` crate selects its backend
+independently of std. A deterministic test hasher or game PRNG cannot provide
+an unpredictable seed. See the [entropy decision](wii-std-sync.md#entropy-decision).
 
 See the [readiness checklist](wii-std-checklist.md),
 [service probes](wii-std-service-probes.md), and

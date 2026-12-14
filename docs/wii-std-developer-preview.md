@@ -4,6 +4,10 @@ This preview builds the locked Hello Wii starter and verifies its application
 lifecycle in Dolphin. It does not claim a general-purpose Wii standard library
 or physical hardware acceptance.
 
+**Check [nine common porting limits](wii-std-compatibility.md) first.**
+A default `HashMap` or `HashSet` can compile and then abort at construction.
+Use `BTreeMap` or `BTreeSet` for ordered keys.
+
 ## From SDK checkout to an HBC app folder
 
 From a clean SDK Git checkout, [prepare the pinned toolchain and offline
