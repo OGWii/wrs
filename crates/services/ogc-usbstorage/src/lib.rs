@@ -43,7 +43,9 @@ pub unsafe fn open(dev: *mut sys::UsbStorageHandle, device_id: i32, vid: u16, pi
 /// # Safety
 ///
 /// `dev` must be null or a valid writable, closed storage handle. Do not reuse
-/// a handle after an operation times out until `close` succeeds.
+/// a handle after an operation times out until `close` succeeds. If open
+/// fails and `usb_fd` is still live, keep the handle alive and unmoved until
+/// its outstanding request drains and close succeeds.
 pub unsafe fn try_open(
     dev: *mut sys::UsbStorageHandle,
     device_id: i32,

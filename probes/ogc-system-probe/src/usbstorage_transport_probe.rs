@@ -236,7 +236,12 @@ pub fn run(logger: &mut ProbeLogger) {
     // SAFETY: This entry point runs once. The synchronous APIs own all accesses
     // during requests; permanent storage also preserves a failed close's state.
     let handle = ptr::addr_of_mut!(HANDLE).cast::<storage::UsbStorageHandle>();
-    unsafe { handle.write(storage::UsbStorageHandle::default()) };
+    unsafe {
+        handle.write(storage::UsbStorageHandle {
+            usb_fd: -1,
+            ..storage::UsbStorageHandle::default()
+        })
+    };
     let mut selected = None;
     for entry in entries.iter().take(count) {
         logger.note_i32("STEP USB open candidate", entry.device_id);
@@ -249,6 +254,18 @@ pub fn run(logger: &mut ProbeLogger) {
         if rc >= 0 {
             selected = Some(*entry);
             break;
+        }
+        if unsafe { (*handle).usb_fd } != -1 {
+            logger.record("failed USB open released its handle", false);
+            logger.note("UNTESTED later devices: retained handle needs successful close");
+            if close(logger, handle) {
+                operation(
+                    logger,
+                    "USB storage deinitialization completes",
+                    storage::deinitialize(),
+                );
+            }
+            return;
         }
     }
     logger.record(
@@ -294,6 +311,16 @@ pub fn run(logger: &mut ProbeLogger) {
             if !close(logger, handle) {
                 return;
             }
+        } else if unsafe { (*handle).usb_fd } != -1 {
+            logger.note("UNTESTED deinitialization: reopened handle needs successful close");
+            if close(logger, handle) {
+                operation(
+                    logger,
+                    "USB storage deinitialization completes",
+                    storage::deinitialize(),
+                );
+            }
+            return;
         }
     } else {
         logger.note(

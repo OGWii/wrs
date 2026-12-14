@@ -268,7 +268,9 @@ pub fn deinitialize() -> i32 {
 /// # Safety
 ///
 /// `dev` must be null or a valid writable, closed `UsbStorageHandle`. Do not
-/// reopen a handle after an operation times out until `close` succeeds.
+/// reopen a handle after an operation times out until `close` succeeds. If
+/// open fails with a live `usb_fd`, keep the handle alive and unmoved until
+/// the outstanding request drains and close succeeds.
 #[cfg(target_arch = "powerpc")]
 pub unsafe fn open(dev: *mut UsbStorageHandle, device_id: i32, vid: u16, pid: u16) -> i32 {
     wii_backend::open(dev, device_id, vid, pid)
