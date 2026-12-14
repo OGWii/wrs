@@ -9,8 +9,8 @@ handoff. The app does not use randomized collections, entropy or networking.
 
 ## Build from the SDK root
 
-Use the SDK's [build instructions](../../../docs/wii-std-application.md).
-The installed `nightly` alias must match [the source lock](../../../rust-std/source-lock.json).
+Use the SDK's [build instructions](../../docs/wii-std-application.md).
+The installed `nightly` alias must match [the source lock](../../rust-std/source-lock.json).
 Compare the full commit from `rustup run nightly rustc -Vv`, not just its
 date. Install matching Rust sources and LLVM tools before working offline.
 The commands below assume a populated Cargo cache.
