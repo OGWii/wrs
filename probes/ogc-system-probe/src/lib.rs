@@ -939,6 +939,19 @@ pub fn run_exfat_browse_probe_bin() -> i32 {
     finish_probe()
 }
 
+#[cfg(all(target_arch = "powerpc", feature = "exfat-write-fixture-probe"))]
+mod exfat_write_fixture;
+
+#[cfg(all(target_arch = "powerpc", feature = "exfat-write-fixture-probe"))]
+pub fn run_exfat_write_fixture_probe_bin() -> i32 {
+    let mut logger =
+        init_probe_logger_with_page_reports(false, probe_support::ProbeLoggerOptions::disabled());
+    logger.section("DISPOSABLE EXFAT WRITE");
+    exfat_write_fixture::run(&mut logger);
+    logger.summary();
+    finish_probe()
+}
+
 #[cfg(target_arch = "powerpc")]
 /// Checks guarded read/write exFAT fixtures through the Wii SD driver.
 pub fn run_exfat_sd_probe_bin() -> i32 {

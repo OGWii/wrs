@@ -1691,6 +1691,9 @@ fn build_probe_selection(
         if names.contains(&"ipc_relaunch_probe") {
             binaries.push("ipc_relaunch_probe");
         }
+        if names.contains(&"exfat_write_fixture_probe") {
+            binaries.push("exfat_write_fixture_probe");
+        }
         if names.contains(&"ios_reload_probe") {
             binaries.push("ios_reload_probe");
         }
@@ -1743,6 +1746,10 @@ fn build_probe_selection(
                 .env("CARGO_ENCODED_RUSTFLAGS", &rustflags)
                 .env_remove("RUSTFLAGS")
                 .current_dir(&root);
+            if selected.is_some_and(|names| names.contains(&"exfat_write_fixture_probe")) {
+                command.args(["--features", "ogc-system-probe/exfat-write-fixture-probe"]);
+            }
+
             if let Some(features) = mode.features_for(selected) {
                 command.arg("--features").arg(features);
             }

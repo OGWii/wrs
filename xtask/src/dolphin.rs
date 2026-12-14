@@ -97,9 +97,12 @@ struct ProbeSpec {
 
 impl ProbeSpec {
     fn needs_nand_source(self) -> bool {
-        // The loader-format probe boots a DOL and reads only embedded bytes.
-        // Other probes retain their existing installed-System-Menu preflight.
-        self.name != "loader_formats_probe"
+        // The loader-format and guarded SD fixture probes need no installed
+        // System Menu; use a fresh synthetic profile for those probes.
+        !matches!(
+            self.name,
+            "loader_formats_probe" | "exfat_write_fixture_probe"
+        )
     }
 }
 
@@ -919,6 +922,17 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
 }
 
 fn validate_sd_image_selection(options: &Options) -> Result<Option<PathBuf>, String> {
+    let guarded = options
+        .probes
+        .iter()
+        .any(|name| name == "exfat_write_fixture_probe");
+    if guarded
+        && (options.probes.len() != 1
+            || !options.allow_sd_image_writes
+            || options.sd_image.is_none())
+    {
+        return Err("exfat_write_fixture_probe requires an exclusive selection, --sd-image, and --allow-sd-image-writes".into());
+    }
     let exfat_selected = options
         .probes
         .iter()
@@ -944,6 +958,9 @@ fn validate_sd_image_selection(options: &Options) -> Result<Option<PathBuf>, Str
             "{}: expected a nonempty raw SD image",
             path.display()
         ));
+    }
+    if guarded && metadata.len() != 64 * 1024 * 1024 {
+        return Err("exfat_write_fixture_probe requires an exact 64 MiB fixture".into());
     }
     Ok(Some(path))
 }
@@ -1098,6 +1115,13 @@ fn select_probes(names: &[String]) -> Result<Vec<ProbeSpec>, String> {
                 return Ok(ProbeSpec {
                     name: "ogc_system_probe",
                     timeout_seconds: 360,
+                    input_pipe: false,
+                });
+            }
+            if name == "exfat_write_fixture_probe" {
+                return Ok(ProbeSpec {
+                    name: "exfat_write_fixture_probe",
+                    timeout_seconds: 90,
                     input_pipe: false,
                 });
             }
@@ -1329,9 +1353,12 @@ fn validate_usb_passthrough_selection(
 #[cfg(test)]
 mod usb_read_selection_tests {
     #[test]
-    fn only_loader_formats_probe_can_boot_without_a_source_nand() {
+    fn only_self_contained_probes_can_boot_without_a_source_nand() {
         for spec in super::PROBES {
-            assert_eq!(spec.needs_nand_source(), spec.name != "loader_formats_probe");
+            assert_eq!(
+                spec.needs_nand_source(),
+                !matches!(spec.name, "loader_formats_probe" | "exfat_write_fixture_probe")
+            );
         }
     }
 
@@ -1598,6 +1625,8 @@ fn run_probe(
     let private_sd = media
         .sd_image
         .map(|source| {
+            fs::create_dir_all(&nand_copy.path)
+                .map_err(|err| format!("{}: {err}", nand_copy.path.display()))?;
             let path = nand_copy.path.join("libogc-probe-sd.raw");
             let bytes = fs::copy(source, &path)
                 .map_err(|err| format!("private SD copy {}: {err}", path.display()))?;
@@ -3905,6 +3934,33 @@ mod tests {
         bytes[7] ^= 1;
         assert!(!super::valid_wii_state_checksum(&bytes));
         assert!(!super::valid_wii_state_checksum(&bytes[..7]));
+    }
+
+    #[test]
+    fn guarded_exfat_writer_refuses_implicit_media_or_mixed_runs() {
+        for args in [
+            vec!["--probe", "exfat_write_fixture_probe"],
+            vec![
+                "--probe",
+                "exfat_write_fixture_probe",
+                "--sd-image",
+                "missing.img",
+            ],
+            vec![
+                "--probe",
+                "exfat_write_fixture_probe",
+                "--probe",
+                "exfat_sd_probe",
+                "--sd-image",
+                "missing.img",
+                "--allow-sd-image-writes",
+            ],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let options = super::parse_options(&args).unwrap();
+            let error = super::validate_sd_image_selection(&options).unwrap_err();
+            assert!(error.contains("exclusive selection"), "{error}");
+        }
     }
 
     #[test]

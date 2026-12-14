@@ -555,6 +555,17 @@ pub fn create_file(path: &str) -> Result<File, Error> {
     )
 }
 
+/// Create a new file exclusively, write the entire payload, and check the
+/// medium after writing. Existing files are never replaced. An error may
+/// leave an incomplete file; flushing is not a power-loss durability barrier.
+pub fn write_new_file(path: &str, bytes: &[u8]) -> Result<(), Error> {
+    let mut file = create_file(path)?;
+    if !bytes.is_empty() && file.write(bytes)? != bytes.len() {
+        return Err(Error::Io);
+    }
+    file.flush()
+}
+
 /// Open an exFAT file with Newlib access and creation flags.
 pub fn open_with_flags(path: &str, flags: i32) -> Result<File, Error> {
     use ogc_sysbase::{O_ACCMODE, O_APPEND, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};

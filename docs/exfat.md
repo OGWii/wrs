@@ -212,3 +212,24 @@ See the [writable exFAT evidence](dolphin-runs/2026-11-20-exfat-writable/README.
 [Newlib mount evidence](dolphin-runs/2026-11-20-blockfs-newlib/README.md),
 [`std::fs` evidence](dolphin-runs/2026-11-20-blockfs-std/README.md), and the
 [FAT regression](dolphin-runs/2026-11-20-blockfs-fat-regression/suite.json).
+
+## Guarded exFAT SD write probe
+
+`write_new_file` creates the file exclusively, writes the full payload, and
+checks the medium after writing. It never overwrites a file. A failure can
+leave an incomplete file or dirty volume. This is not an atomic replace or
+a guarantee of durability across power loss.
+
+Select `exfat_write_fixture_probe` explicitly in `dolphin-validate`.
+Provide an exact 64 MiB disposable exFAT SD image with a root file
+`hbc-write-fixture.guard` containing the line
+`WeeToolz disposable exFAT write fixture v1` and a terminating newline.
+Do not place `hbc-write-check.bin` on the input. Supply `--sd-image` and
+`--allow-sd-image-writes`; the runner attaches a private copy. Do not use a
+physical card. The probe first checks the marker in read-only mode, then tests
+exclusive create, writes across clusters, and verifies both files on a fresh
+read-only mount. These checks do not verify physical Wii media behavior.
+
+Dolphin 2609b passed all 14 checks on the marked image and refused the
+unmarked image without changing a byte on its private copy. The marked
+source image also stayed unchanged. Physical Wii checks remain pending.
