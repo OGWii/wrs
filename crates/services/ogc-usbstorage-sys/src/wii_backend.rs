@@ -927,10 +927,10 @@ mod tests {
         );
         assert_eq!(super::lun_count_after_get_max_lun(Err(-1)), Ok(1));
         assert_eq!(super::lun_count_after_get_max_lun(Ok(0)), Ok(1));
-        assert_eq!(
-            super::lun_count_after_get_max_lun(Ok(255)),
-            Err(USBSTORAGE_ENOINTERFACE)
-        );
+        assert_eq!(super::lun_count_after_get_max_lun(Ok(15)), Ok(16));
+        for invalid in [16, 254, 255] {
+            assert_eq!(super::lun_count_after_get_max_lun(Ok(invalid)), Ok(1));
+        }
     }
 
     #[test]

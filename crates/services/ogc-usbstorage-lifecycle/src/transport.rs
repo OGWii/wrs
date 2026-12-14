@@ -53,6 +53,11 @@ pub fn recover_without_timeout<T>(
     (result < 0 && result != timeout).then(recover)
 }
 
+/// Convert a device report into the count of supported BOT logical units.
+pub const fn reported_lun_count(maximum: u8) -> u8 {
+    if maximum <= 15 { maximum + 1 } else { 1 }
+}
+
 /// Abort recovery if a USB request times out. Its completion may still be pending.
 pub fn reset_until_timeout(timeout: i32, run: impl FnMut(BotResetStep) -> i32) -> i32 {
     reset_inner(run, Some(timeout))
@@ -191,6 +196,13 @@ mod tests {
         });
         assert_eq!(result, TIMEOUT);
         assert_eq!(calls, [BotResetStep::ClassReset]);
+    }
+
+    #[test]
+    fn invalid_bot_lun_reports_fall_back_to_lun_zero() {
+        for (report, count) in [(0, 1), (8, 9), (15, 16), (16, 1), (254, 1), (255, 1)] {
+            assert_eq!(reported_lun_count(report), count, "GET_MAX_LUN={report}");
+        }
     }
 
     #[test]

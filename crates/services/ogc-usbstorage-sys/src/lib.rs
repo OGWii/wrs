@@ -113,10 +113,10 @@ pub const fn lun_count_from_reported_max(reported_max: u8) -> Option<u8> {
 #[doc(hidden)]
 pub const fn lun_count_after_get_max_lun(result: Result<u8, i32>) -> Result<u8, i32> {
     match result {
-        Ok(reported_max) => match lun_count_from_reported_max(reported_max) {
-            Some(count) => Ok(count),
-            None => Err(USBSTORAGE_ENOINTERFACE),
-        },
+        // BOT has a four-bit LUN field. Use only LUN 0 if the report is invalid.
+        Ok(reported_max) => Ok(ogc_usbstorage_lifecycle::transport::reported_lun_count(
+            reported_max,
+        )),
         Err(USBSTORAGE_ETIMEDOUT) => Err(USBSTORAGE_ETIMEDOUT),
         Err(_) => Ok(1),
     }
