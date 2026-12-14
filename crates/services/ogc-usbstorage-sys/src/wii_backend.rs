@@ -2807,16 +2807,10 @@ fn transfer_blocks(
             },
             timeout_ticks,
         );
-        let result = if expected_geometry.is_some() && outcome.result >= 0 {
-            if outcome.status != 0 {
-                USBSTORAGE_ESTATUS
-            } else if outcome.residue != 0 {
-                USBSTORAGE_EDATARESIDUE
-            } else {
-                outcome.result
-            }
-        } else {
-            super::read_write_cycle_result(outcome.result, outcome.status)
+        let result = match transport::data_result(outcome.result, outcome.status, outcome.residue) {
+            Ok(result) | Err(transport::DataError::Transport(result)) => result,
+            Err(transport::DataError::ScsiStatus) => USBSTORAGE_ESTATUS,
+            Err(transport::DataError::Residue) => USBSTORAGE_EDATARESIDUE,
         };
         handle_last_used(dev).store(storage_now_seconds(), Ordering::Release);
         result

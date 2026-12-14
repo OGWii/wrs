@@ -113,6 +113,26 @@ pub fn suspend(suspended: &mut u8, fd: i32, suspend_device: impl FnOnce(i32) -> 
     0
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataError {
+    Transport(i32),
+    ScsiStatus,
+    Residue,
+}
+
+/// Check the terminal result of a complete block read or write.
+pub fn data_result(result: i32, status: u8, residue: u32) -> Result<i32, DataError> {
+    if result < 0 {
+        Err(DataError::Transport(result))
+    } else if status != 0 {
+        Err(DataError::ScsiStatus)
+    } else if residue != 0 {
+        Err(DataError::Residue)
+    } else {
+        Ok(result)
+    }
+}
+
 /// A malformed Bulk-Only Transport command status wrapper.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CswError {
@@ -233,6 +253,15 @@ mod tests {
         });
         assert_eq!(result, TIMEOUT);
         assert_eq!(calls, [BotResetStep::ClassReset]);
+    }
+
+    #[test]
+    fn block_io_rejects_a_failed_csw_even_when_usb_transferred_every_byte() {
+        assert_eq!(data_result(0, 0, 0), Ok(0));
+        assert_eq!(data_result(0, 1, 0), Err(DataError::ScsiStatus));
+        assert_eq!(data_result(0, 2, 0), Err(DataError::ScsiStatus));
+        assert_eq!(data_result(0, 0, 1), Err(DataError::Residue));
+        assert_eq!(data_result(-42, 2, 1), Err(DataError::Transport(-42)));
     }
 
     #[test]
