@@ -511,7 +511,18 @@ impl UsbControllerBus {
         if self
             .devices
             .iter()
-            .any(|device| usb_device_id_is_owned(device.fd, device.device_id, entry.device_id))
+            .any(|device| {
+                usb_device_id_is_owned(
+                    device.fd,
+                    UsbHotplugIdentity {
+                        device_id: device.device_id,
+                        vid: device.vid,
+                        pid: device.pid,
+                        token: device.discovery_token,
+                    },
+                    usb_entry_identity(&entry),
+                )
+            })
         {
             return None;
         }

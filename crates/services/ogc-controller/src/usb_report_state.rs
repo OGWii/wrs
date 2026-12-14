@@ -188,8 +188,16 @@ impl Drop for UsbRetirementWorkerGuard<'_> {
     }
 }
 
-pub(crate) const fn usb_device_id_is_owned(fd: i32, tracked_id: i32, candidate_id: i32) -> bool {
-    fd >= 0 && tracked_id == candidate_id
+pub(crate) const fn usb_device_id_is_owned(
+    fd: i32,
+    tracked: UsbHotplugIdentity,
+    candidate: UsbHotplugIdentity,
+) -> bool {
+    // Legacy OH0 uses zero for every descriptor and opens by vendor/product.
+    // For V5, retain the IOS ID claim across discovery-token changes until close.
+    fd >= 0
+        && tracked.device_id == candidate.device_id
+        && (tracked.device_id != 0 || (tracked.vid == candidate.vid && tracked.pid == candidate.pid))
 }
 
 #[cfg(test)]
@@ -292,9 +300,25 @@ mod tests {
 
     #[test]
     fn open_descriptor_keeps_device_id_owned_after_disconnect() {
-        assert!(usb_device_id_is_owned(4, 77, 77));
-        assert!(!usb_device_id_is_owned(-1, 77, 77));
-        assert!(!usb_device_id_is_owned(4, 77, 78));
+        let opened = UsbHotplugIdentity { device_id: 77, vid: 1, pid: 2, token: 4 };
+        assert!(usb_device_id_is_owned(4, opened, UsbHotplugIdentity { token: 5, ..opened }));
+        assert!(!usb_device_id_is_owned(-1, opened, opened));
+        assert!(!usb_device_id_is_owned(
+            4, opened, UsbHotplugIdentity { device_id: 78, ..opened },
+        ));
+    }
+
+    #[test]
+    fn oh0_ownership_does_not_block_a_different_legacy_hid_model() {
+        let opened = UsbHotplugIdentity { device_id: 0, vid: 0x1234, pid: 0x5678, token: 0 };
+        assert!(usb_device_id_is_owned(4, opened, opened));
+        assert!(!usb_device_id_is_owned(-1, opened, opened));
+        assert!(!usb_device_id_is_owned(
+            4, opened, UsbHotplugIdentity { pid: 0x9012, ..opened },
+        ));
+        assert!(!usb_device_id_is_owned(
+            4, opened, UsbHotplugIdentity { vid: 0x4321, ..opened },
+        ));
     }
 }
 
