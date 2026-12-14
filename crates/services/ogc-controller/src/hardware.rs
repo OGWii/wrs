@@ -2086,7 +2086,7 @@ impl ControllerManager {
             raw_buttons.pad_held[chan] = raw_frame.held as u16;
             raw_buttons.pad_up[chan] = raw_frame.up as u16;
             if let Some(state) = read_gamecube_controller(chan as i32, gc_scan) {
-                self.assign_with_transitions(&mut snapshot, &mut seen, GC_SLOT_BASE + chan, state);
+                self.push_with_transitions(&mut snapshot, &mut seen, GC_SLOT_BASE + chan, state);
                 let connection = match pad::pad_is_wireless(chan as i32) {
                     Some(true) => ControllerConnection::Wireless,
                     Some(false) => ControllerConnection::Wired,
@@ -2149,7 +2149,7 @@ impl ControllerManager {
             raw_buttons.wpad_up[chan] = raw_frame.up;
             if let Some(state) = state {
                 let metadata = sample.map(wpad_metadata).unwrap_or_default();
-                self.assign_with_transitions(
+                self.push_with_transitions(
                     &mut snapshot,
                     &mut seen,
                     WPAD_SLOT_BASE + chan,
@@ -2174,7 +2174,7 @@ impl ControllerManager {
             let connected = self.bluetooth[slot].connected;
             let state = self.bluetooth[slot].state;
             if wpad_ready && connected && state.connected {
-                self.assign_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE + slot, state);
+                self.push_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE + slot, state);
                 if is_switch_kind(state.kind) {
                     snapshot.set_colors(state.source, [self.bluetooth_colors(slot), None]);
                 }
@@ -2184,7 +2184,7 @@ impl ControllerManager {
         if let Some((left, right)) = active_pair {
             let state =
                 combine_joycon_pair(left, right, self.bluetooth[left], self.bluetooth[right]);
-            self.assign_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE + left, state);
+            self.push_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE + left, state);
             snapshot.set_colors(state.source, [self.bluetooth_colors(left), self.bluetooth_colors(right)]);
         }
 
@@ -2220,7 +2220,7 @@ impl ControllerManager {
             });
         }
         snapshot.take_errors(&mut self.source_errors);
-        self.release_disconnected_players(&snapshot);
+        crate::player_seats::assign_players(&mut self.player_sources, &mut snapshot);
 
         (snapshot, raw_buttons)
     }
@@ -2831,7 +2831,7 @@ impl ControllerManager {
                     if state.connected {
                         let transition_slot =
                             USB_GAMECUBE_SLOT_BASE + slot * MAX_GAMECUBE_CONTROLLERS + port;
-                        self.assign_with_transitions(snapshot, seen, transition_slot, state);
+                        self.push_with_transitions(snapshot, seen, transition_slot, state);
                         snapshot
                             .set_metadata(state.source, self.usb.devices[slot].gc_metadata[port]);
                         snapshot.set_connection(
@@ -2843,7 +2843,7 @@ impl ControllerManager {
                 continue;
             }
             if connected && state.connected {
-                self.assign_with_transitions(snapshot, seen, USB_SLOT_BASE + slot, state);
+                self.push_with_transitions(snapshot, seen, USB_SLOT_BASE + slot, state);
                 snapshot.set_metadata(state.source, self.usb.devices[slot].metadata);
             }
         }
@@ -2895,67 +2895,6 @@ impl ControllerManager {
         state = sample;
         seen[slot] = true;
         snapshot.push_identified(state, id);
-    }
-
-    fn assign_with_transitions(
-        &mut self,
-        snapshot: &mut ControllerSnapshot,
-        seen: &mut [bool; MAX_CONTROLLERS],
-        slot: usize,
-        state: ControllerState,
-    ) {
-        let mut one = ControllerSnapshot::empty();
-        self.push_with_transitions(&mut one, seen, slot, state);
-        let Some(state) = one.controllers().first().copied() else {
-            return;
-        };
-        let player = self.assigned_player(state.source).or_else(|| {
-            let player = self.assign_new_player(state.source)?;
-            self.player_sources[player] = state.source;
-            Some(player)
-        });
-        if let Some(player) = player {
-            snapshot.assign_player(player, state);
-        }
-        if let Some(id) = one.controller_id(state.source) {
-            snapshot.push_identified(state, id);
-        }
-    }
-
-    fn assigned_player(&self, source: ControllerSource) -> Option<usize> {
-        if source == ControllerSource::Unknown {
-            return None;
-        }
-        self.player_sources
-            .iter()
-            .position(|assigned| *assigned == source)
-    }
-
-    fn assign_new_player(&self, source: ControllerSource) -> Option<usize> {
-        if source == ControllerSource::Unknown {
-            return None;
-        }
-        if let Some(player) = preferred_player_slot(source) {
-            return (self.player_sources[player] == ControllerSource::Unknown).then_some(player);
-        }
-        self.player_sources
-            .iter()
-            .position(|source| *source == ControllerSource::Unknown)
-    }
-
-    fn release_disconnected_players(&mut self, snapshot: &ControllerSnapshot) {
-        for player_source in &mut self.player_sources {
-            if *player_source == ControllerSource::Unknown {
-                continue;
-            }
-            if !snapshot
-                .controllers()
-                .iter()
-                .any(|controller| controller.source == *player_source)
-            {
-                *player_source = ControllerSource::Unknown;
-            }
-        }
     }
 
     fn release_player_source(&mut self, source: ControllerSource) {
@@ -3076,19 +3015,6 @@ fn switch_calibration_valid_for_kind(
         ControllerKind::JoyConLeft => left_valid,
         ControllerKind::JoyConRight => right_valid,
         _ => false,
-    }
-}
-
-fn preferred_player_slot(source: ControllerSource) -> Option<usize> {
-    match source {
-        ControllerSource::GameCube(chan) | ControllerSource::WiiBluetooth(chan) => {
-            Some(chan as usize).filter(|idx| *idx < MAX_CONTROLLERS)
-        }
-        ControllerSource::UsbGameCube { adapter_slot, port } => {
-            Some(adapter_slot as usize * MAX_GAMECUBE_CONTROLLERS + port as usize)
-                .filter(|idx| *idx < MAX_CONTROLLERS)
-        }
-        _ => None,
     }
 }
 
@@ -4407,19 +4333,20 @@ mod tests {
         let mut snapshot = ControllerSnapshot::empty();
         let mut seen = [false; MAX_CONTROLLERS];
 
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             GC_SLOT_BASE,
             controller_state(ControllerSource::GameCube(0), Buttons::A),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             USB_SLOT_BASE,
             controller_state(ControllerSource::UsbHid(0), Buttons::B),
         );
 
+        crate::player_seats::assign_players(&mut manager.player_sources, &mut snapshot);
         assert_eq!(
             snapshot.player(0).unwrap().source,
             ControllerSource::GameCube(0)
@@ -4438,19 +4365,20 @@ mod tests {
         let mut snapshot = ControllerSnapshot::empty();
         let mut seen = [false; MAX_CONTROLLERS];
 
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             GC_SLOT_BASE + 1,
             controller_state(ControllerSource::GameCube(1), Buttons::A),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             USB_SLOT_BASE,
             controller_state(ControllerSource::UsbHid(0), Buttons::B),
         );
 
+        crate::player_seats::assign_players(&mut manager.player_sources, &mut snapshot);
         assert_eq!(
             snapshot.player(0).unwrap().source,
             ControllerSource::UsbHid(0)
@@ -4469,40 +4397,43 @@ mod tests {
         let mut snapshot = ControllerSnapshot::empty();
         let mut seen = [false; MAX_CONTROLLERS];
 
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             GC_SLOT_BASE,
             controller_state(ControllerSource::GameCube(0), Buttons::A),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             USB_SLOT_BASE,
             controller_state(ControllerSource::UsbHid(0), Buttons::B),
         );
 
+        crate::player_seats::assign_players(&mut manager.player_sources, &mut snapshot);
+
         let mut next = ControllerSnapshot::empty();
         let mut next_seen = [false; MAX_CONTROLLERS];
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut next,
             &mut next_seen,
             GC_SLOT_BASE,
             controller_state(ControllerSource::GameCube(0), Buttons::A),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut next,
             &mut next_seen,
             GC_SLOT_BASE + 1,
             controller_state(ControllerSource::GameCube(1), Buttons::X),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut next,
             &mut next_seen,
             USB_SLOT_BASE,
             controller_state(ControllerSource::UsbHid(0), Buttons::B),
         );
 
+        crate::player_seats::assign_players(&mut manager.player_sources, &mut next);
         assert_eq!(
             next.player(0).unwrap().source,
             ControllerSource::GameCube(0)
@@ -4518,40 +4449,43 @@ mod tests {
         let mut snapshot = ControllerSnapshot::empty();
         let mut seen = [false; MAX_CONTROLLERS];
 
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             GC_SLOT_BASE,
             controller_state(ControllerSource::GameCube(0), Buttons::A),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut snapshot,
             &mut seen,
             BT_SLOT_BASE,
             controller_state(ControllerSource::BluetoothHid(0), Buttons::B),
         );
 
+        crate::player_seats::assign_players(&mut manager.player_sources, &mut snapshot);
+
         let mut next = ControllerSnapshot::empty();
         let mut next_seen = [false; MAX_CONTROLLERS];
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut next,
             &mut next_seen,
             GC_SLOT_BASE,
             controller_state(ControllerSource::GameCube(0), Buttons::A),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut next,
             &mut next_seen,
             WPAD_SLOT_BASE + 1,
             controller_state(ControllerSource::WiiBluetooth(1), Buttons::X),
         );
-        manager.assign_with_transitions(
+        manager.push_with_transitions(
             &mut next,
             &mut next_seen,
             BT_SLOT_BASE,
             controller_state(ControllerSource::BluetoothHid(0), Buttons::B),
         );
 
+        crate::player_seats::assign_players(&mut manager.player_sources, &mut next);
         assert_eq!(
             next.player(0).unwrap().source,
             ControllerSource::GameCube(0)
@@ -4590,8 +4524,9 @@ mod tests {
         let mut snapshot = ControllerSnapshot::empty();
         let mut seen = [false; MAX_CONTROLLERS];
         let state = combine_joycon_pair(0, 1, manager.bluetooth[0], manager.bluetooth[1]);
-        manager.assign_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE, state);
+        manager.push_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE, state);
 
+        crate::player_seats::assign_players(&mut manager.player_sources, &mut snapshot);
         let paired = snapshot.player(0).unwrap();
         assert_eq!(paired.source, ControllerSource::BluetoothHidPair(0, 1));
         assert_eq!(paired.kind, ControllerKind::JoyConPair);

@@ -16,6 +16,8 @@ pub use model::*;
 mod joycon;
 #[cfg(any(test, target_arch = "powerpc"))]
 mod recovery;
+#[cfg(any(test, target_arch = "powerpc"))]
+mod player_seats;
 mod roster;
 pub use roster::*;
 pub mod hid;
