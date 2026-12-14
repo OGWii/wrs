@@ -17,8 +17,15 @@ pub enum BotResetStep {
 }
 
 /// Complete reset recovery and return the first failed operation.
-pub fn reset(mut run: impl FnMut(BotResetStep) -> i32) -> i32 {
+pub fn reset(run: impl FnMut(BotResetStep) -> i32) -> i32 {
+    reset_inner(run, None)
+}
+
+fn reset_inner(mut run: impl FnMut(BotResetStep) -> i32, timeout: Option<i32>) -> i32 {
     let mut result = run(BotResetStep::ClassReset);
+    if Some(result) == timeout {
+        return result;
+    }
     for step in [
         BotResetStep::DelayMs(60),
         BotResetStep::ClearInHalt,
@@ -27,11 +34,28 @@ pub fn reset(mut run: impl FnMut(BotResetStep) -> i32) -> i32 {
         BotResetStep::DelayMs(10),
     ] {
         let next_result = run(step);
+        if Some(next_result) == timeout {
+            return next_result;
+        }
         if result >= 0 && next_result < 0 {
             result = next_result;
         }
     }
     result
+}
+
+/// Run recovery only for an ordinary transport error.
+pub fn recover_without_timeout<T>(
+    result: i32,
+    timeout: i32,
+    recover: impl FnOnce() -> T,
+) -> Option<T> {
+    (result < 0 && result != timeout).then(recover)
+}
+
+/// Abort recovery if a USB request times out. Its completion may still be pending.
+pub fn reset_until_timeout(timeout: i32, run: impl FnMut(BotResetStep) -> i32) -> i32 {
+    reset_inner(run, Some(timeout))
 }
 
 /// Commit the suspended state only after the USB request succeeds.
@@ -141,6 +165,32 @@ mod tests {
             -41
         );
         assert_eq!(calls, 6);
+    }
+
+    #[test]
+    fn timed_out_request_does_not_submit_recovery() {
+        const TIMEOUT: i32 = -10008;
+        assert_eq!(
+            recover_without_timeout(TIMEOUT, TIMEOUT, || panic!("submitted recovery")),
+            None::<()>,
+        );
+        assert_eq!(
+            recover_without_timeout(32, TIMEOUT, || panic!("recovered success")),
+            None::<()>,
+        );
+        assert_eq!(recover_without_timeout(-5, TIMEOUT, || -7), Some(-7));
+    }
+
+    #[test]
+    fn timed_out_class_reset_does_not_clear_either_endpoint() {
+        const TIMEOUT: i32 = -10008;
+        let mut calls = Vec::new();
+        let result = reset_until_timeout(TIMEOUT, |step| {
+            calls.push(step);
+            if step == BotResetStep::ClassReset { TIMEOUT } else { 0 }
+        });
+        assert_eq!(result, TIMEOUT);
+        assert_eq!(calls, [BotResetStep::ClassReset]);
     }
 
     #[test]

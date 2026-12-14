@@ -14,7 +14,7 @@ use ogc_system_sys::{
 use ogc_usb_sys as usb;
 
 use super::*;
-use ogc_usbstorage_lifecycle::transport::{self, BotResetStep, reset as run_bot_reset_sequence};
+use ogc_usbstorage_lifecycle::transport::{self, BotResetStep, reset_until_timeout as run_bot_reset_sequence};
 use ogc_usbstorage_lifecycle::{self as close_policy, CloseOperations};
 
 const TAG_START: u32 = 0x0bad_c0de;
@@ -691,7 +691,7 @@ mod tests {
         let mut calls = [BotResetStep::ClassReset; 6];
         let mut count = 0;
 
-        let result = run_bot_reset_sequence(|step| {
+        let result = run_bot_reset_sequence(USBSTORAGE_ETIMEDOUT, |step| {
             calls[count] = step;
             count += 1;
             match step {
@@ -718,7 +718,7 @@ mod tests {
 
     #[test]
     fn bot_reset_returns_endpoint_clear_failure() {
-        let result = run_bot_reset_sequence(|step| match step {
+        let result = run_bot_reset_sequence(USBSTORAGE_ETIMEDOUT, |step| match step {
             BotResetStep::ClassReset => USBSTORAGE_OK,
             BotResetStep::ClearInHalt | BotResetStep::ClearOutHalt => -42,
             BotResetStep::DelayMs(_) => USBSTORAGE_OK,
@@ -1364,6 +1364,14 @@ fn decode_csw_result(csw: &[u8; CSW_SIZE], tag: u32, status: &mut u8, residue: &
     }
 }
 
+fn recover_bulk_result(fd: i32, endpoint: u8, result: i32) -> i32 {
+    transport::recover_without_timeout(result, USBSTORAGE_ETIMEDOUT, || {
+        usb::clear_halt(fd, endpoint)
+    })
+    .filter(|clear_result| *clear_result < 0)
+    .unwrap_or(result)
+}
+
 unsafe fn read_start_stop_csw(
     dev: &mut UsbStorageHandle,
     status: &mut u8,
@@ -1391,22 +1399,14 @@ unsafe fn read_start_stop_csw(
 
     let (rc, csw) = match unsafe { wait_async_control(control, timeout_ticks) } {
         Ok(result) => result,
-        Err(error) => {
-            let clear_result = usb::clear_halt(dev.usb_fd, dev.ep_in);
-            return if clear_result < 0 {
-                clear_result
-            } else {
-                error
-            };
-        }
+        Err(error) => return recover_bulk_result(dev.usb_fd, dev.ep_in, error),
     };
 
     if rc > 0 && rc != CSW_SIZE as i32 {
         return USBSTORAGE_ESHORTREAD;
     }
     if rc < 0 {
-        let clear_result = usb::clear_halt(dev.usb_fd, dev.ep_in);
-        return if clear_result < 0 { clear_result } else { rc };
+        return recover_bulk_result(dev.usb_fd, dev.ep_in, rc);
     }
 
     let mut ignored_residue = 0;
@@ -1451,7 +1451,7 @@ unsafe fn mass_storage_reset(dev: &mut UsbStorageHandle) -> i32 {
     if let Some(error) = pending_bulk_error(unsafe { handle_retval_atomic(dev) }) {
         return error;
     }
-    run_bot_reset_sequence(|step| match step {
+    run_bot_reset_sequence(USBSTORAGE_ETIMEDOUT, |step| match step {
         BotResetStep::ClassReset => unsafe {
             bot_reset_control_with_timeout(dev, BOT_RESET_CONTROL_TIMEOUT_TICKS)
         },
@@ -1591,23 +1591,7 @@ unsafe fn bulk_message_with_timeout(
             if matches!(state, close_policy::bulk::State::AlarmCancelFailed { .. }) {
                 return USBSTORAGE_EINIT;
             }
-            if matches!(state, close_policy::bulk::State::TimedOut { .. }) {
-                let clear_result = usb::clear_halt(dev.usb_fd, endpoint);
-                return if clear_result < 0 {
-                    clear_result
-                } else {
-                    USBSTORAGE_ETIMEDOUT
-                };
-            }
-            if result < 0 {
-                let clear_result = usb::clear_halt(dev.usb_fd, endpoint);
-                return if clear_result < 0 {
-                    clear_result
-                } else {
-                    result
-                };
-            }
-            return result;
+            return recover_bulk_result(dev.usb_fd, endpoint, result);
         }
         lwp::yield_thread();
     }
@@ -1816,6 +1800,14 @@ unsafe fn cycle_locked(dev: &mut UsbStorageHandle, request: CycleRequest<'_>) ->
     unsafe { cycle_locked_with_timeout(dev, request, USBSTORAGE_CONTROL_TIMEOUT_TICKS) }
 }
 
+unsafe fn recover_bot_attempt(dev: &mut UsbStorageHandle, result: i32) -> Option<i32> {
+    let reset_result = transport::recover_without_timeout(result, USBSTORAGE_ETIMEDOUT, || {
+        unsafe { mass_storage_reset(dev) }
+    })
+    .unwrap_or(USBSTORAGE_OK);
+    bot_cycle_retry_error(result, reset_result)
+}
+
 unsafe fn cycle_locked_with_timeout(
     dev: &mut UsbStorageHandle,
     request: CycleRequest<'_>,
@@ -1843,8 +1835,7 @@ unsafe fn cycle_locked_with_timeout(
             );
             if outcome.result < 0 {
                 let attempt_result = outcome.result;
-                let reset_rc = mass_storage_reset(dev);
-                if let Some(error) = bot_cycle_retry_error(attempt_result, reset_rc) {
+                if let Some(error) = recover_bot_attempt(dev, attempt_result) {
                     outcome.result = error;
                     return outcome;
                 }
@@ -1862,8 +1853,7 @@ unsafe fn cycle_locked_with_timeout(
             );
             if outcome.result < 0 {
                 let attempt_result = outcome.result;
-                let reset_rc = mass_storage_reset(dev);
-                if let Some(error) = bot_cycle_retry_error(attempt_result, reset_rc) {
+                if let Some(error) = recover_bot_attempt(dev, attempt_result) {
                     outcome.result = error;
                     return outcome;
                 }
@@ -1879,8 +1869,7 @@ unsafe fn cycle_locked_with_timeout(
             );
             if outcome.result < 0 {
                 let attempt_result = outcome.result;
-                let reset_rc = mass_storage_reset(dev);
-                if let Some(error) = bot_cycle_retry_error(attempt_result, reset_rc) {
+                if let Some(error) = recover_bot_attempt(dev, attempt_result) {
                     outcome.result = error;
                     return outcome;
                 }
@@ -3009,6 +2998,10 @@ unsafe fn drive_is_inserted(drive: &Drive) -> bool {
                 super::startup::record(super::ProbeStage::MountLun, rc);
                 if rc == USBSTORAGE_INVALID_LUN {
                     continue;
+                }
+                if rc == USBSTORAGE_ETIMEDOUT {
+                    invalidate_removed_handle(drive.handle.get());
+                    return false;
                 }
                 if rc < 0 {
                     let reset_result = reset(drive.handle.get());
