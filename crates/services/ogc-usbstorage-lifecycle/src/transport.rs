@@ -63,6 +63,43 @@ pub fn reset_until_timeout(timeout: i32, run: impl FnMut(BotResetStep) -> i32) -
     reset_inner(run, Some(timeout))
 }
 
+/// Perform the normal SCSI INQUIRY probe with at most one retry.
+pub fn inquiry_device_type(timeout: i32, mut attempt: impl FnMut(&mut [u8; 36]) -> i32) -> i32 {
+    let mut response = [0u8; 36];
+    let first = attempt(&mut response);
+    if first == timeout {
+        return first;
+    }
+    if first >= 0 {
+        return i32::from(response[0] & 0x1f);
+    }
+    response.fill(0);
+    let second = attempt(&mut response);
+    if second >= 0 { i32::from(response[0] & 0x1f) } else { second }
+}
+
+/// Prepare a logical unit before Read Capacity.
+pub fn prepare_lun(
+    timeout: i32,
+    mut clear: impl FnMut() -> i32,
+    mut reset: impl FnMut() -> i32,
+    mut inquiry: impl FnMut() -> i32,
+) -> Result<(), i32> {
+    let clear_result = clear();
+    if clear_result == timeout {
+        return Err(timeout);
+    }
+    // For ordinary errors, keep the C preparation order and let Read Capacity
+    // provide the final result. A timeout can still own the transport.
+    if clear_result < 0 && (reset() == timeout || clear() == timeout) {
+        return Err(timeout);
+    }
+    if inquiry() == timeout {
+        return Err(timeout);
+    }
+    Ok(())
+}
+
 /// Commit the suspended state only after the USB request succeeds.
 pub fn suspend(suspended: &mut u8, fd: i32, suspend_device: impl FnOnce(i32) -> i32) -> i32 {
     if *suspended == 1 {
@@ -196,6 +233,42 @@ mod tests {
         });
         assert_eq!(result, TIMEOUT);
         assert_eq!(calls, [BotResetStep::ClassReset]);
+    }
+
+    #[test]
+    fn inquiry_stops_on_timeout_but_retries_an_ordinary_error() {
+        const TIMEOUT: i32 = -10008;
+        let mut calls = 0;
+        assert_eq!(inquiry_device_type(TIMEOUT, |_| {
+            calls += 1;
+            TIMEOUT
+        }), TIMEOUT);
+        assert_eq!(calls, 1);
+        calls = 0;
+        assert_eq!(inquiry_device_type(TIMEOUT, |response| {
+            calls += 1;
+            assert_eq!(response[0], 0);
+            response[0] = 0xe5;
+            if calls == 1 { -5 } else { 0 }
+        }), 5);
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn mount_preparation_stops_at_each_timeout_but_not_ordinary_errors() {
+        use core::cell::Cell;
+
+        const TIMEOUT: i32 = -10008;
+        for failure in 1..=5 {
+            let calls = Cell::new(0);
+            let next = || {
+                calls.set(calls.get() + 1);
+                if calls.get() == failure { TIMEOUT } else { -55 }
+            };
+            let result = prepare_lun(TIMEOUT, next, next, next);
+            assert_eq!(result, if failure <= 4 { Err(TIMEOUT) } else { Ok(()) });
+            assert_eq!(calls.get(), failure.min(4));
+        }
     }
 
     #[test]

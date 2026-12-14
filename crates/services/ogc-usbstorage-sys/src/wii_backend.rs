@@ -738,7 +738,7 @@ mod tests {
     #[test]
     fn inquiry_runs_two_cycles_after_failures_and_returns_the_second_result() {
         let mut calls = 0;
-        let result = super::inquiry_with_cycles(|response| {
+        let result = super::transport::inquiry_device_type(USBSTORAGE_ETIMEDOUT, |response| {
             calls += 1;
             assert_eq!(response, &[0; 36]);
             if calls == 1 {
@@ -756,7 +756,7 @@ mod tests {
     #[test]
     fn inquiry_stops_after_first_successful_cycle() {
         let mut calls = 0;
-        let result = super::inquiry_with_cycles(|response| {
+        let result = super::transport::inquiry_device_type(USBSTORAGE_ETIMEDOUT, |response| {
             calls += 1;
             response[0] = 0x83;
             USBSTORAGE_OK
@@ -1971,7 +1971,7 @@ unsafe fn inquiry_inner_with_timeout(
     timeout_ticks: u64,
 ) -> i32 {
     let cmd = [SCSI_INQUIRY, lun << 5, 0, 0, 36, 0];
-    inquiry_with_cycles(|response| {
+    transport::inquiry_device_type(USBSTORAGE_ETIMEDOUT, |response| {
         let outcome = unsafe {
             cycle_with_timeout(
                 dev,
@@ -1987,19 +1987,6 @@ unsafe fn inquiry_inner_with_timeout(
         };
         outcome.result
     })
-}
-
-fn inquiry_with_cycles(mut attempt: impl FnMut(&mut [u8; 36]) -> i32) -> i32 {
-    let mut response = [0u8; 36];
-    let mut result = USBSTORAGE_ESTATUS;
-    for _ in 0..2 {
-        response.fill(0);
-        result = attempt(&mut response);
-        if result >= 0 {
-            return (response[0] & 0x1f) as i32;
-        }
-    }
-    result
 }
 
 unsafe fn read_capacity_inner(
@@ -2524,9 +2511,9 @@ unsafe fn mount_lun_with_timeout_ticks(
 
 fn mount_lun_with<Delay, Clear, Reset, Inquiry, Capacity>(
     mut delay: Delay,
-    mut clear_errors: Clear,
-    mut reset: Reset,
-    mut inquiry: Inquiry,
+    clear_errors: Clear,
+    reset: Reset,
+    inquiry: Inquiry,
     mut read_capacity: Capacity,
 ) -> (i32, u32, u32)
 where
@@ -2537,15 +2524,9 @@ where
     Capacity: FnMut(&mut u32, &mut u32) -> i32,
 {
     delay();
-    let clear_result = clear_errors();
-    if clear_result < 0 {
-        // C performs both operations but lets their results be overwritten by
-        // Inquiry and then Read Capacity. Preserve that observable result flow.
-        let _reset_result_ignored_by_c = reset();
-        let _second_clear_result_ignored_by_c = clear_errors();
+    if let Err(error) = transport::prepare_lun(USBSTORAGE_ETIMEDOUT, clear_errors, reset, inquiry) {
+        return (error, 0, 0);
     }
-
-    let _inquiry_result_ignored_by_c = inquiry();
 
     let mut sector_size = 0u32;
     let mut sectors = 0u32;
