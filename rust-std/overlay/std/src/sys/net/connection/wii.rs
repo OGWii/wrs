@@ -5,6 +5,8 @@ use crate::sys::wii::NetRequest;
 use crate::time::Duration;
 #[path = "wii_error.rs"]
 mod wii_error;
+#[path = "wii_vectored.rs"]
+mod vectored;
 use wii_error::NetError;
 
 #[derive(Debug)]
@@ -287,14 +289,11 @@ impl TcpStream {
     }
 
     pub fn read_vectored(&self, buffers: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
-        match buffers.iter_mut().find(|b| !b.is_empty()) {
-            Some(buffer) => self.read(buffer),
-            None => self.read(&mut []),
-        }
+        vectored::read(buffers, |buffer| self.read(buffer))
     }
 
     pub fn is_read_vectored(&self) -> bool {
-        false
+        true
     }
 
     pub fn write(&self, buffer: &[u8]) -> io::Result<usize> {
@@ -302,14 +301,11 @@ impl TcpStream {
     }
 
     pub fn write_vectored(&self, buffers: &[IoSlice<'_>]) -> io::Result<usize> {
-        match buffers.iter().find(|b| !b.is_empty()) {
-            Some(buffer) => self.write(buffer),
-            None => self.write(&[]),
-        }
+        vectored::write(buffers, |buffer| self.write(buffer))
     }
 
     pub fn is_write_vectored(&self) -> bool {
-        false
+        true
     }
 
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {

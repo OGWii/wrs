@@ -27,6 +27,7 @@ const STANDALONE_RUST_TESTS: &[&str] = &[
     "tests/ogc-ipc-ioctl-buffers.rs",
     "tests/wii-std-errors/mappings.rs",
     "tests/wii-std-identity/settings.rs",
+    "tests/wii-std-network/vectored.rs",
     "tests/wii-std-ntlm/vectors.rs",
     "tests/wii-std-paths/adapter.rs",
     "tests/wii-std-stdio/adapter.rs",

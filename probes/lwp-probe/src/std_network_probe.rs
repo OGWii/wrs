@@ -1,7 +1,7 @@
 //! Real std TCP, DNS, UDP, clone ownership, and deadline acceptance.
 use ogc_std_runtime as runtime;
 use ogc_system_probe::probe_support::ProbeLogger;
-use std::io::{Read, Write};
+use std::io::{IoSlice, IoSliceMut, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Barrier};
 use std::thread;
@@ -455,13 +455,43 @@ fn tcp_loopback(logger: &mut ProbeLogger, peer: (std::net::Ipv4Addr, u16, u16)) 
                     .map(|error| network_detail(&error))
                     .unwrap_or_default(),
             );
-            let mut request = [0; 16];
-            socket.read_exact(&mut request)?;
+            let mut request = [0xcc; 19];
+            let (head, tail) = request.split_at_mut(1);
+            let received = socket.read_vectored(&mut [
+                IoSliceMut::new(&mut []),
+                IoSliceMut::new(head),
+                IoSliceMut::new(&mut []),
+                IoSliceMut::new(tail),
+            ])?;
+            logger.record_with_detail(
+                "TCP vectored read crosses slices and preserves untouched bytes",
+                (2..=16).contains(&received)
+                    && request[..received] == b"WII_STD_TCP_51A7"[..received]
+                    && request[received..].iter().all(|byte| *byte == 0xcc),
+                &format!("read={received}"),
+            );
+            if received > 16 {
+                return Err(std::io::Error::other("oversize TCP peer message"));
+            }
+            // Finish a legal short transfer so the peer still tests the full exchange.
+            socket.read_exact(&mut request[received..16])?;
             logger.record(
                 "TCP server receives fixed peer bytes",
-                &request == b"WII_STD_TCP_51A7",
+                &request[..16] == b"WII_STD_TCP_51A7",
             );
-            socket.write_all(&[0x51, 0xa7, 0x20, 0x26])?;
+            let reply = [0x51, 0xa7, 0x20, 0x26];
+            let sent = socket.write_vectored(&[
+                IoSlice::new(&[]),
+                IoSlice::new(&reply[..1]),
+                IoSlice::new(&[]),
+                IoSlice::new(&reply[1..]),
+            ])?;
+            logger.record_with_detail(
+                "TCP vectored write crosses slices",
+                (2..=reply.len()).contains(&sent),
+                &format!("sent={sent}"),
+            );
+            socket.write_all(&reply[sent..])?;
             Ok(())
         })();
         if let Err(server_error) = server {
@@ -481,6 +511,14 @@ fn tcp_loopback(logger: &mut ProbeLogger, peer: (std::net::Ipv4Addr, u16, u16)) 
         }
         let mut reply = [0; 4];
         client.read_exact(&mut reply)?;
+        let mut left = [0xcc; 2];
+        let mut right = [0xdd; 2];
+        let eof =
+            client.read_vectored(&mut [IoSliceMut::new(&mut left), IoSliceMut::new(&mut right)])?;
+        logger.record(
+            "TCP vectored EOF leaves both buffers unchanged",
+            eof == 0 && left == [0xcc; 2] && right == [0xdd; 2],
+        );
         logger.record(
             "TCP client receives fixed peer reply",
             reply == [0x51, 0xa7, 0x20, 0x26],

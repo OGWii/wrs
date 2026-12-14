@@ -120,6 +120,18 @@ configuration, a real RTC/bias sample, and an explicit UTC offset.
       0-failure run, including peer TCP/UDP traffic, DNS concurrency, HTTP bytes,
       deadlines, options, and socket cleanup. See the run record below.
 - [ ] Test additional router, DNS, and failure-injection cases beyond this run.
+- [ ] Verify TCP vectored I/O on a physical Wii. The earlier run predates these checks.
+
+`TcpStream::read_vectored` and `write_vectored` use a single scalar socket
+operation per nonempty call. Short leading slices share a 512-byte stack buffer;
+a single nonempty slice or a first slice of at least 512 bytes goes directly
+to the socket. Both methods can return short counts. Advance by the returned
+count, not the length of the input. The
+[host tests](../tests/wii-std-network/vectored.rs) inject short transfers,
+invalid counts, EOF and errors. The [network probe](../probes/lwp-probe/src/std_network_probe.rs)
+checks that the fixed peer exchange crosses slice boundaries and that EOF
+does not change the destination. A one-byte transfer is valid TCP behavior
+but does not demonstrate a cross-slice transfer in that test.
 
 ## 6. Files, paths, and standard streams
 
