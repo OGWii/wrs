@@ -26,18 +26,26 @@ fn quote(value: &str) -> String {
 }
 
 pub fn diagnostic_launcher(sdk_root: &Path) -> PathBuf {
-    let relative = Path::new("sandbox-command-scripts/run-wii-diagnostic.command");
-    sdk_root
-        .ancestors()
-        .skip(1)
-        .flat_map(|parent| {
-            [
-                parent.join(relative),
-                parent.join("Devtools").join(relative),
-            ]
-        })
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| sdk_root.join(relative))
+    let canonical_directory = Path::new("Tools/Wii-Scripts");
+    let launcher_name = "run-wii-diagnostic.command";
+    let relative = Path::new("sandbox-command-scripts").join(launcher_name);
+    for parent in sdk_root.ancestors().skip(1) {
+        let directory = parent.join(canonical_directory);
+        if directory.is_dir() {
+            // In this workspace, report a missing canonical launcher instead
+            // of silently selecting a legacy script or one in an outer tree.
+            return directory.join(launcher_name);
+        }
+        for launcher in [
+            parent.join(&relative),
+            parent.join("Devtools").join(&relative),
+        ] {
+            if launcher.is_file() {
+                return launcher;
+            }
+        }
+    }
+    sdk_root.join(relative)
 }
 
 pub fn launcher(
@@ -99,6 +107,35 @@ mod tests {
         assert!(normal.take_flag("--no-dev").unwrap());
         assert!(!normal.development);
     }
+    #[test]
+    fn launcher_prefers_the_canonical_workspace_tool() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace =
+            std::env::temp_dir().join(format!("wii-launcher-{}-{nonce}", std::process::id()));
+        let sdk = workspace.join("WeeToolz/libogc-rs");
+        let legacy = workspace.join("Devtools/sandbox-command-scripts/run-wii-diagnostic.command");
+        let canonical = workspace.join("Tools/Wii-Scripts/run-wii-diagnostic.command");
+        fs::create_dir_all(&sdk).unwrap();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::create_dir_all(canonical.parent().unwrap()).unwrap();
+        fs::write(&legacy, "legacy").unwrap();
+        fs::write(&canonical, "canonical").unwrap();
+        let selected = diagnostic_launcher(&sdk);
+        fs::remove_file(&canonical).unwrap();
+        let missing_in_current_layout = diagnostic_launcher(&sdk);
+        fs::remove_dir(canonical.parent().unwrap()).unwrap();
+        let fallback = diagnostic_launcher(&sdk);
+        fs::remove_dir_all(workspace).unwrap();
+        assert_eq!(selected, canonical);
+        assert_eq!(missing_in_current_layout, canonical);
+        assert_eq!(fallback, legacy);
+    }
+
     #[test]
     fn generated_launcher_checks_actual_dol_identity_and_quotes_shell_data() {
         let text = launcher(
