@@ -12,6 +12,9 @@ Use this guide to find the current state of the project and the evidence behind 
 - [Dolphin batch guide](api-probe-batch.md) explains how to select APIs, run
   probes, and update the evidence registry. [Development results](../DEVELOPMENT_RESULTS.md)
   links to saved runs.
+- [Wii systems roadmap](wii-systems-roadmap.md) defines the project goal and
+  its release evidence. [USB HID lifecycle](usb-hid-lifecycle.md) describes
+  report ownership and the application handoff contract.
 - [Architecture](architecture.md) and [crate roles](crate-roles.md) explain the
   workspace boundaries. [API documentation](api.md) describes the API surface.
 - [Portable controller protocols](portable-controller-protocol.md) describes the shared Broadway and Starlet build boundary.

@@ -5,6 +5,16 @@ bindings, runtime and hardware services, and safe wrappers for parts of the
 libogc API. The project is in active development. Many APIs still need exact
 test evidence, and real-console acceptance remains incomplete.
 
+## Project goal
+
+Make Rust a first-class systems programming language for the Wii. A developer
+should be able to build, run, and debug native Wii software in Rust without
+building a C implementation of the same feature first. The C ABI facades
+support existing software; they are not the default path for new Rust code.
+
+See the [Wii systems roadmap](docs/wii-systems-roadmap.md) for the acceptance
+criteria and what still needs proof.
+
 ## Project status
 
 Do not treat a successful build or Dolphin run as proof that an API works on a

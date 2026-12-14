@@ -17,6 +17,10 @@ cargo xtask audit-source
 cargo xtask audit-stubs
 ```
 
+See the [Wii systems roadmap](wii-systems-roadmap.md) for project-level
+acceptance. A generated API count does not measure whether a complete
+application can build, run, and hand off on a Wii.
+
 ## Meaning of classifications
 
 Allowed production classifications:
