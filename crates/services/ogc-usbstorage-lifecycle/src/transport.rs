@@ -8,6 +8,23 @@ pub const fn usb_handle_is_open(handle: i32) -> bool {
     handle != CLOSED_USB_HANDLE
 }
 
+/// Close a drained storage transport without closing the shared IOS host.
+pub fn close_storage_transport(
+    handle: &mut i32,
+    release_vendor: impl FnOnce(i32) -> i32,
+    close_legacy: impl FnOnce(&mut i32) -> i32,
+) -> i32 {
+    if *handle < CLOSED_USB_HANDLE {
+        let result = release_vendor(*handle);
+        if result >= 0 {
+            *handle = CLOSED_USB_HANDLE;
+        }
+        result
+    } else {
+        close_legacy(handle)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BotResetStep {
     ClassReset,
@@ -286,6 +303,31 @@ mod tests {
         });
         assert_eq!(result, TIMEOUT);
         assert_eq!(calls, [BotResetStep::ClassReset]);
+    }
+
+    #[test]
+    fn disconnected_vendor_storage_releases_its_claim_without_closing_an_ios_fd() {
+        let vendor = 0x8001_2233u32 as i32;
+        let mut handle = vendor;
+        assert_eq!(
+            close_storage_transport(&mut handle, |id| { assert_eq!(id, vendor); -17 },
+                |_| panic!("vendor token is not an IOS FD")),
+            -17,
+        );
+        assert_eq!(handle, vendor);
+        assert_eq!(
+            close_storage_transport(&mut handle, |id| { assert_eq!(id, vendor); 0 },
+                |_| panic!("vendor token is not an IOS FD")),
+            0,
+        );
+        assert_eq!(handle, CLOSED_USB_HANDLE);
+        handle = 8;
+        assert_eq!(
+            close_storage_transport(&mut handle, |_| panic!("legacy handle is an IOS FD"),
+                |fd| { assert_eq!(*fd, 8); *fd = CLOSED_USB_HANDLE; 0 }),
+            0,
+        );
+        assert_eq!(handle, CLOSED_USB_HANDLE);
     }
 
     #[test]

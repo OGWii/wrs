@@ -75,6 +75,7 @@ struct AsyncControl<T: Copy> {
     result: AtomicI32,
     allocation_size: usize,
     allocation_align: usize,
+    owner: *const AtomicI32,
     data: AsyncPayload<T>,
 }
 
@@ -87,6 +88,7 @@ impl<T: Copy> AsyncControl<T> {
             result: AtomicI32::new(USBSTORAGE_PROCESSING),
             allocation_size: Layout::new::<Self>().size(),
             allocation_align: Layout::new::<Self>().align(),
+            owner: ptr::null(),
             data: AsyncPayload(UnsafeCell::new(data)),
         }
     }
@@ -100,6 +102,29 @@ fn allocate_async_control<T: Copy>(data: T) -> Result<*mut AsyncControl<T>, i32>
     }
     unsafe { control.write(AsyncControl::new(data)) };
     Ok(control)
+}
+
+unsafe fn allocate_tracked_async_control<T: Copy>(
+    dev: *mut UsbStorageHandle,
+    data: T,
+) -> Result<*mut AsyncControl<T>, i32> {
+    let control = allocate_async_control(data)?;
+    let owner = unsafe { handle_retval_atomic(dev) };
+    if close_policy::bulk::begin(owner).is_err() {
+        unsafe { deallocate_async_control(control) };
+        return Err(pending_bulk_error(owner).unwrap_or(USBSTORAGE_EINIT));
+    }
+    // The caller holds the transfer mutex. After a timeout, every close and
+    // reuse path keeps this handle until the callback releases its claim.
+    unsafe { (*control).owner = owner };
+    Ok(control)
+}
+
+unsafe fn reject_async_control<T: Copy>(control: *mut AsyncControl<T>, result: i32) {
+    if let Some(owner) = unsafe { (*control).owner.as_ref() } {
+        owner.store(result, Ordering::Release);
+    }
+    unsafe { deallocate_async_control(control) };
 }
 
 unsafe fn deallocate_async_control<T: Copy>(control: *mut AsyncControl<T>) {
@@ -121,6 +146,11 @@ unsafe fn complete_async_control<T: Copy>(control: *mut AsyncControl<T>, result:
     }
     let control_ref = unsafe { &*control };
     control_ref.result.store(result, Ordering::Relaxed);
+    if let Some(owner) = unsafe { control_ref.owner.as_ref() } {
+        // No system alarm is armed for this request. Completion transfers its
+        // result to the waiter or drains the claim after a deadline expired.
+        close_policy::bulk::complete(owner, result, || USBSTORAGE_EINIT);
+    }
     if control_ref
         .state
         .compare_exchange(
@@ -176,6 +206,9 @@ unsafe fn wait_async_control<T: Copy>(
     control: *mut AsyncControl<T>,
     timeout_ticks: u64,
 ) -> Result<(i32, T), i32> {
+    // Copy before entering the loop: a late completion can free the request
+    // immediately after the waiter publishes CONTROL_TIMED_OUT.
+    let owner = unsafe { (*control).owner.as_ref() };
     let started = lwp::now_ticks();
     loop {
         let control_ref = unsafe { &*control };
@@ -196,6 +229,9 @@ unsafe fn wait_async_control<T: Copy>(
                 )
                 .is_ok()
         {
+            if let Some(owner) = owner {
+                close_policy::bulk::timeout(owner);
+            }
             return Err(USBSTORAGE_ETIMEDOUT);
         }
         lwp::yield_thread();
@@ -506,6 +542,23 @@ mod tests {
             deallocate_async_control(first);
             deallocate_async_control(second);
         }
+    }
+
+    #[test]
+    fn timed_out_control_keeps_its_owner_until_the_callback_completes() {
+        let mut dev = UsbStorageHandle::default();
+        let request = unsafe { allocate_tracked_async_control(&mut dev, 0u8).unwrap() };
+        let owner = unsafe { handle_retval_atomic(&mut dev) };
+        close_policy::bulk::timeout(owner);
+        assert_eq!(pending_bulk_error(owner), Some(USBSTORAGE_ETIMEDOUT));
+        assert_eq!(
+            unsafe { allocate_tracked_async_control(&mut dev, 0u8) },
+            Err(USBSTORAGE_ETIMEDOUT),
+        );
+        // The active request in this fixture is reclaimed by the waiter.
+        unsafe { complete_async_control(request, 1) };
+        assert_eq!(pending_bulk_error(owner), None);
+        unsafe { deallocate_async_control(request) };
     }
 
     #[test]
@@ -1305,7 +1358,7 @@ unsafe fn find_mass_storage_interface(dev: &mut UsbStorageHandle, fd: i32) -> Re
 unsafe fn class_get_max_lun(dev: &mut UsbStorageHandle) -> Result<u8, i32> {
     unsafe {
         let _transfer_guard = TransferGuard::acquire(dev.lock)?;
-        let control = allocate_async_control(0u8)?;
+        let control = allocate_tracked_async_control(dev, 0u8)?;
         let rc = usb::read_ctrl_msg_async(
             usb::UsbControlRequest {
                 fd: dev.usb_fd,
@@ -1324,7 +1377,7 @@ unsafe fn class_get_max_lun(dev: &mut UsbStorageHandle) -> Result<u8, i32> {
             },
         );
         if rc < 0 {
-            deallocate_async_control(control);
+            reject_async_control(control, rc);
             return Err(rc);
         }
 
@@ -1377,7 +1430,7 @@ unsafe fn read_start_stop_csw(
     status: &mut u8,
     timeout_ticks: u64,
 ) -> i32 {
-    let control = match allocate_async_control([0u8; CSW_SIZE]) {
+    let control = match unsafe { allocate_tracked_async_control(dev, [0u8; CSW_SIZE]) } {
         Ok(control) => control,
         Err(error) => return error,
     };
@@ -1393,7 +1446,7 @@ unsafe fn read_start_stop_csw(
         )
     };
     if rc < 0 {
-        unsafe { deallocate_async_control(control) };
+        unsafe { reject_async_control(control, rc) };
         return rc;
     }
 
@@ -1413,8 +1466,8 @@ unsafe fn read_start_stop_csw(
     decode_csw_result(&csw, dev.tag, status, &mut ignored_residue)
 }
 
-unsafe fn bot_reset_control_with_timeout(dev: &UsbStorageHandle, timeout_ticks: u64) -> i32 {
-    let control = match allocate_async_control(()) {
+unsafe fn bot_reset_control_with_timeout(dev: &mut UsbStorageHandle, timeout_ticks: u64) -> i32 {
+    let control = match unsafe { allocate_tracked_async_control(dev, ()) } {
         Ok(control) => control,
         Err(error) => return error,
     };
@@ -1438,7 +1491,7 @@ unsafe fn bot_reset_control_with_timeout(dev: &UsbStorageHandle, timeout_ticks: 
         )
     };
     if rc < 0 {
-        unsafe { deallocate_async_control(control) };
+        unsafe { reject_async_control(control, rc) };
         return rc;
     }
     match unsafe { wait_async_control(control, timeout_ticks) } {
@@ -2097,8 +2150,19 @@ unsafe fn abort_open_with(
     error
 }
 
+unsafe fn close_storage_fd(fd: &mut i32) -> i32 {
+    transport::close_storage_transport(
+        fd,
+        |vendor| unsafe { usb::release_v5_device(vendor) },
+        |legacy| unsafe { usb::close_device(legacy) },
+    )
+}
+
 unsafe fn abort_open(dev: &mut UsbStorageHandle, error: i32) -> i32 {
-    unsafe { abort_open_with(dev, error, |fd| usb::close_device(fd)) }
+    if let Some(pending) = pending_bulk_error(unsafe { handle_retval_atomic(dev) }) {
+        return pending;
+    }
+    unsafe { abort_open_with(dev, error, |fd| close_storage_fd(fd)) }
 }
 
 pub fn open(dev: *mut UsbStorageHandle, device_id: i32, vid: u16, pid: u16) -> i32 {
@@ -2333,7 +2397,7 @@ unsafe fn invalidate_removed_handle(dev: *mut UsbStorageHandle) {
             return;
         }
         if transport::usb_handle_is_open((*dev).usb_fd) {
-            let result = usb::close_device(&mut (*dev).usb_fd);
+            let result = close_storage_fd(&mut (*dev).usb_fd);
             if result < 0 {
                 super::startup::record(super::ProbeStage::Reset, result);
                 // Keep the live handle and claim for a later close attempt.
@@ -2396,7 +2460,7 @@ pub fn close(dev: *mut UsbStorageHandle) -> i32 {
             }
 
             fn close_transport(&mut self) -> i32 {
-                unsafe { usb::close_device(&mut (*self.dev).usb_fd) }
+                unsafe { close_storage_fd(&mut (*self.dev).usb_fd) }
             }
         }
 
