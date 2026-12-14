@@ -1617,7 +1617,12 @@ unsafe fn send_cbw(
         if let Some(error) = pending_bulk_error(handle_retval_atomic(dev)) {
             return error;
         }
-        let cbw = { core::slice::from_raw_parts_mut(dev.buffer, CBW_SIZE) };
+        let fd = dev.usb_fd;
+        let resume_result = transport::resume(&mut dev.suspended, || usb::resume_device(fd));
+        if resume_result < 0 {
+            return resume_result;
+        }
+        let cbw = &mut *dev.buffer.cast::<[u8; CBW_SIZE]>();
         cbw.fill(0);
         cbw[0..4].copy_from_slice(&CBW_SIGNATURE.to_le_bytes());
         dev.tag = dev.tag.wrapping_add(1);
@@ -1625,12 +1630,8 @@ unsafe fn send_cbw(
         cbw[8..12].copy_from_slice(&len.to_le_bytes());
         cbw[12] = flags;
         cbw[13] = lun;
-        cbw[14] = if cb.len() > 6 { 10 } else { 6 };
-        cbw[15..15 + cb.len()].copy_from_slice(cb);
-
-        if dev.suspended == 1 {
-            let _ = usb::resume_device(dev.usb_fd);
-            dev.suspended = 0;
+        if !transport::encode_command(cbw, cb) {
+            return USBSTORAGE_EINVAL;
         }
 
         let rc = bulk_message_with_timeout(
@@ -1641,13 +1642,7 @@ unsafe fn send_cbw(
             true,
             timeout_ticks,
         );
-        if rc == CBW_SIZE as i32 {
-            USBSTORAGE_OK
-        } else if rc > 0 {
-            USBSTORAGE_ESHORTWRITE
-        } else {
-            rc
-        }
+        transport::command_write_result(rc, USBSTORAGE_ESHORTWRITE)
     }
 }
 

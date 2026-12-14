@@ -113,6 +113,39 @@ pub fn suspend(suspended: &mut u8, fd: i32, suspend_device: impl FnOnce(i32) -> 
     0
 }
 
+/// Store the command and its length in a zeroed Bulk-Only command wrapper.
+pub fn encode_command(wrapper: &mut [u8; 31], command: &[u8]) -> bool {
+    if command.is_empty() || command.len() > 16 {
+        return false;
+    }
+    wrapper[14] = command.len().max(6) as u8;
+    wrapper[15..].fill(0);
+    wrapper[15..15 + command.len()].copy_from_slice(command);
+    true
+}
+
+pub fn command_write_result(received: i32, short_write: i32) -> i32 {
+    if received == 31 {
+        0
+    } else if received >= 0 {
+        short_write
+    } else {
+        received
+    }
+}
+
+/// Resume a suspended device before issuing a command.
+pub fn resume(suspended: &mut u8, request: impl FnOnce() -> i32) -> i32 {
+    if *suspended != 1 {
+        return 0;
+    }
+    let result = request();
+    if result >= 0 {
+        *suspended = 0;
+    }
+    result
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataError {
     Transport(i32),
@@ -253,6 +286,34 @@ mod tests {
         });
         assert_eq!(result, TIMEOUT);
         assert_eq!(calls, [BotResetStep::ClassReset]);
+    }
+
+    #[test]
+    fn command_length_does_not_truncate_twelve_or_sixteen_byte_commands() {
+        for (size, declared) in [(1, 6), (6, 6), (10, 10), (12, 12), (16, 16)] {
+            let mut wrapper = [0xa5; 31];
+            assert!(encode_command(&mut wrapper, &[0x42; 16][..size]));
+            assert_eq!(wrapper[14], declared);
+            assert_eq!(&wrapper[15..15 + size], &[0x42; 16][..size]);
+            assert!(wrapper[15 + size..].iter().all(|byte| *byte == 0));
+        }
+    }
+
+    #[test]
+    fn a_zero_byte_command_write_is_not_success() {
+        for (received, expected) in [(31, 0), (30, -50), (0, -50), (-13, -13)] {
+            assert_eq!(command_write_result(received, -50), expected);
+        }
+    }
+
+    #[test]
+    fn failed_resume_leaves_the_device_suspended() {
+        let mut suspended = 1;
+        assert_eq!(resume(&mut suspended, || -17), -17);
+        assert_eq!(suspended, 1);
+        assert_eq!(resume(&mut suspended, || 0), 0);
+        assert_eq!(suspended, 0);
+        assert_eq!(resume(&mut suspended, || panic!("unneeded resume")), 0);
     }
 
     #[test]
