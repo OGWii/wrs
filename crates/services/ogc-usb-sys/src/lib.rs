@@ -44,6 +44,7 @@ pub const USB_MAXPATH: usize = 64;
 mod v5_watch;
 pub use v5_watch::UsbV5FailureStage;
 
+static WATCH_BUFFERS: [v5_watch::WatchBuffer; 2] = [const { v5_watch::WatchBuffer::new() }; 2];
 static WATCH_FAILURES: v5_watch::Diagnostics = v5_watch::Diagnostics::new();
 static HOST_LIFECYCLE: v5_watch::Lifecycle = v5_watch::Lifecycle::new();
 
@@ -1226,6 +1227,10 @@ fn submit_usb_v5_device_change(host: HostKind, fd: i32, generation: u32) -> i32 
     let Some(dma) = host.dma() else {
         return IPC_EINVAL;
     };
+    let buffer = &WATCH_BUFFERS[host as usize];
+    if !buffer.claim(generation) {
+        return IPC_EQUEUEFULL;
+    }
     unsafe {
         dc_invalidate_range(
             dma.cast::<c_void>(),
@@ -1238,14 +1243,18 @@ fn submit_usb_v5_device_change(host: HostKind, fd: i32, generation: u32) -> i32 
             core::mem::size_of::<AlignedDeviceEntries>(),
         )
     };
-    unsafe {
+    let rc = unsafe {
         FileDescriptor::new(fd).ioctl_async(
             USBV5_IOCTL_GETDEVICECHANGE,
             IoctlBuffers::from_slices(None, Some(devices)),
             Some(usb_v5_devicechange_cb),
             usb_v5_generation_userdata(host, generation),
         )
+    };
+    if rc < 0 && !buffer.release(generation) {
+        return IPC_EINVAL;
     }
+    rc
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -1304,6 +1313,11 @@ unsafe extern "C" fn usb_v5_attachfinish_cb(result: i32, userdata: *mut c_void) 
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn usb_v5_devicechange_cb(result: i32, userdata: *mut c_void) -> i32 {
     let (host, generation) = usb_v5_userdata_generation(userdata);
+    // IOS has finished its DMA. The event mutex and generation check
+    // below protect the CPU copy from a concurrent teardown and restart.
+    if !WATCH_BUFFERS[host as usize].release(generation) {
+        return USB_OK;
+    }
     if result < 0 || result as usize > USB_MAX_DEVICES {
         fail_usb_v5_watcher(
             host,
@@ -1452,6 +1466,9 @@ fn start_v5_host(host: HostKind) -> i32 {
         return retry_failed_watcher(host, fd);
     }
 
+    if let Some(error) = WATCH_BUFFERS[host as usize].restart_error(IPC_EQUEUEFULL) {
+        return error;
+    }
     let Ok(fd) = open_file(host.path(), IPC_OPEN_NONE) else {
         host.detected().store(false, Ordering::Release);
         return USB_OK;
@@ -1603,11 +1620,9 @@ fn initialize_hosts(hosts: &[HostKind]) -> i32 {
     };
     match ensure_desc_heap() {
         Ok(_) => {
-            for &host in hosts {
-                let result = start_v5_host(host);
-                if result < 0 {
-                    return result;
-                }
+            let result = v5_watch::start_hosts(hosts, start_v5_host);
+            if result < 0 {
+                return result;
             }
             // C USB_Initialize submits the device-change request for each
             // available host before it returns. Start every watcher before
@@ -1623,6 +1638,9 @@ fn initialize_hosts(hosts: &[HostKind]) -> i32 {
     }
 }
 
+/// Start both host watchers. An error on one host does not prevent an
+/// attempt on the other. Returns the first error. Callers that only need
+/// HID can still check the detected HID host for a valid cached snapshot.
 #[cfg(target_arch = "powerpc")]
 pub fn initialize() -> i32 {
     initialize_hosts(&[HostKind::Vendor, HostKind::Hid])
@@ -1639,6 +1657,9 @@ pub fn initialize_vendor() -> i32 {
     USB_OK
 }
 
+/// A pending device-change DMA returns IPC_EQUEUEFULL; poll for completion
+/// before retrying. A negative close reply prevents host reuse for this
+/// process because the descriptor ownership is uncertain.
 pub fn deinitialize() -> i32 {
     #[cfg(target_arch = "powerpc")]
     {
@@ -1693,12 +1714,22 @@ fn deinitialize_hosts(hosts: &[HostKind]) -> i32 {
                     }
                     continue;
                 }
-                Err(ogc_ipc::FileCloseError::Reply(error)) if first_error == USB_OK => {
-                    first_error = error;
+                Err(ogc_ipc::FileCloseError::Reply(error)) => {
+                    // The numeric descriptor may have been recycled. Never
+                    // close it again, or reopen this host in this process.
+                    WATCH_BUFFERS[host as usize].quarantine(error);
+                    if first_error == USB_OK {
+                        first_error = error;
+                    }
                 }
-                _ => {}
+                Ok(()) => {}
             }
             host.fd_cell().store(-1, Ordering::Release);
+        }
+        if let Some(error) = WATCH_BUFFERS[host as usize].restart_error(IPC_EQUEUEFULL)
+            && first_error == USB_OK
+        {
+            first_error = error;
         }
     }
     let transient_close = retry_transient_close();
@@ -4480,13 +4511,12 @@ pub unsafe fn cancel_interrupt_in_async(
 pub fn cached_v5_device_list(output: &mut [UsbDeviceEntry], hid_only: bool) -> Result<usize, i32> {
     let mut count = 0;
     let mut sampled = false;
-    for host in [HostKind::Vendor, HostKind::Hid] {
-        if (hid_only && matches!(host, HostKind::Vendor))
-            || !host.detected().load(Ordering::Acquire)
-        {
-            continue;
-        }
-        let (len, entries) = watcher_snapshot(host)?;
+    let hosts = [HostKind::Vendor, HostKind::Hid];
+    let selected = hosts.map(|host| {
+        (!hid_only || host == HostKind::Hid) && host.detected().load(Ordering::Acquire)
+    });
+    let lists = v5_watch::sample_hosts(selected, |i| watcher_snapshot(hosts[i]))?;
+    for (len, entries) in lists.into_iter().flatten() {
         let n = len
             .min(entries.len())
             .min(output.len().saturating_sub(count));
@@ -4532,18 +4562,16 @@ pub unsafe fn get_device_list(
     let vendor = HostKind::Vendor.detected().load(Ordering::Acquire);
     let hid = HostKind::Hid.detected().load(Ordering::Acquire);
     if !v5_layout::use_legacy_list(vendor, hid) {
-        for host in [HostKind::Vendor, HostKind::Hid] {
-            let selected = match host {
-                HostKind::Vendor => interface_class != USB_CLASS_HID,
-                HostKind::Hid => interface_class == 0 || interface_class == USB_CLASS_HID,
-            };
-            if !selected || !host.detected().load(Ordering::Acquire) {
-                continue;
-            }
-            let (count, entries) = match watcher_snapshot(host) {
-                Ok(snapshot) => snapshot,
-                Err(error) => return error,
-            };
+        let hosts = [HostKind::Vendor, HostKind::Hid];
+        let selected = [
+            vendor && interface_class != USB_CLASS_HID,
+            hid && (interface_class == 0 || interface_class == USB_CLASS_HID),
+        ];
+        let lists = match v5_watch::sample_hosts(selected, |i| watcher_snapshot(hosts[i])) {
+            Ok(lists) => lists,
+            Err(error) => return error,
+        };
+        for (count, entries) in lists.into_iter().flatten() {
             for entry in entries.iter().take(count) {
                 if count_out >= num_descr {
                     break;

@@ -1,5 +1,5 @@
 //! Host lifecycle policy, also exercised directly on a development machine.
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 use ogc_usb_events::EventState;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -89,6 +89,71 @@ impl Diagnostics {
     }
 }
 
+/// One persistent DMA buffer per host. Neither SHUTDOWN nor a close reply
+/// substitutes for completion of the request which borrowed this buffer.
+pub(crate) struct WatchBuffer {
+    pending: AtomicU32,
+    close_error: AtomicI32,
+}
+
+impl WatchBuffer {
+    pub(crate) const fn new() -> Self {
+        Self {
+            pending: AtomicU32::new(0),
+            close_error: AtomicI32::new(0),
+        }
+    }
+    pub(crate) fn claim(&self, generation: u32) -> bool {
+        generation != 0
+            && self.close_error.load(Ordering::Acquire) == 0
+            && self
+                .pending
+                .compare_exchange(0, generation, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+    pub(crate) fn release(&self, generation: u32) -> bool {
+        self.pending
+            .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    pub(crate) fn quarantine(&self, error: i32) {
+        self.close_error.store(error, Ordering::Release);
+    }
+    pub(crate) fn restart_error(&self, busy: i32) -> Option<i32> {
+        let error = self.close_error.load(Ordering::Acquire);
+        if error < 0 {
+            Some(error)
+        } else if self.pending.load(Ordering::Acquire) != 0 {
+            Some(busy)
+        } else {
+            None
+        }
+    }
+}
+
+/// Start all hosts before polling any of them, even on partial failure.
+pub(crate) fn start_hosts<H: Copy>(hosts: &[H], mut start: impl FnMut(H) -> i32) -> i32 {
+    let mut first = 0;
+    for &host in hosts {
+        let rc = start(host);
+        if rc < 0 && first == 0 {
+            first = rc;
+        }
+    }
+    first
+}
+
+/// Sample both selected hosts before propagating the first error. A failed
+/// vendor sample must not stop HID recovery, or expose a partial list.
+pub(crate) fn sample_hosts<T>(
+    selected: [bool; 2],
+    mut sample: impl FnMut(usize) -> Result<T, i32>,
+) -> Result<[Option<T>; 2], i32> {
+    let [vendor, hid] =
+        core::array::from_fn(|index| selected[index].then(|| sample(index)).transpose());
+    Ok([vendor?, hid?])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +230,61 @@ mod tests {
         assert_eq!(state.unavailable_status(), Some(-8));
         assert_eq!(begin_retry(&mut state, || 7), Some(7));
         assert_eq!(begin_retry(&mut state, || panic!()), None);
+    }
+
+    #[test]
+    fn old_dma_must_complete_before_restart() {
+        let dma = WatchBuffer::new();
+        assert!(dma.claim(1));
+        assert_eq!(dma.restart_error(-8), Some(-8));
+        assert!(!dma.claim(2));
+        assert!(dma.release(1));
+        assert_eq!(dma.restart_error(-8), None);
+        assert!(dma.claim(2));
+        assert!(!dma.release(1));
+        assert_eq!(dma.restart_error(-8), Some(-8));
+        assert!(dma.release(2));
+    }
+
+    #[test]
+    fn ambiguous_close_denies_reuse_even_after_completion() {
+        let dma = WatchBuffer::new();
+        assert!(dma.claim(1));
+        dma.quarantine(-12);
+        assert!(dma.release(1));
+        assert_eq!(dma.restart_error(-8), Some(-12));
+        assert!(!dma.claim(2));
+    }
+
+    #[test]
+    fn combined_samples_try_both_and_never_publish_partial_results() {
+        let mut calls = [0; 2];
+        let result = sample_hosts([true, true], |i| {
+            calls[i] += 1;
+            Err::<usize, _>([-12, -8][i])
+        });
+        assert_eq!(result, Err(-12));
+        assert_eq!(calls, [1, 1]);
+        assert_eq!(sample_hosts([true, true], |i| [Ok(7), Err(-8)][i]), Err(-8));
+        assert_eq!(
+            sample_hosts([false, true], |i| {
+                assert_eq!(i, 1);
+                Ok(4)
+            }),
+            Ok([None, Some(4)])
+        );
+    }
+
+    #[test]
+    fn both_hosts_start_and_first_error_is_preserved() {
+        let mut calls = [0; 2];
+        let result = start_hosts(&[0usize, 1], |i| {
+            calls[i] += 1;
+            [-12, -8][i]
+        });
+        assert_eq!(result, -12);
+        assert_eq!(calls, [1, 1]);
+        assert_eq!(start_hosts(&[0usize, 1], |i| [0, -8][i]), -8);
+        assert_eq!(start_hosts(&[0usize], |i| [0, -8][i]), 0);
     }
 }
