@@ -63,6 +63,51 @@ impl UsbReportState {
     }
 }
 
+/// The write slot can track one cancel command when no output is in flight.
+#[derive(PartialEq, Eq)]
+pub(crate) enum UsbReadCancellation {
+    None,
+    Pending,
+    Accepted,
+}
+
+impl UsbReadCancellation {
+    pub(crate) const fn new() -> Self {
+        Self::None
+    }
+
+    pub(crate) fn request(
+        &mut self,
+        read: &UsbReportState,
+        write: &UsbReportState,
+        submit: impl FnOnce() -> i32,
+    ) -> Option<i32> {
+        if *self != Self::None || read.phase.load(Ordering::Acquire) != PENDING || !write.start() {
+            return None;
+        }
+        let result = submit();
+        if result < 0 {
+            write.release();
+        } else {
+            *self = Self::Pending;
+        }
+        Some(result)
+    }
+
+    /// Distinguish cancel completion from a normal output report.
+    pub(crate) fn complete(&mut self, result: i32) -> bool {
+        if *self != Self::Pending {
+            return false;
+        }
+        *self = if result < 0 {
+            Self::None
+        } else {
+            Self::Accepted
+        };
+        true
+    }
+}
+
 /// Coordinates the single IOS USB request owner across controller managers.
 ///
 /// A manager keeps its token until every request and descriptor is retired.
@@ -407,5 +452,62 @@ mod hotplug_tests {
         gate.complete();
         gate.pause(false);
         assert!(gate.is_idle() && gate.allows_open());
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_waits_for_output_and_still_needs_read_completion() {
+        let read = UsbReportState::new();
+        let write = UsbReportState::new();
+        let mut cancel = UsbReadCancellation::new();
+        assert!(read.start());
+        assert!(write.start());
+        assert_eq!(
+            cancel.request(&read, &write, || panic!("output pending")),
+            None
+        );
+        write.complete(4);
+        assert_eq!(write.take_result(), Some(4));
+        write.release();
+
+        assert_eq!(cancel.request(&read, &write, || 0), Some(0));
+        assert!(!write.is_idle());
+        write.complete(0);
+        let completion = write.take_result().unwrap();
+        assert!(cancel.complete(completion));
+        write.release();
+        assert!(
+            !read.is_idle(),
+            "cancel acknowledgment is not read completion"
+        );
+        assert_eq!(
+            cancel.request(&read, &write, || panic!("already cancelled")),
+            None
+        );
+        read.complete(-1);
+        assert_eq!(read.take_result(), Some(-1));
+        read.release();
+        assert!(read.is_idle() && write.is_idle());
+    }
+
+    #[test]
+    fn cancellation_failures_allow_retry_without_releasing_the_read() {
+        let read = UsbReportState::new();
+        let write = UsbReportState::new();
+        let mut cancel = UsbReadCancellation::new();
+        assert!(read.start());
+        assert_eq!(cancel.request(&read, &write, || -6), Some(-6));
+        assert!(write.is_idle());
+        assert!(!read.is_idle());
+        assert_eq!(cancel.request(&read, &write, || 0), Some(0));
+        write.complete(-6);
+        assert!(cancel.complete(write.take_result().unwrap()));
+        write.release();
+        assert!(!read.is_idle());
+        assert_eq!(cancel.request(&read, &write, || 0), Some(0));
     }
 }

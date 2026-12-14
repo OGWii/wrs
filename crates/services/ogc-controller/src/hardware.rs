@@ -19,8 +19,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use crate::usb_report_state::{
-    UsbBusOwnership, UsbHotplugGate, UsbHotplugIdentity, UsbReportState, UsbRetirementWorker,
-    usb_device_id_is_owned,
+    UsbBusOwnership, UsbHotplugGate, UsbHotplugIdentity, UsbReadCancellation, UsbReportState,
+    UsbRetirementWorker, usb_device_id_is_owned,
 };
 use crate::xbox_report;
 
@@ -147,7 +147,7 @@ pub struct UsbControllerDevice {
     hid_decoder: Option<Box<usb_hid::UsbHidDecoder>>,
     gc_adapter: bool,
     boot_keyboard: bool,
-    keyboard_cancel_started: bool,
+    read_cancel: UsbReadCancellation,
     keyboard_held: keyboard::KeyboardUsages,
     keyboard_pressed: keyboard::KeyboardUsages,
     switch_setup: Option<crate::usb_switch::UsbSwitchSetup>,
@@ -202,6 +202,24 @@ impl UsbControllerDevice {
         }
     }
 
+    /// Only call for a retired descriptor. Neither its input nor output can
+    /// be resubmitted after retirement. A cancel does not retire the read slot.
+    fn cancel_retired_read(&mut self, slot: usize) -> Option<i32> {
+        if !usb::can_cancel_interrupt_in(self.fd) {
+            return None;
+        }
+        let read = &USB_READ_SLOTS[slot];
+        let write = &USB_WRITE_SLOTS[slot];
+        self.read_cancel
+            .request(&read.completion, &write.completion, || unsafe {
+                usb::cancel_interrupt_in_async(
+                    self.fd,
+                    usb_controller_write_complete,
+                    slot as *mut core::ffi::c_void,
+                )
+            })
+    }
+
     const fn empty(slot: usize) -> Self {
         Self {
             connected: false,
@@ -219,7 +237,7 @@ impl UsbControllerDevice {
             hid_decoder: None,
             gc_adapter: false,
             boot_keyboard: false,
-            keyboard_cancel_started: false,
+            read_cancel: UsbReadCancellation::new(),
             keyboard_held: keyboard::KeyboardUsages::EMPTY,
             keyboard_pressed: keyboard::KeyboardUsages::EMPTY,
             switch_setup: None,
@@ -667,7 +685,15 @@ impl UsbControllerBus {
             if let Some(result) = write.completion.take_result() {
                 let owner = write.device_id.load(Ordering::Acquire);
                 write.completion.release();
-                if device.connected
+                let cancel_completed = device.read_cancel.complete(result);
+                if cancel_completed && result < 0 {
+                    let error = usb_error(slot, "USB cancel input", InputFailure::Source(result));
+                    if self.errors[slot].is_none_or(|previous| previous.cleanup_code.is_none()) {
+                        self.errors[slot] = Some(error);
+                    }
+                }
+                if !cancel_completed
+                    && device.connected
                     && owner == device.device_id
                     && let Some(setup) = device.switch_setup.as_mut()
                 {
@@ -975,6 +1001,16 @@ impl UsbControllerBus {
             if !device.connected {
                 // Never reuse a retired descriptor or IOS-owned buffer. A late
                 // completion is drained above before close/reuse is permitted.
+                if self.closing
+                    && let Some(code) = device.cancel_retired_read(slot)
+                    && code < 0
+                {
+                    self.errors[slot] = Some(usb_error(
+                        slot,
+                        "USB cancel input",
+                        InputFailure::Source(code),
+                    ));
+                }
                 if !self.offload_hotplug
                     && device.fd >= 0
                     && read.completion.is_idle()
@@ -1656,7 +1692,13 @@ impl ControllerManager {
             }
             if let Some(result) = cancel.completion.take_result() {
                 cancel.completion.release();
-                device.keyboard_cancel_started = result >= 0;
+                if device.read_cancel.complete(result) && result < 0 {
+                    self.usb.errors[slot] = Some(usb_error(
+                        slot,
+                        "USB cancel input",
+                        InputFailure::Source(result),
+                    ));
+                }
             }
             if read.completion.is_idle() && cancel.completion.is_idle() {
                 if self.usb.offload_hotplug {
@@ -1669,25 +1711,14 @@ impl ControllerManager {
                 continue;
             }
             done = false;
-            if !read.completion.is_idle()
-                && !device.keyboard_cancel_started
-                && cancel.completion.start()
+            if let Some(code) = device.cancel_retired_read(slot)
+                && code < 0
             {
-                // The keyboard cannot have a write transfer. Its write
-                // completion token tracks the independent cancel callback.
-                cancel.device_id.store(device.device_id, Ordering::Release);
-                let code = unsafe {
-                    usb::cancel_interrupt_in_async(
-                        device.fd,
-                        usb_controller_write_complete,
-                        slot as *mut core::ffi::c_void,
-                    )
-                };
-                if code < 0 {
-                    cancel.completion.release();
-                } else {
-                    device.keyboard_cancel_started = true;
-                }
+                self.usb.errors[slot] = Some(usb_error(
+                    slot,
+                    "USB cancel input",
+                    InputFailure::Source(code),
+                ));
             }
         }
         done
@@ -1762,6 +1793,18 @@ impl ControllerManager {
                 "USB bus ownership release",
                 InputFailure::AlreadyOwned,
             ))
+        }
+    }
+
+    /// Resume scanning after an abandoned HID shutdown. Retired descriptors
+    /// remain owned until their callbacks finish and their close succeeds.
+    pub fn resume_usb_hid(&mut self) {
+        self.usb.closing = false;
+        self.pause_usb_hotplug(false);
+        if self.usb_owner_id != 0 && USB_BUS_OWNERSHIP.owner() == self.usb_owner_id {
+            self.usb.enabled = true;
+        } else {
+            self.enable_usb_hid();
         }
     }
 
