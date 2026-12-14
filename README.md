@@ -48,6 +48,15 @@ For GameCube, other Wii services, or a different configuration, use the
 [implementation inventory](docs/generated/implementation-status.md) and
 [evidence summary](docs/evidence-summary.md) to check the applicable support.
 
+### exFAT on Wii SD
+
+The SDK has an opt-in exFAT write mount. A separate Dolphin probe wrote
+6,200 bytes across multiple clusters, remounted the image, and read back the
+exact bytes. It refused to overwrite an existing file and did not write to an
+unmarked image. Physical Wii SD writes are not yet verified by this probe.
+This is an SDK test, not a test of writes from the Homebrew Channel.
+See the [guarded exFAT write probe](docs/exfat.md#guarded-exfat-sd-write-probe).
+
 ## SDK areas
 
 - PowerPC startup, threads, synchronization, and memory
