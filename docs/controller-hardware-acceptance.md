@@ -168,3 +168,8 @@ the emulated WPAD path. Neither proves a physical Wii USB or Bluetooth path.
 A USB adapter exposed as an emulated GameCube port does not test the USB driver.
 Document actual USB or Bluetooth passthrough if it is used. Repeat claims about
 Wii hardware on a real Wii.
+
+For application exit and restart, use the
+[USB HID lifecycle checks](usb-hid-lifecycle.md). Verify cancellation and
+handle release separately from input mapping; a working controller report
+does not establish that the device can be released safely.

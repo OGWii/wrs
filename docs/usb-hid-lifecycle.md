@@ -1,0 +1,34 @@
+# USB HID ownership and application handoff
+
+The controller manager owns its HID device handles and report slots. A worker
+can open and close devices, but it must return every issued job to its manager.
+An idle worker does not mean that IOS has completed a report. USB storage and
+Bluetooth have separate owners and their own cleanup.
+
+For an application that uses the external hotplug worker:
+
+1. Call `pause_usb_hotplug(true)` to stop opening devices. Discard incoming
+   discovery samples during shutdown. Keep collecting and dispatching worker
+   jobs so existing operations can finish.
+2. Poll `shutdown_usb_hid()` with a deadline. `Ok(false)` means shutdown is
+   pending. An error means that ownership may remain; keep the manager and
+   worker alive. `Ok(true)` means its report slots are idle, its handles are
+   closed, and its bus token is released.
+3. Stop and join the worker only after step 2 succeeds. If handoff is refused,
+   call `resume_usb_hid()` and resume discovery. A retired slot cannot be
+   reused before pending callbacks finish and the handle closes.
+
+For IOS USB V5 devices, the manager can request interrupt-IN cancellation
+after output drains. IOS must complete both the cancellation and the pending
+read. On a backend without that cancellation operation, a read must complete
+normally or return an error before handoff can proceed.
+
+This contract applies to the controller manager's HID resources. It does not
+deinitialize shared USB services, transfer a controller session to the next
+program, or change a Bluetooth bond.
+
+Host tests exercise the report and cancellation state machines. The Wii target
+check verifies integration builds. Real-Wii acceptance still needs a V5 pad
+with an idle read, a pad with active output, a legacy device, and removal
+during shutdown. Confirm that the next application starts only after cleanup
+and that HBC recovers input when launch is refused.
