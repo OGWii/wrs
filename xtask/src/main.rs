@@ -85,6 +85,7 @@ mod probe_framebuffer_selection_tests;
 #[path = "../../probes/ogc-system-probe/src/report_send.rs"]
 mod probe_report_send_tests;
 mod review_status;
+mod standalone;
 #[cfg(test)]
 #[path = "../../crates/services/ogc-usbgecko/src/command.rs"]
 mod usbgecko_command_tests;
@@ -208,7 +209,7 @@ fn print_usage() {
     eprintln!("  cargo xtask build-wii-std-probe");
     eprintln!("  cargo xtask build-wii-std-sysroot");
     eprintln!(
-        "  cargo xtask build-wii-std-app <package> <--bin|--example> <target> [--manifest-path <path>] [--features <features>] [--output <path>]"
+        "  cargo xtask build-wii-std-app <package> <--bin|--example> <target> [--manifest-path <path>] [--frozen] [--features <features>] [--output <path>]"
     );
     eprintln!("  cargo xtask build-storage-probe");
     eprintln!("  cargo xtask inventory");
@@ -859,6 +860,10 @@ struct DolBuildManifest<'a> {
     dol_sha256: String,
     development: bool,
     elf_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    std_inputs: Option<standalone::StdInputs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_kind: Option<&'static str>,
     source_revision: String,
     source_changes: String,
     sdk_revision: String,
@@ -901,10 +906,16 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
     let mut features = Vec::new();
     let mut output_path = None;
     let mut manifest_path = None;
+    let mut frozen = false;
     let mut mode = dol_mode::Mode::default();
     let mut index = 3;
     while index < args.len() {
         let key = args[index].as_str();
+        if key == "--frozen" && with_std {
+            frozen = true;
+            index += 1;
+            continue;
+        }
         if mode.take_flag(key)? {
             index += 1;
             continue;
@@ -960,6 +971,15 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
             let path = root.join(path);
             let resolved =
                 fs::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            if with_std
+                && (path.file_name() != Some(std::ffi::OsStr::new("Cargo.toml"))
+                    || path
+                        .symlink_metadata()
+                        .map_err(|e| e.to_string())?
+                        .is_symlink())
+            {
+                return Err("select a regular Cargo.toml, not a link".into());
+            }
             if !resolved.is_file() {
                 return Err(format!(
                     "{} is not a Cargo manifest file",
@@ -978,6 +998,31 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         "target/xtask/custom-dol-build"
     });
     let rustup = env::var("RUSTUP").unwrap_or_else(|_| "rustup".to_string());
+    let source_root = manifest_path
+        .as_ref()
+        .and_then(|path| path.parent())
+        .unwrap_or(&root)
+        .to_path_buf();
+    let external_std = with_std && manifest_path.is_some();
+    if frozen && !external_std {
+        return Err("--frozen requires an explicit application manifest".into());
+    }
+    let selected = if external_std {
+        if !root.join(".git").try_exists().map_err(|e| e.to_string())? {
+            return Err("build from the root of the SDK Git checkout".into());
+        }
+        Some(standalone::read_app(
+            &source_root,
+            &root,
+            package,
+            target_kind,
+            target,
+            &rustup,
+            frozen,
+        )?)
+    } else {
+        None
+    };
     let nightly_rustc = if with_std {
         wii_build_compiler(&root, &rustup)?
     } else {
@@ -1021,11 +1066,6 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
     if !features.is_empty() {
         command.arg("--features").arg(features.join(","));
     }
-    let source_root = manifest_path
-        .as_ref()
-        .and_then(|path| path.parent())
-        .unwrap_or(&root)
-        .to_path_buf();
     if let Some(path) = &manifest_path {
         command.arg("--manifest-path").arg(path);
     }
@@ -1058,12 +1098,28 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
     {
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
-    let source = dol_identity::Tree::read(&source_root)?;
+    let source = match selected {
+        Some(tree) => tree,
+        None => dol_identity::Tree::read(&source_root)?,
+    };
     let sdk = if source.root == root {
         source.clone()
     } else {
         dol_identity::Tree::read(&root)?
     };
+    if external_std && sdk.root != root {
+        return Err("SDK identity resolved to another repository".into());
+    }
+    let strict = frozen || source.revision.starts_with("content-sha256:");
+    let read_inputs = || {
+        strict
+            .then(|| standalone::inputs(&source_root, &root, &nightly_rustc))
+            .transpose()
+    };
+    let std_inputs = read_inputs()?;
+    if strict {
+        command.args(["--locked", "--offline"]);
+    }
     let compiler = Command::new(&nightly_rustc)
         .arg("-vV")
         .output()
@@ -1085,8 +1141,11 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         manifest_path.is_some(),
         &relative_elf,
         &output_path,
-        |messages| {
-            source.verify()?;
+        |messages, elf| {
+            standalone::verify_app(&source, &root, elf, frozen, &source_root)?;
+            if read_inputs()? != std_inputs {
+                return Err("standard library build inputs changed".into());
+            }
             if sdk.root != source.root {
                 sdk.verify()?;
             }
@@ -1119,6 +1178,12 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         dol_sha256: hash,
         development: mode.development,
         elf_path: elf_path.display().to_string(),
+        std_inputs,
+        source_kind: external_std.then_some(if source.revision.starts_with("content-sha256:") {
+            "content-sha256-v1"
+        } else {
+            "git"
+        }),
         source_revision: source.revision,
         source_changes: source.status,
         sdk_revision: sdk.revision,

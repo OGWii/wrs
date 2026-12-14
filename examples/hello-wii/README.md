@@ -57,8 +57,9 @@ checks. Verify the latter separately with the same DOL on the console.
 
 Start with the SDK cloned as `sdk` in a directory with no enclosing Git
 repository. From that SDK root, create a new adjacent project. The SDK
-builder currently requires a Git commit to identify the app source. These
-commands create a local commit only in the new application repository.
+[starter helper](../../docs/wii-std-application.md) can now create and
+package the app without Git. The commands below use Git as an alternative.
+They create a local commit only in the new application repository.
 
 ```sh
 set -eu

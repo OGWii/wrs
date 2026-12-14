@@ -68,11 +68,11 @@ pub(super) fn convert<T>(
     external: bool,
     relative_elf: &Path,
     output: &Path,
-    check_inputs: impl FnOnce(&[u8]) -> Result<T, String>,
+    check_inputs: impl FnOnce(&[u8], &Path) -> Result<T, String>,
 ) -> Result<(PathBuf, T), String> {
     build(command, base, external, |dir, messages| {
-        let inputs = check_inputs(messages)?;
         let elf = dir.join(relative_elf);
+        let inputs = check_inputs(messages, &elf)?;
         gc_elf::convert_elf_file(&elf, output, gc_elf::DolProfile::Libogc)
             .map_err(|e| e.to_string())?;
         if !external {
