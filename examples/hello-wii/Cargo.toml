@@ -1,0 +1,16 @@
+[package]
+name = "hello-wii"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# This app has its own dependency graph, not the SDK workspace's graph.
+[workspace]
+
+[features]
+sd = ["dep:ogc-fat"]
+
+[target.'cfg(target_arch = "powerpc")'.dependencies]
+ogc-std-runtime = { path = "../../crates/services/ogc-std-runtime", features = ["std"] }
+ogc-video = { path = "../../crates/hardware/ogc-video" }
+ogc-fat = { path = "../../crates/services/ogc-fat", optional = true }
