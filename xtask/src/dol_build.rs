@@ -9,7 +9,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-fn in_fresh_dir<T>(
+pub(super) fn in_fresh_dir<T>(
     base: &Path,
     action: impl FnOnce(&Path) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -38,14 +38,22 @@ fn build<T>(
     command: &mut Command,
     base: &Path,
     external: bool,
-    consume: impl FnOnce(&Path) -> Result<T, String>,
+    consume: impl FnOnce(&Path, &[u8]) -> Result<T, String>,
 ) -> Result<T, String> {
     let run = |dir: &Path| {
         if external {
             command.env("CARGO_BUILD_BUILD_DIR", dir);
         }
-        super::run_command(command.arg("--target-dir").arg(dir))?;
-        consume(dir)
+        let result = command
+            .arg("--target-dir")
+            .arg(dir)
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .map_err(|e| format!("failed to run {command:?}: {e}"))?;
+        if !result.status.success() {
+            return Err(format!("command {command:?} exited with {}", result.status));
+        }
+        consume(dir, &result.stdout)
     };
     if external {
         in_fresh_dir(base, run)
@@ -54,19 +62,21 @@ fn build<T>(
     }
 }
 
-pub(super) fn convert(
+pub(super) fn convert<T>(
     command: &mut Command,
     base: &Path,
     external: bool,
     relative_elf: &Path,
     output: &Path,
-) -> Result<PathBuf, String> {
-    build(command, base, external, |dir| {
+    check_inputs: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<(PathBuf, T), String> {
+    build(command, base, external, |dir, messages| {
+        let inputs = check_inputs(messages)?;
         let elf = dir.join(relative_elf);
         gc_elf::convert_elf_file(&elf, output, gc_elf::DolProfile::Libogc)
             .map_err(|e| e.to_string())?;
         if !external {
-            return Ok(elf);
+            return Ok((elf, inputs));
         }
         // Keep symbols until this output is replaced. Never claim a sibling
         // .elf file in the user's output directory or cache a build per run.
@@ -78,7 +88,7 @@ pub(super) fn convert(
         let retained = symbols.join(format!("{key:x}.elf"));
         fs::rename(&elf, &retained)
             .map_err(|e| format!("{} -> {}: {e}", elf.display(), retained.display()))?;
-        Ok(retained)
+        Ok((retained, inputs))
     })
 }
 
@@ -111,13 +121,17 @@ mod tests {
                     .args([
                         "build",
                         "--quiet",
+                        "--message-format=json-render-diagnostics",
                         "--offline",
                         "--release",
                         "--manifest-path",
                     ])
                     .arg(root.join(marker).join("Cargo.toml"))
                     .env("CARGO_BUILD_BUILD_DIR", &inherited);
-                let scratch = build(&mut cmd, &base, true, |dir| {
+                let scratch = build(&mut cmd, &base, true, |dir, messages| {
+                    let records =
+                        crate::dol_identity::origins(messages, &root.join(marker), root, "marker")?;
+                    assert_eq!(records.len(), 1);
                     let exe = dir
                         .join("release")
                         .join(format!("marker{}", std::env::consts::EXE_SUFFIX));
@@ -140,7 +154,7 @@ mod tests {
             let other = base.join("other");
             fs::write(&other, b"keep").unwrap();
             let mut cmd = Command::new(base.join("missing"));
-            let result = build(&mut cmd, base, true, |_| -> Result<(), String> {
+            let result = build(&mut cmd, base, true, |_, _| -> Result<(), String> {
                 panic!("ran after failure")
             });
             assert!(result.unwrap_err().contains("failed to run"));

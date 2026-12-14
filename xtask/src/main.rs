@@ -22,6 +22,7 @@ mod boot_ipc_trace_tests;
 #[path = "../../crates/compatibility/ogc-card/src/metadata_submit_error.rs"]
 mod card_metadata_submit_error_tests;
 mod dol_build;
+mod dol_identity;
 mod dol_mode;
 mod dolphin;
 #[cfg(test)]
@@ -862,6 +863,16 @@ struct DolBuildManifest<'a> {
     source_changes: String,
     sdk_revision: String,
     sdk_changes: String,
+    source_root: PathBuf,
+    sdk_root: PathBuf,
+    source_digest: String,
+    sdk_digest: String,
+    cargo_artifacts: std::collections::BTreeSet<dol_identity::Origin>,
+    compiler: String,
+    build_args: Vec<String>,
+    rustflags: Vec<String>,
+    elf_bytes: usize,
+    elf_sha256: String,
 }
 
 /// Build a workspace or external Rust target with an explicit Cargo feature set,
@@ -1047,13 +1058,42 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
     {
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
-    let elf_path = dol_build::convert(
+    let source = dol_identity::Tree::read(&source_root)?;
+    let sdk = if source.root == root {
+        source.clone()
+    } else {
+        dol_identity::Tree::read(&root)?
+    };
+    let compiler = Command::new(&nightly_rustc)
+        .arg("-vV")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !compiler.status.success() {
+        return Err(format!(
+            "cannot identify compiler: {}",
+            String::from_utf8_lossy(&compiler.stderr)
+        ));
+    }
+    command.arg("--message-format=json-render-diagnostics");
+    let build_args = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let (elf_path, cargo_artifacts) = dol_build::convert(
         &mut command,
         &target_dir,
         manifest_path.is_some(),
         &relative_elf,
         &output_path,
+        |messages| {
+            source.verify()?;
+            if sdk.root != source.root {
+                sdk.verify()?;
+            }
+            dol_identity::origins(messages, &source_root, &root, package)
+        },
     )?;
+    let elf = fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
     let dol =
         fs::read(&output_path).map_err(|error| format!("{}: {error}", output_path.display()))?;
     let digest = Sha256::digest(&dol);
@@ -1062,28 +1102,8 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let output_path = fs::canonicalize(&output_path).map_err(|error| error.to_string())?;
-    let git_value = |directory: &Path, arguments: &[&str]| -> Result<String, String> {
-        let result = Command::new("git")
-            .arg("-C")
-            .arg(directory)
-            .args(arguments)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !result.status.success() {
-            return Err(format!(
-                "cannot record source identity at {}: {}",
-                directory.display(),
-                String::from_utf8_lossy(&result.stderr)
-            ));
-        }
-        Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
-    };
-    let source_revision = git_value(&source_root, &["rev-parse", "HEAD"])?;
-    let source_changes = git_value(&source_root, &["status", "--short"])?;
-    let sdk_revision = git_value(&root, &["rev-parse", "HEAD"])?;
-    let sdk_changes = git_value(&root, &["status", "--short"])?;
     let manifest = DolBuildManifest {
-        schema_version: 2,
+        schema_version: 3,
         package,
         target_kind,
         target,
@@ -1099,10 +1119,23 @@ fn build_custom_dol(args: &[String], with_std: bool) -> Result<(), String> {
         dol_sha256: hash,
         development: mode.development,
         elf_path: elf_path.display().to_string(),
-        source_revision,
-        source_changes,
-        sdk_revision,
-        sdk_changes,
+        source_revision: source.revision,
+        source_changes: source.status,
+        sdk_revision: sdk.revision,
+        sdk_changes: sdk.status,
+        source_root: source.root,
+        sdk_root: sdk.root,
+        source_digest: source.digest,
+        sdk_digest: sdk.digest,
+        cargo_artifacts,
+        compiler: String::from_utf8(compiler.stdout)
+            .map_err(|e| e.to_string())?
+            .trim()
+            .to_owned(),
+        build_args,
+        rustflags: rustflags.split('\x1f').map(str::to_owned).collect(),
+        elf_bytes: elf.len(),
+        elf_sha256: format!("{:x}", Sha256::digest(&elf)),
     };
     let manifest_path = output_path.with_extension("manifest.json");
     let json = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
