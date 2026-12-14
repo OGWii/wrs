@@ -13,7 +13,7 @@ use core::ffi::CStr;
 use core::ffi::c_void;
 #[cfg(target_arch = "powerpc")]
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 #[cfg(target_arch = "powerpc")]
 use ogc_cache::{dc_flush_range, dc_invalidate_range};
@@ -41,27 +41,15 @@ pub const USB_OK: i32 = 0;
 pub const USB_FAILED: i32 = 1;
 pub const USB_MAXPATH: usize = 64;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum UsbV5FailureStage {
-    None = 0,
-    DeviceChange = 1,
-    AttachFinish = 2,
-}
+mod v5_watch;
+pub use v5_watch::UsbV5FailureStage;
 
-/// Return the latest IOS error from the V5 device watcher, if one occurred.
+static WATCH_FAILURES: v5_watch::Diagnostics = v5_watch::Diagnostics::new();
+static HOST_LIFECYCLE: v5_watch::Lifecycle = v5_watch::Lifecycle::new();
+
+/// Latest outstanding watcher failure. Success on the other host does not clear it.
 pub fn v5_failure_status() -> Option<(UsbV5FailureStage, i32)> {
-    let stage = match USB_V5_FAILURE_STAGE.load(Ordering::Acquire) {
-        1 => UsbV5FailureStage::DeviceChange,
-        2 => UsbV5FailureStage::AttachFinish,
-        _ => return None,
-    };
-    Some((stage, USB_V5_FAILURE_RESULT.load(Ordering::Relaxed)))
-}
-
-fn clear_v5_failure() {
-    USB_V5_FAILURE_RESULT.store(0, Ordering::Relaxed);
-    USB_V5_FAILURE_STAGE.store(UsbV5FailureStage::None as u8, Ordering::Release);
+    WATCH_FAILURES.latest()
 }
 
 pub const USB_CLASS_HID: u8 = 0x03;
@@ -312,8 +300,6 @@ const EMPTY_USB_DEVICE_ENTRY: UsbDeviceEntry = UsbDeviceEntry {
 };
 
 static USB_INITED: AtomicBool = AtomicBool::new(false);
-static USB_V5_FAILURE_STAGE: AtomicU8 = AtomicU8::new(UsbV5FailureStage::None as u8);
-static USB_V5_FAILURE_RESULT: AtomicI32 = AtomicI32::new(0);
 #[cfg(target_arch = "powerpc")]
 static USB_V5_VEN_FD: AtomicI32 = AtomicI32::new(-1);
 #[cfg(target_arch = "powerpc")]
@@ -1213,24 +1199,24 @@ fn fail_usb_v5_watcher(host: HostKind, generation: u32, stage: UsbV5FailureStage
     let mut removals = CallbackBatch::new();
     let mut changes = CallbackBatch::new();
     let failed = with_usb_v5_host_events(host, |state| {
-        state.fail(generation, error, &mut removals, &mut changes)
+        let result = state.fail(generation, error, &mut removals, &mut changes);
+        if result.is_ok() {
+            WATCH_FAILURES.record(host as usize, stage, error);
+            host.ready().store(false, Ordering::Release);
+        }
+        result
     });
     match failed {
         Ok(Ok(())) => {
-            USB_V5_FAILURE_RESULT.store(error, Ordering::Relaxed);
-            USB_V5_FAILURE_STAGE.store(stage as u8, Ordering::Release);
-            host.ready().store(false, Ordering::Release);
             invoke_usb_v5_callbacks(&removals, error);
             invoke_usb_v5_callbacks(&changes, error);
         }
         Ok(Err(EventError::StaleGeneration)) => {}
         Ok(Err(EventError::TooManyDevices)) => {
-            USB_V5_FAILURE_RESULT.store(IPC_EINVAL, Ordering::Relaxed);
-            USB_V5_FAILURE_STAGE.store(stage as u8, Ordering::Release);
+            WATCH_FAILURES.record(host as usize, stage, IPC_EINVAL);
         }
         Err(lock_error) => {
-            USB_V5_FAILURE_RESULT.store(lock_error, Ordering::Relaxed);
-            USB_V5_FAILURE_STAGE.store(stage as u8, Ordering::Release);
+            WATCH_FAILURES.record(host as usize, stage, lock_error);
         }
     }
 }
@@ -1263,6 +1249,25 @@ fn submit_usb_v5_device_change(host: HostKind, fd: i32, generation: u32) -> i32 
 }
 
 #[cfg(target_arch = "powerpc")]
+fn rearm_watcher(
+    host: HostKind,
+    generation: u32,
+    stage: UsbV5FailureStage,
+    submit: impl FnOnce(i32) -> i32,
+) {
+    let result = with_usb_v5_host_events(host, |state| {
+        v5_watch::rearm_current(state, generation, || host.fd().map_or(IPC_ENOENT, submit))
+    });
+    let code = match result {
+        Ok(None) => return,
+        Ok(Some(code)) | Err(code) => code,
+    };
+    if code < 0 {
+        fail_usb_v5_watcher(host, generation, stage, code);
+    }
+}
+
+#[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn usb_v5_attachfinish_cb(result: i32, userdata: *mut c_void) -> i32 {
     let (host, generation) = usb_v5_userdata_generation(userdata);
     if result < 0 {
@@ -1272,7 +1277,6 @@ unsafe extern "C" fn usb_v5_attachfinish_cb(result: i32, userdata: *mut c_void) 
     let mut changes = CallbackBatch::new();
     match with_usb_v5_host_events(host, |state| state.finish_change(generation, &mut changes)) {
         Ok(Ok(())) => {
-            clear_v5_failure();
             invoke_usb_v5_callbacks(&changes, result);
         }
         Ok(Err(EventError::StaleGeneration)) => return USB_OK,
@@ -1291,19 +1295,9 @@ unsafe extern "C" fn usb_v5_attachfinish_cb(result: i32, userdata: *mut c_void) 
         }
     }
 
-    let Some(fd) = host.fd() else {
-        fail_usb_v5_watcher(
-            host,
-            generation,
-            UsbV5FailureStage::AttachFinish,
-            IPC_ENOENT,
-        );
-        return USB_OK;
-    };
-    let rc = submit_usb_v5_device_change(host, fd, generation);
-    if rc < 0 {
-        fail_usb_v5_watcher(host, generation, UsbV5FailureStage::AttachFinish, rc);
-    }
+    rearm_watcher(host, generation, UsbV5FailureStage::DeviceChange, |fd| {
+        submit_usb_v5_device_change(host, fd, generation)
+    });
     USB_OK
 }
 
@@ -1356,14 +1350,13 @@ unsafe extern "C" fn usb_v5_devicechange_cb(result: i32, userdata: *mut c_void) 
             unsafe {
                 *host.devices() = entries;
             }
+            WATCH_FAILURES.clear(host as usize);
+            host.ready().store(true, Ordering::Release);
         }
         result
     });
     match applied {
-        Ok(Ok(())) => {
-            clear_v5_failure();
-            host.ready().store(true, Ordering::Release);
-        }
+        Ok(Ok(())) => {}
         Ok(Err(EventError::StaleGeneration)) => return USB_OK,
         Ok(Err(EventError::TooManyDevices)) => {
             fail_usb_v5_watcher(
@@ -1381,33 +1374,82 @@ unsafe extern "C" fn usb_v5_devicechange_cb(result: i32, userdata: *mut c_void) 
     }
     invoke_usb_v5_callbacks(&removals, USB_OK);
 
-    let Some(fd) = host.fd() else {
-        fail_usb_v5_watcher(
-            host,
-            generation,
-            UsbV5FailureStage::DeviceChange,
-            IPC_ENOENT,
-        );
-        return USB_OK;
-    };
-    let rc = unsafe {
-        FileDescriptor::new(fd).ioctl_async(
-            USBV5_IOCTL_ATTACHFINISH,
-            IoctlBuffers::empty(),
-            Some(usb_v5_attachfinish_cb),
-            usb_v5_generation_userdata(host, generation),
-        )
-    };
-    if rc < 0 {
-        fail_usb_v5_watcher(host, generation, UsbV5FailureStage::DeviceChange, rc);
-    }
+    rearm_watcher(
+        host,
+        generation,
+        UsbV5FailureStage::AttachFinish,
+        |fd| unsafe {
+            FileDescriptor::new(fd).ioctl_async(
+                USBV5_IOCTL_ATTACHFINISH,
+                IoctlBuffers::empty(),
+                Some(usb_v5_attachfinish_cb),
+                usb_v5_generation_userdata(host, generation),
+            )
+        },
+    );
     USB_OK
 }
 
 #[cfg(target_arch = "powerpc")]
+fn retry_failed_watcher(host: HostKind, fd: i32) -> i32 {
+    // The caller owns HOST_LIFECYCLE. A terminal failure has returned the
+    // sole request to us. Reuse the open host without closing peer devices.
+    let generation = with_usb_v5_host_events(host, |state| {
+        v5_watch::begin_retry(state, || next_usb_v5_generation(host))
+    });
+    let generation = match generation {
+        Ok(Some(generation)) => generation,
+        Ok(None) => return USB_OK,
+        Err(error) => return error,
+    };
+    submit_initial_watch(host, fd, generation)
+}
+
+#[cfg(target_arch = "powerpc")]
+fn submit_initial_watch(host: HostKind, fd: i32, generation: u32) -> i32 {
+    let result = submit_usb_v5_device_change(host, fd, generation);
+    if result < 0 {
+        fail_usb_v5_watcher(host, generation, UsbV5FailureStage::DeviceChange, result);
+    }
+    result
+}
+
+#[cfg(target_arch = "powerpc")]
+fn watcher_snapshot(host: HostKind) -> Result<(usize, [UsbDeviceEntry; USB_MAX_DEVICES]), i32> {
+    let snapshot = with_usb_v5_host_events(host, |state| {
+        if let Some(status) = state.unavailable_status() {
+            return Err(status);
+        }
+        Ok((state.snapshot().len(), unsafe { *host.devices() }))
+    })?;
+    // At most one nonblocking submission per poll. Never treat a failed
+    // snapshot as an empty list, even when that submission succeeds.
+    match snapshot {
+        Err(0) => Err(IPC_ENOENT),
+        Err(error) => {
+            if let Some(_owner) = HOST_LIFECYCLE.enter()
+                && let Some(fd) = host.fd()
+                && host.detected().load(Ordering::Acquire)
+            {
+                let rc = retry_failed_watcher(host, fd);
+                if rc < 0 {
+                    return Err(rc);
+                }
+            }
+            Err(error)
+        }
+        Ok(value) => Ok(value),
+    }
+}
+
+#[cfg(target_arch = "powerpc")]
 fn start_v5_host(host: HostKind) -> i32 {
-    if host.fd().is_some() {
-        return USB_OK;
+    if let Some(fd) = host.fd() {
+        if !host.detected().load(Ordering::Acquire) {
+            // A rejected close left this descriptor for a teardown retry.
+            return IPC_EQUEUEFULL;
+        }
+        return retry_failed_watcher(host, fd);
     }
 
     let Ok(fd) = open_file(host.path(), IPC_OPEN_NONE) else {
@@ -1448,7 +1490,6 @@ fn start_v5_host(host: HostKind) -> i32 {
         return USB_OK;
     }
 
-    clear_v5_failure();
     host.detected().store(true, Ordering::Release);
     host.ready().store(false, Ordering::Release);
     host.fd_cell().store(fd.raw(), Ordering::Release);
@@ -1489,14 +1530,9 @@ fn start_v5_host(host: HostKind) -> i32 {
         return error;
     }
 
-    let rc = submit_usb_v5_device_change(host, fd.raw(), generation);
-    if rc < 0 {
-        fail_usb_v5_watcher(host, generation, UsbV5FailureStage::DeviceChange, rc);
-        host.fd_cell().store(-1, Ordering::Release);
-        let _ = fd.close();
-        return rc;
-    }
-    USB_OK
+    // A rejected request never owns DMA. Keep the validated host so the
+    // next initializer or poll can rearm it without opening another fd.
+    submit_initial_watch(host, fd.raw(), generation)
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -1561,6 +1597,10 @@ pub fn initialize() -> i32 {
 
 #[cfg(target_arch = "powerpc")]
 fn initialize_hosts(hosts: &[HostKind]) -> i32 {
+    // Never wait on a callback that may itself be trying to initialize USB.
+    let Some(_owner) = HOST_LIFECYCLE.enter() else {
+        return IPC_EQUEUEFULL;
+    };
     match ensure_desc_heap() {
         Ok(_) => {
             for &host in hosts {
@@ -1624,13 +1664,19 @@ pub fn deinitialize_vendor() -> i32 {
 
 #[cfg(target_arch = "powerpc")]
 fn deinitialize_hosts(hosts: &[HostKind]) -> i32 {
+    let Some(_owner) = HOST_LIFECYCLE.enter() else {
+        return IPC_EQUEUEFULL;
+    };
     let mut first_error = USB_OK;
     for &host in hosts {
         if host.detected().load(Ordering::Acquire)
             && let Err(error) = with_usb_v5_host_events(host, |state| state.stop_silent(IPC_ENOENT))
-            && first_error == USB_OK
         {
-            first_error = error;
+            if first_error == USB_OK {
+                first_error = error;
+            }
+            // Do not close a host whose callbacks could still rearm it.
+            continue;
         }
         host.ready().store(false, Ordering::Release);
         host.detected().store(false, Ordering::Release);
@@ -1640,10 +1686,17 @@ fn deinitialize_hosts(hosts: &[HostKind]) -> i32 {
             if shutdown < 0 && first_error == USB_OK {
                 first_error = shutdown;
             }
-            if let Err(error) = FileDescriptor::new(fd).close()
-                && first_error == USB_OK
-            {
-                first_error = error;
+            match FileDescriptor::new(fd).close_with_status() {
+                Err(ogc_ipc::FileCloseError::Submission(_, error)) => {
+                    if first_error == USB_OK {
+                        first_error = error;
+                    }
+                    continue;
+                }
+                Err(ogc_ipc::FileCloseError::Reply(error)) if first_error == USB_OK => {
+                    first_error = error;
+                }
+                _ => {}
             }
             host.fd_cell().store(-1, Ordering::Release);
         }
@@ -1652,7 +1705,10 @@ fn deinitialize_hosts(hosts: &[HostKind]) -> i32 {
     if transient_close != USB_OK && first_error == USB_OK {
         first_error = transient_close;
     }
-    USB_INITED.store(false, Ordering::Release);
+    USB_INITED.store(
+        HostKind::Vendor.fd().is_some() || HostKind::Hid.fd().is_some(),
+        Ordering::Release,
+    );
     first_error
 }
 
@@ -4420,6 +4476,7 @@ pub unsafe fn cancel_interrupt_in_async(
 
 /// Return cached IOS USB v5 device-change data without opening USB
 /// descriptors, waiting for a reply, or falling back to legacy IOS IO.
+/// A failed watcher can submit one asynchronous retry on its existing host.
 pub fn cached_v5_device_list(output: &mut [UsbDeviceEntry], hid_only: bool) -> Result<usize, i32> {
     let mut count = 0;
     let mut sampled = false;
@@ -4429,21 +4486,13 @@ pub fn cached_v5_device_list(output: &mut [UsbDeviceEntry], hid_only: bool) -> R
         {
             continue;
         }
-        let snapshot = with_usb_v5_host_events(host, |state| {
-            if state.unavailable_status().is_some() {
-                return None;
-            }
-            // The host event lock serializes list publication and copying.
-            Some((state.snapshot().len(), unsafe { *host.devices() }))
-        });
-        if let Ok(Some((len, entries))) = snapshot {
-            let n = len
-                .min(entries.len())
-                .min(output.len().saturating_sub(count));
-            output[count..count + n].copy_from_slice(&entries[..n]);
-            count += n;
-            sampled = true;
-        }
+        let (len, entries) = watcher_snapshot(host)?;
+        let n = len
+            .min(entries.len())
+            .min(output.len().saturating_sub(count));
+        output[count..count + n].copy_from_slice(&entries[..n]);
+        count += n;
+        sampled = true;
     }
     if sampled { Ok(count) } else { Err(IPC_ENOENT) }
 }
@@ -4491,15 +4540,9 @@ pub unsafe fn get_device_list(
             if !selected || !host.detected().load(Ordering::Acquire) {
                 continue;
             }
-            let snapshot = with_usb_v5_host_events(host, |state| {
-                if let Some(status) = state.unavailable_status() {
-                    return Err(if status < 0 { status } else { IPC_ENOENT });
-                }
-                Ok((state.snapshot().len(), unsafe { *host.devices() }))
-            });
-            let (count, entries) = match snapshot {
-                Ok(Ok(snapshot)) => snapshot,
-                Ok(Err(error)) | Err(error) => return error,
+            let (count, entries) = match watcher_snapshot(host) {
+                Ok(snapshot) => snapshot,
+                Err(error) => return error,
             };
             for entry in entries.iter().take(count) {
                 if count_out >= num_descr {
