@@ -76,6 +76,7 @@ pub enum Row {
     Family(Family),
     Idle,
     Rumble,
+    Sideways,
     Connect,
     Disconnect,
     Reconnect,
@@ -102,6 +103,10 @@ const WII: [Row; 7] = [
     Row::Test,
     Row::Back,
 ];
+const WII_SIDEWAYS: [Row; 8] = {
+    let [idle, rumble, connect, disconnect, reconnect, test, back] = WII;
+    [idle, rumble, Row::Sideways, connect, disconnect, reconnect, test, back]
+};
 const JOYCON: &[Row] = &[
     Row::Idle,
     Row::Join,
@@ -130,8 +135,14 @@ pub enum Event {
 
 impl Menu {
     pub fn rows(self) -> &'static [Row] {
+        self.rows_with_sideways(false)
+    }
+
+    /// Show the sideways option only when the Wii Remote host implements it.
+    pub fn rows_with_sideways(self, supported: bool) -> &'static [Row] {
         match self.family {
             None => &FAMILIES,
+            Some(Family::WiiRemote) if supported => &WII_SIDEWAYS,
             Some(Family::WiiRemote) => &WII,
             Some(Family::JoyCon) => JOYCON,
             Some(Family::Xbox | Family::Generic) => &OTHER,
@@ -156,6 +167,17 @@ impl Menu {
         pointer: Option<usize>,
         pointer_pressed: bool,
     ) -> Event {
+        self.update_with_sideways(keys, pointer, pointer_pressed, false)
+    }
+
+    /// Update a wireless menu whose host accepts the sideways toggle action.
+    pub fn update_with_sideways(
+        &mut self,
+        keys: impl IntoIterator<Item = Key, IntoIter: Clone>,
+        pointer: Option<usize>,
+        pointer_pressed: bool,
+        supported: bool,
+    ) -> Event {
         let keys = keys.into_iter();
         let pressed = |wanted| keys.clone().any(|key| key == wanted);
         if pressed(Key::Home) {
@@ -164,8 +186,10 @@ impl Menu {
         if pressed(Key::Back) {
             return self.back();
         }
-        let rows = self.rows();
-        if pointer_pressed && let Some(index) = pointer.filter(|&i| i < rows.len()) {
+        let rows = self.rows_with_sideways(supported);
+        let pointer = pointer.filter(|&index| index < rows.len());
+        self.focus = self.focus.min(rows.len() - 1);
+        if pointer_pressed && let Some(index) = pointer {
             self.focus = index;
         } else if pressed(Key::Up) {
             self.focus = self.focus.saturating_sub(1);
@@ -199,6 +223,47 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sideways_requires_an_opted_in_wii_menu_and_a_confirm_edge() {
+        let mut menu = Menu::default();
+        assert!(menu.rows_with_sideways(true).iter().all(|row| *row != Row::Sideways));
+        assert_eq!(menu.update_with_sideways([Key::Confirm], None, false, true), Event::None);
+        assert_eq!(menu.family, Some(Family::WiiRemote));
+        assert!(!menu.rows().contains(&Row::Sideways));
+        let rows = menu.rows_with_sideways(true);
+        let index = rows.iter().position(|row| *row == Row::Sideways).unwrap();
+        assert_eq!(rows[index - 1], Row::Rumble);
+        for _ in 0..index {
+            assert_eq!(menu.update_with_sideways([Key::Down], None, false, true), Event::None);
+        }
+        assert_eq!(menu.focus, index);
+        for key in [Key::Left, Key::Right] {
+            assert_eq!(menu.update_with_sideways([key], None, false, true), Event::None);
+        }
+        assert_eq!(menu.update_with_sideways([], None, true, true), Event::None);
+        assert_eq!(menu.update_with_sideways([], Some(usize::MAX), true, true), Event::None);
+        assert_eq!(
+            menu.update_with_sideways([Key::Confirm], None, false, true),
+            Event::Use(Row::Sideways, true)
+        );
+        assert_eq!(menu.update_with_sideways([], None, false, true), Event::None);
+        assert_eq!(
+            menu.update_with_sideways([], Some(index), true, true),
+            Event::Use(Row::Sideways, true)
+        );
+        assert_eq!(menu.update_with_sideways([Key::Home], None, false, true), Event::Close);
+        assert_eq!(
+            menu.update_with_sideways([Key::Back], None, false, true),
+            Event::None
+        );
+        assert!(!menu.rows_with_sideways(true).contains(&Row::Sideways));
+        for family in [Family::JoyCon, Family::Xbox, Family::Generic] {
+            let menu = Menu { family: Some(family), focus: 0 };
+            assert_eq!(menu.rows_with_sideways(true), menu.rows());
+            assert!(!menu.rows_with_sideways(true).contains(&Row::Sideways));
+        }
+    }
+
     #[test]
     fn joycon_menu_changes_idle_in_both_directions() {
         let mut menu = Menu::default();

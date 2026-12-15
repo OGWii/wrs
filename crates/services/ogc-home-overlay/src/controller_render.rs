@@ -460,11 +460,34 @@ fn wireless_row_bounds(width: u16, index: usize) -> Rect {
     rect(x, 108.0 + 31.0 * index as f32, 388.0, 27.0)
 }
 
+fn wireless_control_bounds(width: u16, index: usize, row: crate::wireless_settings::Row) -> Rect {
+    let bounds = wireless_row_bounds(width, index);
+    if row == crate::wireless_settings::Row::Sideways {
+        // The label is not a button. The right half contains the switch.
+        let half = (bounds.width - 10.0) * 0.5;
+        return rect(bounds.right() - half, bounds.y, half, bounds.height);
+    }
+    bounds
+}
+
+fn hits(bounds: Rect, x: f32, y: f32) -> bool {
+    (bounds.x..bounds.right()).contains(&x) && (bounds.y..bounds.bottom()).contains(&y)
+}
+
 pub fn wireless_settings_row_at(width: u16, count: usize, x: f32, y: f32) -> Option<usize> {
-    (0..count).find(|&i| {
-        let row = wireless_row_bounds(width, i);
-        (row.x..row.right()).contains(&x) && (row.y..row.bottom()).contains(&y)
-    })
+    (0..count).find(|&i| hits(wireless_row_bounds(width, i), x, y))
+}
+
+/// Use the same rows for feature-aware painting, hit testing and menu input.
+pub fn wireless_settings_row_at_for(
+    width: u16,
+    rows: &[crate::wireless_settings::Row],
+    x: f32,
+    y: f32,
+) -> Option<usize> {
+    rows.iter()
+        .enumerate()
+        .position(|(i, &row)| hits(wireless_control_bounds(width, i, row), x, y))
 }
 
 pub fn draw_wireless_settings(
@@ -475,9 +498,23 @@ pub fn draw_wireless_settings(
     reconnecting: bool,
     notice: Option<&str>,
 ) {
+    draw_wireless_settings_with_sideways(frame, menu, idle_seconds, rumble, reconnecting, notice, None);
+}
+
+/// Draw the optional sideways switch from the host's current setting.
+pub fn draw_wireless_settings_with_sideways(
+    frame: &mut impl MenuCanvas,
+    menu: crate::wireless_settings::Menu,
+    idle_seconds: u32,
+    rumble: bool,
+    reconnecting: bool,
+    notice: Option<&str>,
+    sideways: Option<bool>,
+) {
     use crate::wireless_settings::{Family, Row, idle_label};
     let x = (f32::from(frame.logical_width()) - 416.0) * 0.5;
-    let height = 72.0 + menu.rows().len() as f32 * 31.0;
+    let rows = menu.rows_with_sideways(sideways.is_some());
+    let height = 72.0 + rows.len() as f32 * 31.0;
     draw_home_gradient(
         frame,
         rect(x, 68.0, 416.0, height),
@@ -512,7 +549,9 @@ pub fn draw_wireless_settings(
         .family
         .map_or("Wireless Controller Settings", Family::label);
     label(frame, x + 14.0, 77.0, title, 1.3, WHITE);
-    for (index, row) in menu.rows().iter().enumerate() {
+    for (index, &row) in rows.iter().enumerate() {
+        let bounds = wireless_control_bounds(frame.logical_width(), index, row);
+        let focused = menu.focus == index;
         let value = match row {
             Row::Family(family) => family.label().into(),
             Row::Idle if menu.family == Some(Family::JoyCon) => alloc::format!(
@@ -527,6 +566,16 @@ pub fn draw_wireless_settings(
                 "Rumble, all Wii Remotes: {}",
                 if rumble { "On" } else { "Off" }
             ),
+            Row::Sideways => {
+                let row = wireless_row_bounds(frame.logical_width(), index);
+                let y = row.y + (row.height - 15.0) * 0.5;
+                label(frame, row.x, y, "Sideways remote", 1.0, ROSTER_MUTED);
+                if sideways == Some(true) {
+                    draw_wireless_enabled_toggle(frame, bounds, focused);
+                    continue;
+                }
+                "Off".into()
+            }
             Row::Connect => "Connect Wii Remote".into(),
             Row::Disconnect => "Disconnect all Wii Remotes".into(),
             Row::Reconnect if reconnecting => "Done reconnecting".into(),
@@ -538,13 +587,7 @@ pub fn draw_wireless_settings(
             Row::Test => "Test connected controller".into(),
             Row::Back => "Back".into(),
         };
-        home_roster_button(
-            frame,
-            wireless_row_bounds(frame.logical_width(), index),
-            &value,
-            menu.focus == index,
-            true,
-        );
+        home_roster_button(frame, bounds, &value, focused, true);
     }
     let hint = notice.unwrap_or(match menu.family {
         Some(Family::WiiRemote) => "Changes apply for this session.",
@@ -556,10 +599,40 @@ pub fn draw_wireless_settings(
     label(
         frame,
         x + 14.0,
-        118.0 + menu.rows().len() as f32 * 31.0,
+        118.0 + rows.len() as f32 * 31.0,
         hint,
         0.88,
         PALE,
+    );
+}
+
+fn draw_wireless_enabled_toggle(frame: &mut impl MenuCanvas, bounds: Rect, focused: bool) {
+    const RING: f32 = 2.0;
+    let ring = rect(
+        bounds.x - RING,
+        bounds.y - RING,
+        bounds.width + 2.0 * RING,
+        bounds.height + 2.0 * RING,
+    );
+    if focused {
+        draw_home_focus_glow(frame, ring);
+    }
+    frame.fill(ring, Color::rgb(0x6c, 0xc4, 0xff));
+    let top = if focused {
+        Color::rgb(0x8c, 0xc8, 0xe6)
+    } else {
+        Color::rgb(0x5a, 0x94, 0xb4)
+    };
+    let mid = Color::rgb(0x2d, 0x68, 0x82);
+    let bottom = Color::rgb(0x1d, 0x4a, 0x60);
+    draw_home_gradient(frame, bounds, [top, mid, bottom, bottom]);
+    centered(
+        frame,
+        bounds.x + bounds.width / 2.0,
+        bounds.y + (bounds.height - 15.0) * 0.5,
+        "On",
+        1.0,
+        WHITE,
     );
 }
 
@@ -1233,6 +1306,8 @@ mod overlay_tests {
     }
 
     struct Text {
+        x: f32,
+        y: f32,
         value: String,
     }
 
@@ -1255,8 +1330,8 @@ mod overlay_tests {
             self.fills.push(Fill { bounds, color });
         }
 
-        fn draw_text(&mut self, _: f32, _: f32, text: &str, _: f32, _: Color, _: bool) {
-            self.text_runs.push(Text { value: text.into() });
+        fn draw_text(&mut self, x: f32, y: f32, text: &str, _: f32, _: Color, _: bool) {
+            self.text_runs.push(Text { x, y, value: text.into() });
         }
     }
 
@@ -1518,6 +1593,52 @@ mod overlay_tests {
                 .any(|run| run.value == "Wii Remote unavailable")
         );
         assert!(!frame.text_runs.iter().any(|run| run.value == "50%"));
+    }
+
+    #[test]
+    fn sideways_label_is_not_a_pointer_target_and_status_follows_current_value() {
+        use crate::wireless_settings::{Family, Menu, Row};
+        for logical_width in [640, 852] {
+            let mut menu = Menu { family: Some(Family::WiiRemote), focus: 0 };
+            let rows = menu.rows_with_sideways(true);
+            let index = rows.iter().position(|&row| row == Row::Sideways).unwrap();
+            menu.focus = index;
+            for (value, expected) in [(None, None), (Some(false), Some("Off")), (Some(true), Some("On"))] {
+                let mut canvas = RecordingCanvas {
+                    logical_width,
+                    ..RecordingCanvas::default()
+                };
+                draw_wireless_settings_with_sideways(&mut canvas, menu, 300, true, false, None, value);
+                let label = canvas.text_runs.iter().find(|run| run.value == "Sideways remote");
+                assert_eq!(label.is_some(), expected.is_some());
+                if let (Some(label), Some(expected)) = (label, expected) {
+                    let control = canvas.text_runs.iter().find(|run| run.value == expected).unwrap();
+                    assert!(label.x < control.x);
+                    assert_eq!(label.y, control.y);
+                    assert_eq!(
+                        wireless_settings_row_at_for(logical_width, rows, label.x, label.y),
+                        None
+                    );
+                    assert_eq!(
+                        wireless_settings_row_at_for(logical_width, rows, control.x, control.y),
+                        Some(index)
+                    );
+                    let bounds = wireless_control_bounds(logical_width, index, Row::Sideways);
+                    assert_eq!(
+                        canvas.fills.iter().any(|fill| fill.color == Color::rgb(0x6c, 0xc4, 0xff)),
+                        value == Some(true)
+                    );
+                    for (x, y) in [
+                        (bounds.x - 1.0, bounds.y),
+                        (bounds.right(), bounds.y),
+                        (bounds.x, bounds.y - 1.0),
+                        (bounds.x, bounds.bottom()),
+                    ] {
+                        assert_eq!(wireless_settings_row_at_for(logical_width, rows, x, y), None);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
