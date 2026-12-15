@@ -162,6 +162,28 @@ pub struct ContentRecord {
     pub size: u64,
     pub sha1: [u8; 20],
 }
+/// Integrity of one already decrypted, unpadded content against its metadata.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContentIntegrity {
+    MatchesMetadata,
+    Incomplete,
+    ExtraBytes,
+    DigestMismatch,
+}
+
+/// Check length and SHA-1 without obtaining keys or interpreting signatures.
+/// A match does not authenticate the metadata or qualify other contents.
+pub fn inspect_plaintext_content(record: &ContentRecord, plaintext: &[u8]) -> ContentIntegrity {
+    match (plaintext.len() as u64).cmp(&record.size) {
+        std::cmp::Ordering::Less => ContentIntegrity::Incomplete,
+        std::cmp::Ordering::Greater => ContentIntegrity::ExtraBytes,
+        std::cmp::Ordering::Equal if digest(plaintext) == record.sha1 => {
+            ContentIntegrity::MatchesMetadata
+        }
+        std::cmp::Ordering::Equal => ContentIntegrity::DigestMismatch,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tmd {
     bytes: Vec<u8>,
@@ -499,7 +521,7 @@ impl Wad {
                 return Err(err("invalid content AES padding"));
             }
             data.truncate(size);
-            if digest(&data) != record.sha1 {
+            if inspect_plaintext_content(record, &data) != ContentIntegrity::MatchesMetadata {
                 return Err(err(format!("content {:08X} SHA-1 mismatch", record.id)));
             }
             contents.push(Content {
