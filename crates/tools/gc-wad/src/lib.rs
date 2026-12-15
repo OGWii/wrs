@@ -363,6 +363,53 @@ pub fn signature_status(blob: &[u8], certs: &[u8]) -> Result<SignatureStatus> {
         SignatureStatus::Invalid
     })
 }
+/// Signature evidence only, with no implication about chain trust or contents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SignatureEvidence {
+    Unsigned,
+    MatchesSuppliedCertificate,
+    Invalid,
+    NotChecked,
+    Unsupported,
+}
+
+/// Inspect one framed metadata block using only an optional public certificate
+/// bundle. Never turn an absent signature into positive evidence. Nonzero
+/// RSA fields use the existing full encoding verifier. Matching an embedded
+/// certificate does not establish the root of trust, inspect any content,
+/// identify a console, or authorize an installation.
+pub fn inspect_metadata_signature(blob: &[u8], certs: &[u8]) -> Result<SignatureEvidence> {
+    if blob.len() > 16 * 1024 * 1024 || certs.len() > 64 * 1024 {
+        return Err(err("signature diagnostic input exceeds bounds"));
+    }
+    let body = offset(blob)?;
+    range(blob, body, 0x40)?;
+    let (signature_bytes, supported) = match u32be(blob, 0)? {
+        0x10000 => (512, true),
+        0x10001 => (256, true),
+        0x10002 => (60, false),
+        _ => return Err(err("unknown signature type")),
+    };
+    if range(blob, 4, signature_bytes)?
+        .iter()
+        .all(|&byte| byte == 0)
+    {
+        return Ok(SignatureEvidence::Unsigned);
+    }
+    if !supported {
+        return Ok(SignatureEvidence::Unsupported);
+    }
+    if certs.is_empty() {
+        return Ok(SignatureEvidence::NotChecked);
+    }
+    match signature_status(blob, certs)? {
+        SignatureStatus::ValidRsa => Ok(SignatureEvidence::MatchesSuppliedCertificate),
+        SignatureStatus::Invalid => Ok(SignatureEvidence::Invalid),
+        SignatureStatus::Unsupported => Ok(SignatureEvidence::Unsupported),
+        SignatureStatus::LegacyFakesigned => Err(err("unexpected signature verifier result")),
+    }
+}
+
 fn sign_legacy(blob: &mut [u8], fill: usize) -> Result<()> {
     let off = offset(blob)?;
     if u32be(blob, 0)? == 0x10002 {
