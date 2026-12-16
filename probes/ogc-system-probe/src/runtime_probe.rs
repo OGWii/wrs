@@ -567,9 +567,7 @@ pub fn run(logger: &mut ProbeLogger) {
     #[cfg(feature = "dolphin-automation")]
     probe_system_api_batch(logger);
     #[cfg(feature = "dolphin-automation")]
-    probe_es_argument_guards(logger);
-    #[cfg(feature = "dolphin-automation")]
-    probe_es_invalid_argument_guards(logger);
+    probe_es_argument_guard_lifecycle(logger);
     #[cfg(feature = "dolphin-automation")]
     probe_system_protect_range_snapshot(logger);
     #[cfg(feature = "dolphin-automation")]
@@ -9339,17 +9337,9 @@ fn probe_system_api_batch(logger: &mut ProbeLogger) {
 }
 
 #[cfg(feature = "dolphin-automation")]
-fn probe_es_argument_guards(logger: &mut ProbeLogger) {
+fn es_argument_guard_results() -> [(&'static str, i32); 4] {
     let launch = unsafe { es::launch_title(0, core::ptr::null()) };
-    logger.record(
-        "ES launch rejects null ticket view",
-        launch == es::ES_EINVAL,
-    );
     let background = unsafe { es::launch_title_background(0, core::ptr::null()) };
-    logger.record(
-        "ES background launch rejects null ticket view",
-        background == es::ES_EINVAL,
-    );
     let identify = unsafe {
         es::identify(
             core::ptr::null(),
@@ -9361,10 +9351,6 @@ fn probe_es_argument_guards(logger: &mut ProbeLogger) {
             core::ptr::null_mut(),
         )
     };
-    logger.record(
-        "ES identify rejects invalid ticket size",
-        identify == es::ES_EINVAL,
-    );
     let verify = unsafe {
         es::verify_with_ticket_view(
             core::ptr::null(),
@@ -9375,14 +9361,16 @@ fn probe_es_argument_guards(logger: &mut ProbeLogger) {
             core::ptr::null_mut(),
         )
     };
-    logger.record(
-        "ES verify rejects null signed metadata",
-        verify == es::ES_EINVAL,
-    );
+    [
+        ("ES launch rejects null ticket view", launch),
+        ("ES background launch rejects null ticket view", background),
+        ("ES identify rejects invalid ticket size", identify),
+        ("ES verify rejects null signed metadata", verify),
+    ]
 }
 
 #[cfg(feature = "dolphin-automation")]
-fn probe_es_invalid_argument_guards(logger: &mut ProbeLogger) {
+fn es_invalid_argument_guard_results() -> [(&'static str, i32); 10] {
     let verify_ticket = unsafe {
         raw_es::di_verify_with_ticket_view(
             core::ptr::null(),
@@ -9393,10 +9381,6 @@ fn probe_es_invalid_argument_guards(logger: &mut ProbeLogger) {
             core::ptr::null_mut(),
         )
     };
-    logger.record(
-        "ES ticket-view verifier rejects null metadata",
-        verify_ticket == raw_es::ES_EINVAL,
-    );
 
     let add_title = unsafe {
         raw_es::add_title_start(
@@ -9408,28 +9392,12 @@ fn probe_es_invalid_argument_guards(logger: &mut ProbeLogger) {
             0,
         )
     };
-    logger.record(
-        "ES title add rejects null metadata",
-        add_title == raw_es::ES_EINVAL,
-    );
 
     let add_content = unsafe { raw_es::add_content_data(-1, core::ptr::null(), 0) };
-    logger.record(
-        "ES content add rejects empty input",
-        add_content == raw_es::ES_EINVAL,
-    );
 
     let export_title = unsafe { raw_es::export_title_init(0, core::ptr::null_mut(), 0) };
-    logger.record(
-        "ES title export rejects an empty output buffer",
-        export_title == raw_es::ES_EINVAL,
-    );
 
     let export_content = unsafe { raw_es::export_content_data(-1, core::ptr::null_mut(), 0) };
-    logger.record(
-        "ES content export rejects an empty output buffer",
-        export_content == raw_es::ES_EINVAL,
-    );
 
     let sign = unsafe {
         raw_es::sign(
@@ -9439,7 +9407,6 @@ fn probe_es_invalid_argument_guards(logger: &mut ProbeLogger) {
             core::ptr::null_mut(),
         )
     };
-    logger.record("ES signing rejects null buffers", sign == raw_es::ES_EINVAL);
 
     let verify = unsafe {
         raw_es::verify_sign(
@@ -9450,10 +9417,6 @@ fn probe_es_invalid_argument_guards(logger: &mut ProbeLogger) {
             0,
         )
     };
-    logger.record(
-        "ES signature verifier rejects null buffers",
-        verify == raw_es::ES_EINVAL,
-    );
 
     let add_ticket = unsafe {
         raw_es::add_ticket(
@@ -9465,21 +9428,91 @@ fn probe_es_invalid_argument_guards(logger: &mut ProbeLogger) {
             0,
         )
     };
-    logger.record(
-        "ES ticket add rejects invalid size",
-        add_ticket == raw_es::ES_EINVAL,
-    );
 
     let delete_ticket = unsafe { raw_es::delete_ticket(core::ptr::null()) };
-    logger.record(
-        "ES ticket delete rejects null view",
-        delete_ticket == raw_es::ES_EINVAL,
-    );
 
     let reimport = unsafe { raw_es::reimport_title_init(core::ptr::null(), 0) };
+    [
+        (
+            "ES ticket-view verifier rejects null metadata",
+            verify_ticket,
+        ),
+        ("ES title add rejects null metadata", add_title),
+        ("ES content add rejects empty input", add_content),
+        (
+            "ES title export rejects an empty output buffer",
+            export_title,
+        ),
+        (
+            "ES content export rejects an empty output buffer",
+            export_content,
+        ),
+        ("ES signing rejects null buffers", sign),
+        ("ES signature verifier rejects null buffers", verify),
+        ("ES ticket add rejects invalid size", add_ticket),
+        ("ES ticket delete rejects null view", delete_ticket),
+        ("ES title reimport rejects null metadata", reimport),
+    ]
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_es_argument_guard_lifecycle(logger: &mut ProbeLogger) {
+    // The preceding general ES checks close their session. A null output is
+    // rejected before any IOS request, and distinguishes closed from ready.
+    let before = unsafe { es::get_device_id(core::ptr::null_mut()) };
+    logger.note_i32("ES argument guards before init", before);
+    let closed = es_argument_guard_results();
+    let closed_raw = es_invalid_argument_guard_results();
+
     logger.record(
-        "ES title reimport rejects null metadata",
-        reimport == raw_es::ES_EINVAL,
+        "ES argument guards start with a closed descriptor",
+        before == es::ES_ENOTINIT,
+    );
+    let mut each_closed = true;
+    for (label, rc) in closed.into_iter().chain(closed_raw) {
+        logger.note(&alloc::format!("ES closed guard rc={rc}: {label}"));
+        each_closed &= rc == es::ES_ENOTINIT;
+    }
+    logger.record(
+        "ES closed argument guards report not initialized",
+        each_closed,
+    );
+
+    // Do not take ownership of an already-open session. Only the test that
+    // opens the descriptor may close it.
+    let opened = if before == es::ES_ENOTINIT {
+        es::init()
+    } else {
+        before
+    };
+    logger.note_i32("ES argument guards init rc", opened);
+    let ready = unsafe { es::get_device_id(core::ptr::null_mut()) };
+    logger.note_i32("ES argument guards ready rc", ready);
+    logger.record(
+        "ES argument guards open a private probe session",
+        opened == 0 && ready == es::ES_EINVAL,
+    );
+    for (label, rc) in es_argument_guard_results()
+        .into_iter()
+        .chain(es_invalid_argument_guard_results())
+    {
+        logger.note(&alloc::format!("ES ready guard rc={rc}: {label}"));
+        logger.record(label, opened == 0 && rc == es::ES_EINVAL);
+    }
+
+    // init can fail after opening ES, for example during FS registration.
+    // In that case close the descriptor too, but retain the failed verdict.
+    let closed = if before == es::ES_ENOTINIT && ready == es::ES_EINVAL {
+        es::close()
+    } else {
+        ready
+    };
+    logger.note_i32("ES argument guards close rc", closed);
+    let after = unsafe { es::get_device_id(core::ptr::null_mut()) };
+    logger.note_i32("ES argument guards after checks", after);
+    logger.record(
+        "ES argument guards restore a closed descriptor",
+        closed == 0 && after == es::ES_ENOTINIT,
     );
 }
 
