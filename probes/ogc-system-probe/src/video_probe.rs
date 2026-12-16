@@ -2156,11 +2156,6 @@ fn dispatch_pending_gx_token(
 
     let pending = unsafe { core::ptr::read_volatile(PI_CAUSE) } & PETOKEN_CAUSE != 0;
     let held = GX_TOKEN_COUNT.load(Ordering::Acquire) == 0;
-    logger.record(
-        &alloc::format!("GX {dispatch_name} token interrupt became pending with CPU IRQs disabled"),
-        pending && held,
-    );
-
     let competing_mask = original_mask & priority_mask;
     irq::disable(competing_mask);
     let dispatched = pending
@@ -2172,6 +2167,16 @@ fn dispatch_pending_gx_token(
     let count_after_dispatch = GX_TOKEN_COUNT.load(Ordering::Acquire);
     let token_after_dispatch = GX_LAST_TOKEN.load(Ordering::Acquire);
     let cause_after_dispatch = unsafe { core::ptr::read_volatile(PI_CAUSE) } & PETOKEN_CAUSE;
+
+    irq::enable(competing_mask);
+    irq::irq_restore(irq_state);
+
+    // Recording a probe verdict waits for retrace. Keep the interrupt
+    // observations above, but emit them only after VI can deliver it.
+    logger.record(
+        &alloc::format!("GX {dispatch_name} token interrupt became pending with CPU IRQs disabled"),
+        pending && held,
+    );
     logger.record(
         &alloc::format!("GX {dispatch_name} dispatcher invokes selected token handler once"),
         dispatched && count_after_dispatch == 1 && token_after_dispatch == u32::from(token),
@@ -2180,9 +2185,6 @@ fn dispatch_pending_gx_token(
         &alloc::format!("GX {dispatch_name} token handler acknowledges PE cause"),
         dispatched && cause_after_dispatch == 0,
     );
-
-    irq::enable(competing_mask);
-    irq::irq_restore(irq_state);
 
     let retrace = video::wait_vsync_timeout_us(RETRACE_WAIT_TIMEOUT_US);
     let count_after_restore = GX_TOKEN_COUNT.load(Ordering::Acquire);
