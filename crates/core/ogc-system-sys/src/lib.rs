@@ -7,6 +7,8 @@ mod dev;
 mod dev_protocol;
 mod rtc;
 mod startup_plan;
+#[cfg(any(test, target_arch = "powerpc"))]
+mod font_extent;
 #[cfg(any(test, all(target_arch = "powerpc", not(gamecube))))]
 mod mem2_layout;
 pub use clock::{ClockError, ClockSnapshot, RtcStage};
@@ -286,6 +288,8 @@ static SYS_FONT_TEXTURE_C: AtomicU32 = AtomicU32::new(0);
 static SYS_FONT_TEXEL_CALLED: AtomicBool = AtomicBool::new(false);
 static SYS_FONT_TEXEL_C: AtomicU32 = AtomicU32::new(0);
 static SYS_FONT_DECODED_LEN: AtomicUsize = AtomicUsize::new(0);
+#[cfg(target_arch = "powerpc")]
+static SYS_FONT_CALLER_CAPACITY: AtomicUsize = AtomicUsize::new(0);
 static SYS_FONT_LOADED: AtomicBool = AtomicBool::new(false);
 static SYS_FONT_DATA_PTR: AtomicUsize = AtomicUsize::new(0);
 static SYS_FONT_IMAGE_PTR: AtomicUsize = AtomicUsize::new(0);
@@ -2594,6 +2598,7 @@ fn clear_font_state() {
     SYS_FONT_DATA_PTR.store(0, Ordering::Release);
     SYS_FONT_IMAGE_PTR.store(0, Ordering::Release);
     SYS_FONT_DECODED_LEN.store(0, Ordering::Release);
+    SYS_FONT_CALLER_CAPACITY.store(0, Ordering::Release);
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -2754,7 +2759,10 @@ unsafe fn decode_yay0(src: &[u8], dest: *mut u8, dest_len: usize) -> Option<usiz
 }
 
 #[cfg(target_arch = "powerpc")]
-fn font_header_is_valid(header: &SysFontHeader, decoded_len: usize) -> bool {
+fn font_header_is_valid(header: &SysFontHeader, decoded_len: usize, capacity: usize) -> bool {
+    if decoded_len < core::mem::size_of::<SysFontHeader>() || decoded_len > capacity {
+        return false;
+    }
     let first = header.first_char as usize;
     let last = header.last_char as usize;
     let inval = header.inval_char as usize;
@@ -2837,13 +2845,7 @@ fn font_header_is_valid(header: &SysFontHeader, decoded_len: usize) -> bool {
         return false;
     }
 
-    let Some(sheet_image_aligned) = sheet_image.checked_next_multiple_of(32) else {
-        return false;
-    };
-    match sheet_image_aligned.checked_add(sheet_fullsize) {
-        Some(end) => end <= decoded_len,
-        None => false,
-    }
+    font_extent::atlas_offset(sheet_image, sheet_fullsize, decoded_len, capacity).is_some()
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -2855,12 +2857,23 @@ fn current_font_state() -> Option<(SysFontHeader, *mut u8, *mut u8, usize)> {
     let font_data = SYS_FONT_DATA_PTR.load(Ordering::Acquire) as *mut u8;
     let font_image = SYS_FONT_IMAGE_PTR.load(Ordering::Acquire) as *mut u8;
     let decoded_len = SYS_FONT_DECODED_LEN.load(Ordering::Acquire);
-    if font_data.is_null() || font_image.is_null() || decoded_len == 0 {
+    let capacity = SYS_FONT_CALLER_CAPACITY.load(Ordering::Acquire);
+    if font_data.is_null()
+        || font_image.is_null()
+        || decoded_len < core::mem::size_of::<SysFontHeader>()
+        || decoded_len > capacity
+        || (font_data as usize).checked_add(capacity).is_none()
+    {
         return None;
     }
 
     let header = unsafe { read_unaligned(font_data.cast::<SysFontHeader>()) };
-    if !font_header_is_valid(&header, decoded_len) {
+    if !font_header_is_valid(&header, decoded_len, capacity) {
+        return None;
+    }
+    let expected_image = (font_data as usize)
+        .checked_add((header.sheet_image as usize).checked_next_multiple_of(32)?)?;
+    if expected_image != font_image as usize {
         return None;
     }
 
@@ -2889,7 +2902,10 @@ fn font_glyph_index(header: &SysFontHeader, c: i32) -> Option<usize> {
 unsafe fn init_font_powerpc(font_data: *mut SysFontHeader) -> u32 {
     unsafe {
         let layout = font_layout_for_encoding(sys_get_font_encoding());
-        if layout.font_len == 0 || layout.rom_len > FONT_READ_MAX {
+        if layout.font_len == 0
+            || layout.rom_len > FONT_READ_MAX
+            || (font_data as usize).checked_add(layout.font_len).is_none()
+        {
             clear_font_state();
             return 0;
         }
@@ -2912,8 +2928,12 @@ unsafe fn init_font_powerpc(font_data: *mut SysFontHeader) -> u32 {
             return 0;
         };
 
+        if decoded_len < core::mem::size_of::<SysFontHeader>() {
+            clear_font_state();
+            return 0;
+        }
         let header = read_unaligned(font_data.cast::<SysFontHeader>());
-        if !font_header_is_valid(&header, decoded_len) {
+        if !font_header_is_valid(&header, decoded_len, layout.font_len) {
             clear_font_state();
             return 0;
         }
@@ -2949,6 +2969,7 @@ unsafe fn init_font_powerpc(font_data: *mut SysFontHeader) -> u32 {
         SYS_FONT_DATA_PTR.store(font_data as usize, Ordering::Release);
         SYS_FONT_IMAGE_PTR.store(font_image as usize, Ordering::Release);
         SYS_FONT_DECODED_LEN.store(decoded_len, Ordering::Release);
+        SYS_FONT_CALLER_CAPACITY.store(layout.font_len, Ordering::Release);
         SYS_FONT_LOADED.store(true, Ordering::Release);
         1
     }
