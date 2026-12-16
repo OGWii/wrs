@@ -1,11 +1,30 @@
 # Wii std hardware test ledger
 
-Updated: 2026-10-15. This ledger records the real-Wii std tests discussed in
-the project session. A completed probe summary is a result. A Wiiload timeout
+Updated 2026-12-16. This ledger records physical Wii std tests. A completed probe summary is a result. A Wiiload timeout
 or a screen photo without a final report is recorded as incomplete and is not
 counted as a pass or as a complete failure total.
 
-## Hardware and evidence
+## Physical thread and heartbeat checks on 2026-12-16
+
+Both probes ran from the SD card through HBC. The linked records contain
+the run ID, DOL SHA-256 and original report SHA-256. Each total comes from
+the final probe summary. The two workloads share startup checks.
+
+- The [guarded std thread probe](hardware-evidence/rust-watchdog-12b1ad0860.json)
+  passed 66 of 66 checks. It used a local patch on SDK `644a88b6`.
+  The return did not meet the observation limit. HBC answered later.
+  The time and cause of recovery remain unknown.
+- [Rust Watchdog A](hardware-evidence/heartbeat-a-70e2b24164.json) passed
+  14 of 14 checks on diagnostic revision `de68cf3d`. The separate worker
+  read all four main thread timestamps. The watchdog timeout was 15 seconds.
+  The child requested a normal return. A new HBC session answered a browser
+  query. The capture and operator also confirmed the browser.
+
+The diagnostic changes are separate from the published SDK. Do not use
+these results to qualify watchdog expiry, standalone LWP stress or other
+Wii models. Keep the deliberate stall deferred.
+
+## October 2026 hardware and evidence
 
 The combined readiness and network runs below used the Wii at `10.0.0.242`.
 Its native settings reported `RVL-001(USA)`, IOS 58 revision 6176, and

@@ -1,11 +1,15 @@
 # Wii std runtime entry, threads, and parking
 
-Updated: 2026-10-14. Source and build work is complete for A03, T01–T06,
+Updated 2026-12-16. Source and build work is complete for A03, T01–T06,
 S05, and the loader argument adapter in P01. The 54 checks in the std thread
 probe passed on RVL-101 and in Dolphin. Other service and timing gates remain
 open. The user also reports an old thread DOL pass on RVL-CPU-20 (likely RVL-001).
 See [the checklist](wii-std-checklist.md) and
 [the verification record](wii-std-thread-evidence.txt).
+
+The [December hardware ledger](wii-std-hardware-test-ledger.md) covers
+two later diagnostic builds. Keep their results separate from the original
+54 checks and from standalone LWP verification.
 
 ## Runtime entry and normal return
 

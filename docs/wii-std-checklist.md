@@ -1,6 +1,6 @@
 # Wii std implementation checklist
 
-Updated: 2026-10-15. Scope: Wii PowerPC in libogc-rs.
+Updated 2026-12-16. Scope: Wii PowerPC in libogc-rs.
 
 A checked item means the stated source or build work is complete. It does not
 mean hardware acceptance unless the item states a Wii run. The 54-check std
@@ -77,8 +77,10 @@ accepted. See [synchronization and entropy status](wii-std-sync.md).
 
 See [runtime and thread design](wii-std-thread-runtime.md) and
 [verification evidence](wii-std-thread-evidence.txt). These checked source items
-have hardware evidence for the 54 checks in the thread probe. That evidence
-does not close untested timing or other service gates in section 8.
+have hardware evidence from the original 54 checks. The
+[December hardware ledger](wii-std-hardware-test-ledger.md) records the
+66 thread checks and the separate heartbeat run. Timing, watchdog expiry
+and other open service checks in section 8 still require evidence.
 
 ## 4. Clocks and deadlines
 
