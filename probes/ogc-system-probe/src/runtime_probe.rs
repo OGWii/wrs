@@ -12428,7 +12428,10 @@ fn probe_lwip_udp_addressed(
         )
     };
     let mut output = [0xa5u8; 24];
-    let mut peer = net::SockaddrIn::default();
+    let mut peer = net::SockaddrIn {
+        sin_zero: [0xa5; 8],
+        ..Default::default()
+    };
     let mut peer_len = 16;
     let received = if sent == data.len() as i32 && probe_lwip_udp_readable(receiver) {
         unsafe {
@@ -12454,14 +12457,69 @@ fn probe_lwip_udp_addressed(
         "lwIP datagram first bytes",
         u32::from_be_bytes([output[0], output[1], output[2], output[3]]),
     );
+    let exact_datagram = received == data.len() as i32
+        && output[..data.len()] == data
+        && output[data.len()..] == [0xa5; 19]
+        && peer.sin_addr.s_addr == 0x7f00_0001
+        && peer.sin_port == source.sin_port;
+    logger.note(&alloc::format!(
+        "lwIP original datagram length=16 predicate: {}",
+        exact_datagram && peer_len == 16
+    ));
     logger.record(
         "lwIP send_to and receive_from preserve datagram and source",
-        received == data.len() as i32
-            && output[..data.len()] == data
-            && output[data.len()..] == [0xa5; 19]
-            && peer.sin_addr.s_addr == 0x7f00_0001
-            && peer.sin_port == source.sin_port
-            && peer_len == 16,
+        exact_datagram
+            && peer_len == 8
+            && peer.sin_len == 8
+            && peer.sin_family == net::AF_INET as u8
+            && peer.sin_zero == [0xa5; 8],
+    );
+
+    let sent = unsafe {
+        lwip::send_to(
+            sender,
+            data.as_ptr().cast(),
+            data.len() as i32,
+            0,
+            (destination as *mut net::SockaddrIn).cast(),
+            16,
+        )
+    };
+    let mut output = [0xa5u8; 8];
+    let mut peer = [0xa5u8; 16];
+    let mut len = 4;
+    // SAFETY: Both buffers have capacity for their advertised writable lengths.
+    let received = if sent == data.len() as i32 && probe_lwip_udp_readable(receiver) {
+        unsafe {
+            lwip::receive_from(
+                receiver,
+                output.as_mut_ptr().cast(),
+                3,
+                0,
+                peer.as_mut_ptr().cast(),
+                &mut len,
+            )
+        }
+    } else {
+        -1
+    };
+    let port = source.sin_port.to_ne_bytes();
+    let mut poll = net::PollSd {
+        socket: receiver,
+        events: 3,
+        revents: 0,
+    };
+    let queue = unsafe { net::net_poll(&mut poll, 1, 0) };
+    logger.record_with_detail(
+        "lwIP truncated receive keeps address and payload tails intact",
+        received == 3
+            && output[..3] == data[..3]
+            && output[3..] == [0xa5; 5]
+            && peer[..4] == [8, net::AF_INET as u8, port[0], port[1]]
+            && peer[4..] == [0xa5; 12]
+            && len == 8
+            && queue == 0 && poll.revents == 0,
+        &alloc::format!("send={sent} receive={received} peer_len={len} peer={peer:02x?} output={output:02x?} queue={queue}"),
     );
 }
 
@@ -13248,20 +13306,29 @@ fn probe_network_udp(logger: &mut ProbeLogger) {
         let ready = sent == PAYLOAD.len() as i32 && wrapper_readable(receiver);
         logger.record("UDP sendto reports byte count and queues datagram", ready);
         if ready {
+            peer.sin_zero = [0xa5; 8];
             let received = recv(receiver, &mut bytes, &mut peer, &mut peer_len);
             logger.note_i32("UDP wrapper received byte count", received);
             logger.note_u32("UDP wrapper received address length", peer_len);
             logger.note_u32("UDP wrapper expected source port", u32::from(from.sin_port));
             logger.note_u32("UDP wrapper received source port", u32::from(peer.sin_port));
-            logger.record(
+            let exact_datagram = received == PAYLOAD.len() as i32
+                && bytes[..PAYLOAD.len()] == *PAYLOAD
+                && bytes[PAYLOAD.len()..] == [0xa5; 16 - PAYLOAD.len()]
+                && peer.sin_family == bind.sin_family
+                && peer.sin_addr.s_addr == LOOPBACK
+                && peer.sin_port == from.sin_port;
+            logger.note(&alloc::format!(
+                "UDP wrapper original datagram length=16 predicate: {}",
+                exact_datagram && peer_len == ADDR_LEN
+            ));
+            logger.record_with_detail(
                 "UDP recvfrom returns the payload and source address",
-                received == PAYLOAD.len() as i32
-                    && bytes[..PAYLOAD.len()] == *PAYLOAD
-                    && bytes[PAYLOAD.len()..] == [0xa5; 16 - PAYLOAD.len()]
-                    && peer_len == ADDR_LEN
-                    && peer.sin_family == bind.sin_family
-                    && peer.sin_addr.s_addr == LOOPBACK
-                    && peer.sin_port == from.sin_port,
+                exact_datagram && peer_len == 8 && peer.sin_len == 8 && peer.sin_zero == [0xa5; 8],
+                &alloc::format!(
+                    "receive={received} peer_len={peer_len} family={} ip={:08x} port={} bytes={bytes:02x?} padding={:02x?}",
+                    peer.sin_family, peer.sin_addr.s_addr, peer.sin_port, peer.sin_zero
+                ),
             );
         }
     }

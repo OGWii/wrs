@@ -1089,7 +1089,7 @@ fn probe_short_wii_sockaddr(logger: &mut ProbeLogger) {
         return;
     }
 
-    let mut bind_addr = WiiSockaddr8([0, network::AF_INET as u8, 0, 0, 0, 0, 0, 0]);
+    let mut bind_addr = WiiSockaddr8([0, network::AF_INET as u8, 0, 0, 127, 0, 0, 1]);
     let bind_result = unsafe {
         network::bind(
             bind_socket,
@@ -1102,6 +1102,8 @@ fn probe_short_wii_sockaddr(logger: &mut ProbeLogger) {
         bind_result == 0 && bind_addr.0[0] == 8,
     );
     logger.note_i32("network short sockaddr bind rc", bind_result);
+
+    probe_compact_loopback_tcp(logger, bind_socket, bind_result);
 
     let mut connect_addr = WiiSockaddr8([0, network::AF_INET as u8, 0, 0, 0, 0, 0, 0]);
     let connect_result = unsafe {
@@ -1124,6 +1126,91 @@ fn probe_short_wii_sockaddr(logger: &mut ProbeLogger) {
     logger.record(
         "network short sockaddr connect socket close",
         network::close(connect_socket) == 0,
+    );
+}
+
+// Isolate address-size validation from the backend's policy for destination port zero.
+fn probe_compact_loopback_tcp(logger: &mut ProbeLogger, listener: i32, bound: i32) {
+    let mut local = network::SockaddrIn::default();
+    let named = bound == 0 && network::getsockname_addr(listener, &mut local) == 0;
+    let client = if named && local.sin_port != 0 && network::listen(listener, 1) == 0 {
+        network::socket(network::PF_INET, network::SOCK_STREAM, network::IPPROTO_IP)
+    } else {
+        -1
+    };
+    let Some(raw) = network::socket_raw_fd(client) else {
+        logger.record(
+            "network eight-byte connect reaches loopback listener",
+            false,
+        );
+        if client >= 0 {
+            logger.record(
+                "network eight-byte loopback client closes",
+                network::close(client) == 0,
+            );
+        }
+        return;
+    };
+    let [hi, lo] = local.sin_port.to_ne_bytes();
+    let mut address = WiiSockaddr8([0, network::AF_INET as u8, hi, lo, 127, 0, 0, 1]);
+    let original = address.0;
+    let addr = address.0.as_mut_ptr().cast();
+    // SAFETY: address is aligned, writable, and at least as large as each stated length.
+    let raw_short = unsafe { network::sys::net_connect(raw, addr, 7) };
+    let raw_unchanged = address.0 == original;
+    let translated_short = unsafe { network::connect(client, addr, 7) };
+    logger.record_with_detail(
+        "network seven-byte connect preserves address and translates raw EINVAL",
+        raw_short == -22
+            && raw_unchanged
+            && translated_short == network::SOCKET_ERROR
+            && address.0 == original,
+        &alloc::format!(
+            "raw={raw_short} wrapper={translated_short} address={:02x?}",
+            address.0
+        ),
+    );
+    let connected = unsafe { network::connect(client, addr, 8) };
+    let mut poll = [network::PollFd {
+        fd: listener,
+        events: network::POLLIN,
+        revents: 0,
+    }];
+    let ready = connected == 0
+        && network::poll_slice(&mut poll, 3000) == 1
+        && poll[0].revents & network::POLLIN != 0;
+    let mut peer = network::SockaddrIn::default();
+    let accepted = if ready {
+        network::accept_addr(listener, &mut peer)
+    } else {
+        -1
+    };
+    let mut actual = network::SockaddrIn::default();
+    let good_peer = accepted >= 0
+        && network::getsockname_addr(client, &mut actual) == 0
+        && peer.sin_addr.s_addr == 0x7f00_0001
+        && peer.sin_addr.s_addr == actual.sin_addr.s_addr
+        && peer.sin_port != 0
+        && peer.sin_port == actual.sin_port;
+    logger.record_with_detail(
+        "network eight-byte connect reaches loopback listener",
+        connected == 0 && address.0[0] == 8 && address.0[1..] == original[1..] && good_peer,
+        &alloc::format!(
+            "wrapper={connected} address={:02x?} ready={ready} peer_port={} local_port={}",
+            address.0,
+            peer.sin_port,
+            actual.sin_port
+        ),
+    );
+    if accepted >= 0 {
+        logger.record(
+            "network eight-byte loopback accepted socket closes",
+            network::close(accepted) == 0,
+        );
+    }
+    logger.record(
+        "network eight-byte loopback client closes",
+        network::close(client) == 0,
     );
 }
 
@@ -1234,6 +1321,9 @@ fn check_i32_sockopt(
     } else {
         out == expected
     };
+    if set != 0 || get != Some(0) {
+        note_raw_option_failure(logger, label, level, optname, value, i32::MIN);
+    }
     logger.record_with_detail(
         label,
         set == 0
@@ -1252,7 +1342,11 @@ fn check_timeval_sockopt(
     value: network::Timeval,
     expected: network::Timeval,
 ) {
-    let mut out = network::Timeval::default();
+    let untouched = network::Timeval {
+        tv_sec: i32::MIN,
+        tv_usec: i32::MIN,
+    };
+    let mut out = untouched;
     let mut out_len = size_of::<network::Timeval>() as network::SockLenT;
     let set = unsafe {
         network::setsockopt(
@@ -1276,6 +1370,55 @@ fn check_timeval_sockopt(
     } else {
         None
     };
+    if set != 0 || get != Some(0) {
+        note_raw_option_failure(
+            logger,
+            "network SO_RCVTIMEO",
+            network::SOL_SOCKET,
+            network::SO_RCVTIMEO,
+            value,
+            untouched,
+        );
+    }
     logger.record_with_detail("network SO_RCVTIMEO roundtrip", set == 0 && get == Some(0) && out == expected && out_len == size_of::<network::Timeval>() as network::SockLenT,
         &alloc::format!("set={set} get={get:?} requested={value:?} expected={expected:?} actual={out:?} len={out_len}"));
+}
+
+// Test option errors against the real backend. Do not synthesize get/set
+// success when IOS does not implement an option.
+fn note_raw_option_failure<T: core::fmt::Debug>(
+    logger: &mut ProbeLogger,
+    label: &str,
+    level: u32,
+    optname: u32,
+    requested: T,
+    mut sentinel: T,
+) {
+    // The wrapper's socket remains untouched. Use a new unbound stream
+    // socket to record raw option support, not the wrapper socket's state.
+    let raw = network::sys::net_socket(network::PF_INET, network::SOCK_STREAM, network::IPPROTO_IP);
+    if raw < 0 {
+        logger.note(&alloc::format!("{label} raw diagnostic socket failed: {raw}"));
+        return;
+    }
+    let capacity = size_of::<T>() as u32;
+    let mut len = capacity;
+    // SAFETY: These are the initialized i32 or Wii Timeval values used by
+    // their corresponding option round-trip arguments.
+    let (set, get) = unsafe {
+        let set = network::sys::net_setsockopt(
+            raw,
+            level,
+            optname,
+            (&raw const requested).cast(),
+            capacity,
+        );
+        let get =
+            network::sys::net_getsockopt(raw, level, optname, (&raw mut sentinel).cast(), &mut len);
+        (set, get)
+    };
+    let close = network::sys::net_close(raw);
+    logger.note(&alloc::format!(
+        "{label} raw diagnostics (fresh unbound socket): level={level:#x} option={optname:#x} size={capacity} set={set} get={get} length={len} output={sentinel:?} close={close}"
+    ));
 }
