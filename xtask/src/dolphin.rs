@@ -137,7 +137,7 @@ impl InputPipeMode {
 }
 
 fn input_pipe_mode(spec: ProbeSpec) -> Option<InputPipeMode> {
-    if spec.input_pipe {
+    if spec.input_pipe || spec.name == "ogc_system_probe" {
         Some(InputPipeMode::GameCubePad)
     } else if spec.name == "wpad_probe" {
         Some(InputPipeMode::WiiRemote)
@@ -1914,7 +1914,10 @@ fn run_probe(
     fs::create_dir_all(&page_frames_dir)
         .map_err(|err| format!("{}: {err}", page_frames_dir.display()))?;
     let deadline = started + Duration::from_secs(timeout_seconds);
-    let input_commands: &[&str] = if spec.name == "controller_join_probe" {
+    let input_commands: &[&str] = if spec.name == "ogc_system_probe" {
+        // SI discovery needs an attached synthetic pad, not button activity.
+        &[]
+    } else if spec.name == "controller_join_probe" {
         &[
             "RELEASE START\n",
             "RELEASE B\n",
@@ -2162,6 +2165,7 @@ fn run_probe(
             break;
         }
         if let Some(pipe) = input_pipe.as_mut()
+            && !input_commands.is_empty()
             && Instant::now() >= next_input
         {
             pipe.write_all(input_commands[input_index].as_bytes())
@@ -3912,6 +3916,18 @@ mod tests {
         assert!(config.contains("Device = Pipe/0/libogc-validation\n"));
         assert!(config.contains("Buttons/A = `Pipe/0/libogc-validation:Button A`\n"));
         assert!(config.contains("D-Pad/Right = `Pipe/0/libogc-validation:Button D_RIGHT`\n"));
+        assert!(config.contains("Options/Always Connected = True\n"));
+    }
+
+    #[test]
+    fn system_probe_uses_an_always_connected_synthetic_gamecube_pad() {
+        let probe = super::select_probes(&["ogc_system_probe".to_string()]).unwrap()[0];
+        assert_eq!(
+            super::input_pipe_mode(probe),
+            Some(super::InputPipeMode::GameCubePad)
+        );
+        let config = super::gamecube_pipe_configuration();
+        assert!(config.contains("Device = Pipe/0/libogc-validation\n"));
         assert!(config.contains("Options/Always Connected = True\n"));
     }
 
