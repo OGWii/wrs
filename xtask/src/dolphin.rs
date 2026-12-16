@@ -100,6 +100,17 @@ impl ProbeSpec {
         matches!(self.name, "lwp_probe" | "wii_std_thread_probe")
     }
 
+    fn headless_backend(self) -> Result<&'static str, String> {
+        if self.is_thread_probe() || self.name == "network_probe" {
+            Ok("Null")
+        } else if cfg!(target_os = "macos") && self.name == "ogc_system_probe" {
+            // The system probe reads rendered pixels from the embedded framebuffer.
+            Ok("Metal")
+        } else {
+            Err(format!("The NoGUI runner does not support {}", self.name))
+        }
+    }
+
     fn needs_nand_source(self) -> bool {
         // These probes can run in a fresh profile without an installed System Menu.
         !self.is_thread_probe()
@@ -773,12 +784,10 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
         })?;
         std_network_boot_arguments(0, &peer)?;
     }
-    if headless
-        && selected
-            .iter()
-            .any(|spec| spec.name != "network_probe" && !spec.is_thread_probe())
-    {
-        return Err("The NoGUI Null backend supports only network_probe, lwp_probe and wii_std_thread_probe".into());
+    if headless {
+        for spec in &selected {
+            spec.headless_backend()?;
+        }
     }
     if selected
         .iter()
@@ -1302,13 +1311,52 @@ mod wpad_probe_selection_tests {
     }
 
     #[test]
-    fn headless_frontend_uses_null_backend_without_batch() {
+    fn headless_support_preserves_system_nand_and_input_limits() {
+        for (name, supported, nand) in [
+            ("ogc_system_probe", cfg!(target_os = "macos"), true),
+            ("network_probe", true, true),
+            ("lwp_probe", true, false),
+            ("wii_std_thread_probe", true, false),
+            ("runtime_probe", false, true),
+        ] {
+            let spec = super::select_probes(&[name.to_string()]).unwrap()[0];
+            assert_eq!(spec.headless_backend().is_ok(), supported, "{name}");
+            assert_eq!(spec.needs_nand_source(), nand, "{name}");
+        }
+    }
+
+    #[test]
+    fn headless_frontend_selects_the_probe_backend_without_batch() {
+        for (name, backend) in [
+            ("network_probe", "Null"),
+            ("lwp_probe", "Null"),
+            ("wii_std_thread_probe", "Null"),
+            #[cfg(target_os = "macos")]
+            ("ogc_system_probe", "Metal"),
+        ] {
+            let spec = super::select_probes(&[name.into()]).unwrap()[0];
+            let mut args = vec!["--batch".to_string(), "--video_backend=OGL".to_string()];
+            let original = args.clone();
+            super::configure_headless_backend(&mut args, false, spec).unwrap();
+            assert_eq!(args, original);
+            super::configure_headless_backend(&mut args, true, spec).unwrap();
+            assert_eq!(
+                args,
+                [
+                    format!("--video_backend={backend}"),
+                    "--platform=headless".into()
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_headless_probe_leaves_arguments_unchanged() {
+        let spec = super::select_probes(&["runtime_probe".into()]).unwrap()[0];
         let mut args = vec!["--batch".to_string(), "--video_backend=OGL".to_string()];
         let original = args.clone();
-        super::configure_headless_backend(&mut args, false);
+        assert!(super::configure_headless_backend(&mut args, true, spec).is_err());
         assert_eq!(args, original);
-        super::configure_headless_backend(&mut args, true);
-        assert_eq!(args, ["--video_backend=Null", "--platform=headless"]);
     }
 
     #[test]
@@ -1740,7 +1788,7 @@ fn run_probe(
             allow_writes: media.allow_sd_image_writes,
         },
     );
-    configure_headless_backend(&mut arguments, headless);
+    configure_headless_backend(&mut arguments, headless, spec)?;
     configure_relaunch_panic_diagnostic(
         &mut arguments,
         spec.name,
@@ -2768,18 +2816,23 @@ fn configure_relaunch_backend(arguments: &mut [String], probe: &str, enabled: bo
     }
 }
 
-fn configure_headless_backend(arguments: &mut Vec<String>, headless: bool) {
+fn configure_headless_backend(
+    arguments: &mut Vec<String>,
+    headless: bool,
+    spec: ProbeSpec,
+) -> Result<(), String> {
     if !headless {
-        return;
+        return Ok(());
     }
+    let backend = spec.headless_backend()?;
     arguments.retain(|argument| argument != "--batch");
     for argument in arguments.iter_mut() {
         if argument == "--video_backend=OGL" {
-            // The network and thread probes report results through USB Gecko.
-            *argument = "--video_backend=Null".to_string();
+            *argument = format!("--video_backend={backend}");
         }
     }
     arguments.push("--platform=headless".to_string());
+    Ok(())
 }
 
 fn configure_relaunch_panic_diagnostic(arguments: &mut [String], probe: &str, enabled: bool) {
