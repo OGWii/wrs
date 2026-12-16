@@ -2657,17 +2657,18 @@ mod tests {
             .parent()
             .expect("xtask is inside the workspace");
         let path = root.join("crates/media/asnd-sys/src/lib.rs");
+        let source = fs::read_to_string(&path).expect("read production source");
+        let expected_line = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("pub fn add_buffer("))
+            .expect("production add_buffer declaration")
+            + 1;
         let functions = scan_public_functions(&path).expect("production source parses");
-        assert!(
-            functions
-                .iter()
-                .any(|function| function.name == "add_buffer" && function.line == 640),
-            "scanned methods: {:?}",
-            functions
-                .iter()
-                .map(|function| (&function.name, function.line))
-                .collect::<Vec<_>>()
-        );
+        let method = functions
+            .iter()
+            .find(|function| function.name == "add_buffer")
+            .expect("scanner must find add_buffer");
+        assert_eq!(method.line, expected_line);
     }
 
     #[test]

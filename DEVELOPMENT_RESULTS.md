@@ -1,5 +1,13 @@
 # Development results
 
+## 2026-12-16 xtask host test fixes
+
+Run `xtfix.7lfPRT` passed all 227 xtask tests with no ignored tests.
+The host runner now includes the Wii std collections adapter. Its five
+standalone tests passed separately. The inventory test checks the reported
+line against the current public `add_buffer` declaration. This resolves
+both host test failures recorded in the LWP run below.
+
 ## 2026-12-16 LWP BSS workspace
 
 Run `lwp-gNmu1C` used SDK d1f5276 plus the workspace and probe changes.
