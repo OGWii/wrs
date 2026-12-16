@@ -276,9 +276,14 @@ pub(super) fn inputs(app: &Path, sdk: &Path, compiler: &Path) -> Result<StdInput
 mod tests {
     use super::*;
 
+    fn test_root() -> PathBuf {
+        // macOS can return a temporary path through the /var symlink.
+        std::env::temp_dir().canonicalize().unwrap()
+    }
+
     #[test]
     fn content_identity_tracks_only_explicit_regular_inputs() {
-        crate::dol_build::in_fresh_dir(&std::env::temp_dir(), |dir| {
+        crate::dol_build::in_fresh_dir(&test_root(), |dir| {
             fs::create_dir(dir.join("src")).unwrap();
             fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
             fs::write(dir.join("Cargo.toml"), "[workspace]").unwrap();
@@ -334,8 +339,8 @@ mod tests {
 
     #[test]
     fn rejects_untracked_and_linked_sdk_inputs() {
-        crate::dol_build::in_fresh_dir(&std::env::temp_dir(), |dir| {
-            let sdk = dir.canonicalize().unwrap();
+        crate::dol_build::in_fresh_dir(&test_root(), |dir| {
+            let sdk = dir.to_path_buf();
             let app = sdk.join("external demo");
             let crates = sdk.join("crates");
             fs::create_dir(&crates).unwrap();
