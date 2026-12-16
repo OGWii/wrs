@@ -1,0 +1,11 @@
+{
+  "run_id": "sdk-sdread-ca7f38fbeb-1797462303",
+  "dol_sha256": "ca7f38fbeba5143210afcbf770b59277d28e3666341fc8a0d8bec8a289a1b5f5",
+  "report_sha256": "23d8d48b0cc7889ef19925b51e1adc802abb15d757d097a0153cdd0fca597ab9",
+  "probe_passes": 26,
+  "probe_failures": 0,
+  "focused_readonly_sd_checks_passed": 12,
+  "scope": "Physical Wii native SD insertion/startup, bounded LBA 0 aligned and unaligned reads with comparison and guards, and owned shutdown. No bytes logged, no raw writes. Multi-sector and removal/no-card remain untested.",
+  "returned_browser": true,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus archived focused probe"
+}

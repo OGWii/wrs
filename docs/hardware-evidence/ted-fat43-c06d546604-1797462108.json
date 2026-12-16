@@ -1,0 +1,11 @@
+{
+  "run_id": "ted-fat43-c06d546604-1797462108",
+  "dol_sha256": "c06d546604bd78c6ee100bb9560c0e1590f36ff07ca2440f5fb84b5742bc79d3",
+  "report_sha256": "d182c84ccdda0f2e87ead7dcc877229fdedce11ed0bb91c94de3eb8cba9a6546",
+  "probe_passes": 39,
+  "probe_failures": 0,
+  "focused_readonly_fat_checks_passed": 25,
+  "scope": "Physical Wii read-only FAT path, metadata, seek, EOF and cleanup with an owned temporary fixture. No existing user file accessed. Write, attribute/time mutation and writable remount variants untested.",
+  "returned_browser": true,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus focused probe"
+}
