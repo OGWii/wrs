@@ -416,8 +416,11 @@ fn try_launch_title_with_args_inner(
     argv.push(title_cstr);
     argv.extend_from_slice(args);
 
-    let views = ticket_views(title_id)?;
     let mut nandboot = state.nandboot;
+    // Reject oversized arguments before ES can mask the validation result.
+    // Encoding changes only this local copy; no persistent state is touched.
+    launch_state::set_args(&mut nandboot, &argv).map_err(|_| LaunchError::ArgsTooLarge)?;
+    let views = ticket_views(title_id)?;
     if unsafe { es::get_title_id(&mut nandboot.launcher) } < 0 {
         nandboot.launcher = RETURN_TO_MENU_TITLE_ID;
     }
@@ -434,7 +437,6 @@ fn try_launch_title_with_args_inner(
     stateflags.type_ = TYPE_RETURN;
     stateflags.returnto = RETURN_TO_ARGS;
 
-    launch_state::set_args(&mut nandboot, &argv).map_err(|_| LaunchError::ArgsTooLarge)?;
     execute_prepared_launch(state, title_id, views, nandboot, Some(stateflags))
 }
 

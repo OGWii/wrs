@@ -437,6 +437,59 @@ mod tests {
     }
 
     #[test]
+    fn launch_args_allow_the_exact_maximum_with_title_and_reject_one_more_byte() {
+        let title = c"0000000100000002";
+        let mut exact = [b'x'; 4063];
+        exact[4062] = 0;
+        let mut overflow = [b'x'; 4064];
+        overflow[4063] = 0;
+        let mut info = NandBootInfo::default();
+
+        set_args(
+            &mut info,
+            &[title, CStr::from_bytes_with_nul(&exact).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(info.argsoff, 0x1000);
+        assert_eq!(
+            &info.argbuf[..16],
+            &[0, 0, 0, 2, 0, 0, 0x10, 0x10, 0, 0, 0x10, 0x21, 0, 0, 0, 0]
+        );
+        assert_eq!(&info.argbuf[16..33], b"0000000100000002\0");
+        assert_eq!(&info.argbuf[33..], &exact);
+
+        let original = info;
+        assert_eq!(
+            set_args(
+                &mut info,
+                &[title, CStr::from_bytes_with_nul(&overflow).unwrap()]
+            ),
+            Err(ArgsError::TooLarge)
+        );
+        assert_eq!(info, original);
+    }
+
+    #[test]
+    fn launch_args_keep_empty_values_distinct_from_the_null_terminator() {
+        let mut info = NandBootInfo::default();
+        let title = c"0000000100000002";
+        set_args(&mut info, &[title]).unwrap();
+        assert_eq!(info.argsoff, 0x1fe0);
+        assert_eq!(
+            &info.argbuf[0xfe0..0xfec],
+            &[0, 0, 0, 1, 0, 0, 0x1f, 0xef, 0, 0, 0, 0]
+        );
+
+        set_args(&mut info, &[title, c""]).unwrap();
+        assert_eq!(info.argsoff, 0x1fdc);
+        assert_eq!(
+            &info.argbuf[0xfdc..0xfec],
+            &[0, 0, 0, 2, 0, 0, 0x1f, 0xee, 0, 0, 0x1f, 0xff, 0, 0, 0, 0]
+        );
+        assert_eq!(info.argbuf[0xfff], 0);
+    }
+
+    #[test]
     fn oversized_arguments_do_not_modify_the_buffer() {
         let bytes = [b'x'; 0x1000];
         let argument_bytes = [bytes.as_slice(), b"\0"].concat();

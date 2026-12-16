@@ -10564,14 +10564,20 @@ fn probe_wiilaunch_error_codes(logger: &mut ProbeLogger) {
         .expect("oversized launch argument is NUL terminated");
     let oversized_typed =
         ogc_wiilaunch::try_launch_title_with_args(0x0000_0001_0000_0002, 1, &[oversized]);
+    logger.note_i32(
+        "Wii launch oversized typed rc",
+        oversized_typed.as_ref().err().map_or(0, |error| error.raw_code()),
+    );
     logger.record(
         "Wii launch rejects oversized arguments before persistence",
         oversized_typed == Err(LaunchError::ArgsTooLarge),
     );
+    let oversized_legacy =
+        ogc_wiilaunch::launch_title_with_args(0x0000_0001_0000_0002, 1, &[oversized]);
+    logger.note_i32("Wii launch oversized legacy rc", oversized_legacy);
     logger.record(
         "Wii launch legacy args API returns the size error",
-        ogc_wiilaunch::launch_title_with_args(0x0000_0001_0000_0002, 1, &[oversized])
-            == ogc_wiilaunch::WII_E2BIG,
+        oversized_legacy == ogc_wiilaunch::WII_E2BIG,
     );
 }
 
