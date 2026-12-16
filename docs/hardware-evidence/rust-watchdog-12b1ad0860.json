@@ -1,0 +1,16 @@
+{
+  "run_id": "rust-watchdog-12b1ad0860",
+  "dol_sha256": "3e42b45c1dcf5fbcfadea352ff40b916e17a8e3d6c43ba02b20bed61acaf7415",
+  "report_sha256": "eff565771fa570c5bd8aa5dc81a2f67d675186896e336ab892e623e2255b9597",
+  "target": "wii_std_thread_probe",
+  "features": [
+    "agent-report",
+    "wii-std-sync"
+  ],
+  "probe_passes": 66,
+  "probe_failures": 0,
+  "scope": "Local patch on 644a88b6 required. Watchdog recovery and standalone LWP stress remain open.",
+  "base": "644a88b6166db7fb4a758e0c5cd5ee9ddc9f0b0b",
+  "local_patch_sha256": "ea70ecfd4b801e51ffc3699416444e9056d4cbc931c34963de222db357d9a5f8",
+  "bounded_recovery_verified": false
+}

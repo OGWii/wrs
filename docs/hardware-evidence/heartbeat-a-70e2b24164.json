@@ -1,0 +1,23 @@
+{
+  "run_id": "heartbeat-a-70e2b24164",
+  "dol_sha256": "70e2b24164c4cf7c237eebd792a2f69a235b9982582f20d83ba0f08d9e160ec4",
+  "report_sha256": "b84e2a91af154fa7ccbeb75c25fbf1b45db1bba883f4cd7a84792ccf1a44667d",
+  "target": "rust_watchdog_diagnostic_probe",
+  "features": [
+    "watchdog-telemetry"
+  ],
+  "probe_passes": 14,
+  "probe_failures": 0,
+  "scope": "Diagnostic revision de68cf3d required. No forced stall or expiry test.",
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042",
+  "paired_ms": [
+    235614,
+    238617,
+    239201,
+    239785
+  ],
+  "timeout_ms": 15000,
+  "forced_stall": false,
+  "returned_browser": true,
+  "session_changed": true
+}
