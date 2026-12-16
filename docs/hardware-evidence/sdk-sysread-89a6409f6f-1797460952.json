@@ -1,0 +1,11 @@
+{
+  "run_id": "sdk-sysread-89a6409f6f-1797460952",
+  "dol_sha256": "89a6409f6f2a83046d1615f906fe7b2bc9da2db02f348ef50512d7b27a870c40",
+  "report_sha256": "cc44fcafd957fe875d08e1b9ebaca131794730da8e0956c1084db87758466d1f",
+  "probe_passes": 33,
+  "probe_failures": 0,
+  "focused_read_only_checks_passed": 19,
+  "scope": "Physical Wii read-only system properties: seven scalar preferences, hardware/timebase, live VI state and relative time. Absolute wall clock was unavailable. No setters, resets, GameCube or user input.",
+  "returned_browser": true,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus focused diagnostic only"
+}

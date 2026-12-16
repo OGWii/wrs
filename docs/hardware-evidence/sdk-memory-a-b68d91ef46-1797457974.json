@@ -1,0 +1,10 @@
+{
+  "run_id": "sdk-memory-a-b68d91ef46-1797457974",
+  "dol_sha256": "b68d91ef46c0cbe9c0646b8b10b5f769070e64561718fab72a0f18bf613f23cf",
+  "report_sha256": "ef71c0b8db929db0b0cbbc50b39eef9edaa3e7cc82ce299d8431994913568c81",
+  "probe_passes": 25,
+  "probe_failures": 0,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus focused archived diagnostic",
+  "scope": "Arena1 and Arena2 bounds and private allocator checks passed; 512 KiB LWP workspace alignment, BSS placement and separation passed. Global bounds never changed; mutating variants and GameCube untested.",
+  "returned_browser": true
+}

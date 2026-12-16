@@ -1,0 +1,10 @@
+{
+  "run_id": "sdk-ntsc-47c02a4d69-1797458584",
+  "dol_sha256": "47c02a4d694b822329c2e2e874fc38506e1d32c2d29815074873ffe1767715e3",
+  "report_sha256": "08453d698a946d8648591bfa85f7145f3e3dbac122beec3ee32a7a371d439c92",
+  "probe_passes": 27,
+  "probe_failures": 0,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus focused archived diagnostic",
+  "scope": "Physical Wii NTSC 480i measured 59.940 Hz over 120 intervals, verified field alternation and bounded callbacks. No video-mode changes. PAL, 480p and GameCube untested.",
+  "returned_browser": true
+}
