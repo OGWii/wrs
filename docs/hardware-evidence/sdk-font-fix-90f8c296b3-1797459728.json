@@ -1,0 +1,21 @@
+{
+  "run_id": "sdk-font-fix-90f8c296b3-1797459728",
+  "dol_sha256": "90f8c296b3afdd494b5ef1a84b1d357cdd735f3b3c7c46c0fa775cdddf89621a",
+  "report_sha256": "f3dd6e62a0ca875afb205df9e7e9ee66610f96cae1ff2d387d9ef15cea79991d",
+  "target": "rust_system_font_fixed_probe",
+  "features": [
+    "watchdog-telemetry"
+  ],
+  "probe_passes": 37,
+  "probe_failures": 0,
+  "font_checks_passed": 23,
+  "scope": "Physical Wii, native ANSI only. Real ROM initialization, texture placement, bounded texel output, fallback, and reload. SJIS, GameCube and watchdog expiry were not tested.",
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus diagnostic and SDK patch",
+  "production_base": "1eba4c77180b384a1445256d608d7601e56394de",
+  "production_patch_sha256": "7adec7e6a7d7e3deafa8c6e3c599ea465ba515c4ac9a3e914e910ad7b125c9bf",
+  "prior_failing_dol_prefixes": [
+    "518d6286",
+    "95fbe2a2"
+  ],
+  "returned_browser": true
+}
