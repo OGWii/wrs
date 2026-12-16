@@ -206,7 +206,12 @@ static SYS_ARENA2_LO: AtomicUsize = AtomicUsize::new(0);
 static SYS_ARENA2_HI: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "powerpc")]
 static SYS_LWP_WORKSPACE: ArenaAllocator = ArenaAllocator::new();
+#[cfg(target_arch = "powerpc")]
 const LWP_WORKSPACE_SIZE: usize = 512 * 1024;
+
+#[cfg(target_arch = "powerpc")]
+#[repr(C, align(32))]
+struct LwpWorkspace([u8; LWP_WORKSPACE_SIZE]);
 
 #[cfg(target_arch = "powerpc")]
 /// The region reserved for scheduler objects and dynamic worker stacks.
@@ -1685,39 +1690,22 @@ pub fn sys_runtime_fp_disabled_stage() -> u32 {
 
 #[cfg(target_arch = "powerpc")]
 fn initialize_lwp_workspace() -> bool {
-    // Std workers use dynamically allocated stacks. Reserve enough room for
-    // two concurrent std default stacks plus scheduler objects, rather than
-    // 64 KiB, which could not hold even one requested stack.
-    let current_lo = SYS_ARENA1_LO.load(Ordering::Acquire);
-    let Some(start) = current_lo.checked_add(31).map(|value| value & !31) else {
-        return false;
-    };
-    let Some(end) = current_lo.checked_add(LWP_WORKSPACE_SIZE) else {
-        return false;
-    };
-    let Some(usable_size) = end.checked_sub(start) else {
-        return false;
-    };
+    // The loader clears BSS before SYS_Init. Keep the Rust capacity for
+    // concurrent std worker stacks and scheduler objects.
+    static mut STORAGE: LwpWorkspace = LwpWorkspace([0; LWP_WORKSPACE_SIZE]);
+    // SAFETY: Only this allocator owns the aligned static for the life of
+    // the program. It rejects repeat initialization before touching storage.
     unsafe {
-        core::ptr::write_bytes(start as *mut u8, 0, usable_size);
-        if SYS_LWP_WORKSPACE
-            .initialize_region(start as *mut u8, usable_size)
-            .is_err()
-        {
-            return false;
-        }
+        SYS_LWP_WORKSPACE
+            .initialize_region((&raw mut STORAGE).cast::<u8>(), LWP_WORKSPACE_SIZE)
+            .is_ok()
     }
-    SYS_ARENA1_LO.store(end, Ordering::Release);
-    true
 }
 
 #[cfg(all(test, target_arch = "powerpc"))]
 mod lwp_workspace_tests {
-    use super::LWP_WORKSPACE_SIZE;
+    use super::{LWP_WORKSPACE_SIZE, LwpWorkspace};
     use ogc_alloc::ArenaAllocator;
-
-    #[repr(align(32))]
-    struct TestMemory([u8; LWP_WORKSPACE_SIZE]);
 
     #[test]
     fn lwp_workspace_holds_two_large_std_worker_stacks() {
@@ -1726,7 +1714,7 @@ mod lwp_workspace_tests {
         const STACK_ALLOCATION: usize = 131_200;
 
         let allocator = ArenaAllocator::new();
-        let mut memory = TestMemory([0; LWP_WORKSPACE_SIZE]);
+        let mut memory = LwpWorkspace([0; LWP_WORKSPACE_SIZE]);
         unsafe { allocator.initialize_region(memory.0.as_mut_ptr(), memory.0.len()) }.unwrap();
 
         let first = allocator.allocate(STACK_ALLOCATION, 32);

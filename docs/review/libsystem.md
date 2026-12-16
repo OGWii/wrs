@@ -2,6 +2,22 @@
 
 Status: static comparison completed for `ogc-system` and `ogc-system-sys` against `C-sources/libogc/libogc/system.c` and `C-sources/libogc/gc/ogc/system.h`.
 
+## LWP workspace handoff, 2026-12-16
+
+Independent review is open. Compare C libogc 635e9e02 in
+`libogc/lwp_wkspace.c`, `gc/ogc/lwp_wkspace.h` and `libogc/system.c`
+with `ogc-system-sys::initialize_lwp_workspace`. The allocator now owns
+one 32-byte aligned BSS array. The initialization step does not clear live
+storage or move the Arena1 lower bound. The linker includes the reservation
+in the BSS end address used by low-memory initialization.
+
+Keep the 512 KiB capacity as a Rust extension. The C array is 64 KiB.
+Each default std worker needs a 128 KiB stack plus overhead. Check the
+PowerPC link layout, argument storage and concurrent worker cleanup.
+The LWP guest probe checks the live region. The std thread probe checks
+worker creation, join and cleanup. Check nonempty loader arguments and
+physical Wii behavior separately.
+
 ## Confirmed mismatches
 
 No confirmed behavioral or public ABI/layout mismatch was found in the paths reviewed. The matched paths include early `SYS_Init` ordering and IPL guards (`system.c:967-997`; `startup_plan.rs`), `SYS_PreMain` ordering (`system.c:999-1015`; `sys_pre_main_with_operations` in `ogc-system-sys/src/lib.rs`), main-loop conditions (`system.c:230-249`), exit routing (`system.c:251-265`), reset cleanup and platform terminal actions (`system.c:1040-1157`), arena allocation and bounds (`system.c:1185-1316`), framebuffer allocation size (`system.c:1347`; Rust `sys_allocate_framebuffer`), SRAM configuration accessors (`system.c:1508-1732`), and the exposed C structure layouts in `system.h` and `ogc-system-sys/src/lib.rs`.

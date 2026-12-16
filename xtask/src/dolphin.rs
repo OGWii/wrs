@@ -96,13 +96,17 @@ struct ProbeSpec {
 }
 
 impl ProbeSpec {
+    fn is_thread_probe(self) -> bool {
+        matches!(self.name, "lwp_probe" | "wii_std_thread_probe")
+    }
+
     fn needs_nand_source(self) -> bool {
-        // The loader-format and guarded SD fixture probes need no installed
-        // System Menu; use a fresh synthetic profile for those probes.
-        !matches!(
-            self.name,
-            "loader_formats_probe" | "exfat_write_fixture_probe"
-        )
+        // These probes can run in a fresh profile without an installed System Menu.
+        !self.is_thread_probe()
+            && !matches!(
+                self.name,
+                "loader_formats_probe" | "exfat_write_fixture_probe"
+            )
     }
 }
 
@@ -769,8 +773,12 @@ fn validate_or_preflight(root: &Path, args: &[String], preflight_only: bool) -> 
         })?;
         std_network_boot_arguments(0, &peer)?;
     }
-    if headless && selected.iter().any(|spec| spec.name != "network_probe") {
-        return Err("The NoGUI Null backend is currently qualified only for network_probe; use the graphical Dolphin frontend for other probes".into());
+    if headless
+        && selected
+            .iter()
+            .any(|spec| spec.name != "network_probe" && !spec.is_thread_probe())
+    {
+        return Err("The NoGUI Null backend supports only network_probe, lwp_probe and wii_std_thread_probe".into());
     }
     if selected
         .iter()
@@ -1357,7 +1365,13 @@ mod usb_read_selection_tests {
         for spec in super::PROBES {
             assert_eq!(
                 spec.needs_nand_source(),
-                !matches!(spec.name, "loader_formats_probe" | "exfat_write_fixture_probe")
+                !matches!(
+                    spec.name,
+                    "loader_formats_probe"
+                        | "exfat_write_fixture_probe"
+                        | "lwp_probe"
+                        | "wii_std_thread_probe"
+                )
             );
         }
     }
@@ -2761,7 +2775,7 @@ fn configure_headless_backend(arguments: &mut Vec<String>, headless: bool) {
     arguments.retain(|argument| argument != "--batch");
     for argument in arguments.iter_mut() {
         if argument == "--video_backend=OGL" {
-            // Null is suitable for the selected network probe, not rendering tests.
+            // The network and thread probes report results through USB Gecko.
             *argument = "--video_backend=Null".to_string();
         }
     }

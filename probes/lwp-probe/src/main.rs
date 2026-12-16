@@ -2499,6 +2499,24 @@ mod wii {
 
     fn probe_lwp_startup_initialization(logger: &mut ProbeLogger, startup_event_seen: bool) {
         logger.section("LWP STARTUP INITIALIZATION");
+        unsafe extern "C" {
+            static __bss_start: u8;
+            static __bss_end: u8;
+        }
+        let bss_start = ptr::addr_of!(__bss_start) as usize;
+        let bss_end = ptr::addr_of!(__bss_end) as usize;
+        // SAFETY: SYS_Init has initialized the MEM1 arena before main.
+        let arena_lo = unsafe { ogc_system_sys::sys_get_arena1_lo() } as usize;
+        logger.record(
+            "LWP workspace is aligned 512 KiB BSS below Arena1",
+            ogc_system_sys::lwp_workspace_region().is_some_and(|region| {
+                region.len() == 512 * 1024
+                    && region.start % 32 == 0
+                    && region.start >= bss_start
+                    && region.end <= bss_end
+                    && bss_end <= arena_lo
+            }),
+        );
         logger.record(
             "LWP initialization event is present before probe calls",
             startup_event_seen,

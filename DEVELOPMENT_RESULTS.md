@@ -1,5 +1,24 @@
 # Development results
 
+## 2026-12-16 LWP BSS workspace
+
+Run `lwp-gNmu1C` used SDK d1f5276 plus the workspace and probe changes.
+The isolated source archive had no Git metadata. The ELF storage symbol
+was 524288 bytes and aligned to 32 bytes inside the DOL BSS range in
+the release LWP build and both Dolphin builds. The normal LWP and Wii
+std probe builds linked. The first normal launch provided no guest log.
+The automation builds used fresh profiles and the NoGUI Null backend.
+
+- `lwp_probe` passed 285 checks including the live workspace range.
+- `wii_std_thread_probe` passed 66 checks with zero loader arguments.
+- All 13 allocator tests passed. The SDK inventory check passed for 3869 entries.
+- The xtask suite passed 225 tests. Two failures also reproduced on d1f5276.
+  The standalone suite list omits the collections adapter. The audio method
+  test expects add_buffer at line 640, but the method starts at line 661.
+
+See [the system review](docs/review/libsystem.md) for remaining work.
+No physical Wii tests ran.
+
 ## 2026-12-15: Stock channel import transport, local SDK 0b002278
 
 The new `ogc-es` wrapper submits the ticket, TMD, encrypted payloads and
