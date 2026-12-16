@@ -11,23 +11,32 @@ Run `cargo xtask audit-hardware-register` to check the register schema,
 status values, evidence paths, and run/build identities. `cargo xtask verify`
 and `cargo xtask verify-complete` include this audit.
 
-## Physical test queue on 2026-12-16
+## Physical Wii results on 2026-12-16
 
-The register contains 16 passed groups and 42 untested groups. The two
-new [physical results](wii-std-hardware-test-ledger.md) cover diagnostic
-builds. The original 42 groups remain open. Group counts do not measure
-public API coverage.
+The register contains 58 groups: 19 passed, 38 not fully tested, and one
+skipped (USB Gecko unavailable). Group counts are not public API coverage
+counts. A row may remain open even when its linked evidence proves a subset.
 
-1. Prepare [the arena probe](../probes/ogc-system-probe/src/arena_probe.rs).
-   Check Arena1 and Arena2 bounds, allocation, free space and restoration.
-   Add separate checks for the 512 KiB LWP workspace in BSS, its 32-byte
-   alignment and separation from available Arena1 memory. Verify the exact
-   DOL and return path in Dolphin before a physical run.
-2. Check NTSC retrace timing, asynchronous IOS IPC and system font data.
-3. Use a controlled peer for socket tests. Connect a known HID device for
-   the separate USB test. Defer standalone LWP stress until recovery passes.
+| Hardware check | Result | Scope |
+| --- | ---: | --- |
+| Read-only Arena bounds and private allocator | 25/25 | The 512 KiB LWP workspace is separate from free Arena1. No global mutation. |
+| NTSC 480i retraces | 27/27 | 59.940 Hz; PAL, 480p, and GameCube remain open. |
+| Asynchronous IOS open and close | 32/32 | Callback identity and descriptor ownership, not every asynchronous operation. |
+| Native ANSI ROM font | 37/37 | Loaded atlas and bounded texel output after the SDK fix. SJIS and GameCube remain open. |
+| WIP1 and WIR2 | 28/28 | Ten identity-checked progress records before the final report. No forced expiry. |
+| Read-only system properties | 33/33 | No setters or initialized wall-clock claim. |
+| Reset and power callbacks | 26/26 | Registration and restoration only, no actual reset or power event. |
+| Naturally closed ISFS | 26/26 | Errors, untouched outputs, and no callbacks in the sample window; no initialized NAND. |
+| Public IOS getters, cached config, and software SHA | 37/37 | Missing config entries passed as error cases, not as verified values. |
+| Read-only FAT paths | 39/39 | Temporary app's own fixture only. |
+| Native SD single-sector transport | 26/26 | Aligned and unaligned reads; no multi-sector reads or writes. |
+| Bounded native LWP | 34/34 | An owned worker, guarded stack, completed-thread join, queue, mutex, semaphore count, and cleanup. No stress or blocking waits. |
 
-Keep forced stalls and repeat filesystem write tests out of this batch.
+New scoped checks need their own exact build and report and confirmed return
+to the Homebrew Channel. Do not repeat basic filesystem writes. Tests needing
+button presses, extra media, or a different console are separate. See the
+[physical thread and heartbeat ledger](wii-std-hardware-test-ledger.md) for
+previous Rust standard library runs.
 
 ## Register scope
 
@@ -46,24 +55,23 @@ identity fields empty and remain `not-tested`, even when their probe builds
 or host-side tests pass.
 
 Rows without an existing DOL name a missing probe explicitly and remain
-`not-tested`. The bounded WPAD lifecycle DOL checks initialization and
-no-controller behavior without starting inquiry or changing saved
-controller settings. A separate row tracks live Wii Remote and extension
-input; that check needs a Wii Remote.
+`not-tested`. The stock WPAD probe includes active Bluetooth inquiry.
+A hands-off hardware lifecycle run needs a separately bounded probe that
+does not initiate pairing, inquiry, or configuration changes. Live Wii
+Remote and extension input need a controller and an operator.
 
 The Rust WPAD shutdown path now sends an HCI reset before it closes the
 Bluetooth transport. The C reference also resets the controller during
 `WPAD_Shutdown`. The agent-report DOL checks this cleanup path, but it still
 needs a Wii hardware run; a successful build is not a hardware pass.
 
-The probe source paths in pending rows identify the checks that the DOL runs;
-they do not prove that the hardware behavior passed. Committed compact reports
-in `hardware-evidence/` preserve the screen transcript, checks, run identity,
-build identity, and measurements. The latest successful report also has its
-WIP1 progress record there. Full PNG, XFB, and WIR2 files stay in each local
-`target/wii-runs/<run-id>-<wii-ip>/` folder. For a new run, review the full
-report, copy its compact JSON into `hardware-evidence/`, and then update the
-register. Do not reuse an older run ID after changing the DOL.
+Pending probe source paths describe planned checks, not hardware results.
+Some run IDs refer to archived diagnostic builds, not build targets in this
+checkout. Compact records in `hardware-evidence/` give the check scope, run
+and build identities, and selected results or report hashes. Keep raw
+reports, framebuffers, and private network details out of these summaries.
+Review the full report before adding a compact record and linking it from
+the register. Do not reuse a run ID after changing the DOL.
 
 ## AHBPROT status reads
 
