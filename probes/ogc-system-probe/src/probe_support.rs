@@ -1175,11 +1175,67 @@ pub fn install_power_shutdown() -> PowerShutdownInstall {
     }
 }
 
+#[cfg(feature = "dolphin-automation")]
+const VI_TIMEOUT_DETAIL_CAPACITY: usize = 16;
+#[cfg(feature = "dolphin-automation")]
+static VI_TIMEOUT_DETAILS: [[AtomicU32; 10]; VI_TIMEOUT_DETAIL_CAPACITY] =
+    [const { [const { AtomicU32::new(0) }; 10] }; VI_TIMEOUT_DETAIL_CAPACITY];
+
+#[cfg(feature = "dolphin-automation")]
+fn retain_vsync_timeout(index: u32, start: u64, end: u64, frame_before: u32, line_before: u32) {
+    let Some(detail) = VI_TIMEOUT_DETAILS.get(index as usize) else {
+        return;
+    };
+    let elapsed = end.wrapping_sub(start);
+    let values = [
+        (start >> 32) as u32,
+        start as u32,
+        (elapsed >> 32) as u32,
+        elapsed as u32,
+        video::timer_clock_hz() as u32,
+        frame_before,
+        video::retrace_count(),
+        line_before,
+        video::get_current_line(),
+        ogc_irq::sys::mask(),
+    ];
+    for (slot, value) in detail.iter().zip(values) {
+        slot.store(value, Ordering::Release);
+    }
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn report_vsync_timeouts(logger: &mut ProbeLogger, count: usize) {
+    for (index, detail) in VI_TIMEOUT_DETAILS.iter().take(count).enumerate() {
+        let [start_high, start_low, elapsed_high, elapsed_low, hz, first_frame, last_frame,
+            first_line, last_line, irq_mask] =
+            detail.each_ref().map(|value| value.load(Ordering::Acquire));
+        let start = (u64::from(start_high) << 32) | u64::from(start_low);
+        let elapsed = (u64::from(elapsed_high) << 32) | u64::from(elapsed_low);
+        let end = start.wrapping_add(elapsed);
+        let vi_irq_enabled = irq_mask & (1 << ogc_irq::IRQ_PI_VI) != 0;
+        logger.note(&alloc::format!(
+            "VI_WAIT_TIMEOUT index={index} start={start} end={end} elapsed_ticks={elapsed} hz={hz} frame={first_frame}->{last_frame} line={first_line}->{last_line} irq_mask=0x{irq_mask:08x} vi_irq_enabled={vi_irq_enabled}"
+        ));
+    }
+    if count > VI_TIMEOUT_DETAIL_CAPACITY {
+        logger.note_u32("VI timeout detail capacity", VI_TIMEOUT_DETAIL_CAPACITY as u32);
+    }
+}
+
 pub fn wait_vsync() {
     // Screen pagination must not prevent the probe from returning its failure
     // report. Poll the real VI counter with a bound and retain every timeout.
+    #[cfg(feature = "dolphin-automation")]
+    let (start, frame_before, line_before) = (
+        system::time(),
+        video::retrace_count(),
+        video::get_current_line(),
+    );
     if !video::wait_vsync_timeout_us(100_000) {
-        VSYNC_TIMEOUTS.fetch_add(1, Ordering::AcqRel);
+        let _timeout_index = VSYNC_TIMEOUTS.fetch_add(1, Ordering::AcqRel);
+        #[cfg(feature = "dolphin-automation")]
+        retain_vsync_timeout(_timeout_index, start, system::time(), frame_before, line_before);
     }
     service_power_shutdown();
 }
@@ -1536,6 +1592,8 @@ impl ProbeLogger {
                 &alloc::format!("first_error={error:?}"),
             );
         }
+        #[cfg(feature = "dolphin-automation")]
+        report_vsync_timeouts(self, VSYNC_TIMEOUTS.load(Ordering::Acquire) as usize);
         let timeouts = VSYNC_TIMEOUTS.load(Ordering::Acquire);
         self.record_with_detail(
             "probe VI retraces complete within 100 ms",
