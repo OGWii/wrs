@@ -464,3 +464,49 @@ The first runtime dependency remains the combination of an accepted
 disposable fixture and a caller with the required permissions. Reuse the
 existing closed-service and invalid-input checks as the baseline. This plan
 does not add successful mutation evidence or close physical Wii validation.
+
+## 2026-12-15: Channel import review handoff (not independently reviewed)
+
+The former re-export-only description above applies to the earlier SDK.
+The new `ogc_es::import::ChannelImport` owns the stock import handle and
+aligned buffers. It follows YAWM `source/wad.c:996–1085`. It rejects
+a partial stream instead of sending a finish call that could mask the
+transfer error. Discard invalidates local use. Cancel is a separate IOS
+operation and does not prove that ticket, title or content state was restored.
+
+Review the framing and alignment boundary, the service lease and the partial
+failure protocol. The caller must independently validate trust, protected
+dependencies, complete input integrity, authorization, recovery, free space
+and shared-content reuse. The lease excludes other wrapper sessions, not
+raw ES calls. If a session is abandoned after submission or ends in an
+uncertain state, it does not release the lease. No implicit retry, reboot,
+delete or cleanup is safe. Check the target separately before recovery.
+
+The host test dispatcher is private to the test module and checks ordering,
+alignment and status propagation, not IOS acceptance. See the development
+results for the exact checks and outstanding hardware work.
+
+## 2026-12-15: Channel removal review handoff (not independently reviewed)
+
+Review `ogc_es::remove::{ChannelRemoval, active_title}` and the lease and
+ordinary-title predicate shared with `ChannelImport`. The reference is YAWM
+`62205f9`, `source/wad.c:1360–1415`, and libogc `d424822`,
+`libogc/es.c:673,841,847`. The stock ES order is ticket, contents, then
+title. The wrapper requires one exact unbound ticket, rejects system titles,
+known loaders and the running title, and stops after the first error. Unlike
+the C loop it does not skip a device-bound view and continue deleting.
+
+Check that the view returned by IOS is still live and aligned when passed
+to ES. Confirm count and caller changes stop the sequence. Check failed
+lease acquisition, concurrent raw ES use and abandon-after-write behavior.
+An unfinished or ambiguous session keeps the high-level lease. Drop sends
+no command. The lease cannot exclude raw ES clients. `finish_verified`
+records the caller's independent verification; it does not perform it.
+
+The caller must confirm exclusive, authorized access and recovery, prove
+the selected WAD matches the installed metadata and ticket, inspect the
+complete owned-file roster and preserve saves. Check the same scope again
+between calls. Verify title, ticket and owned content absence independently
+afterward. A returned ES status cannot prove absence or rollback. Recheck
+actual service permissions and intermediate states on a separately approved
+disposable target. No Dolphin or physical deletion was attempted.

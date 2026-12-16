@@ -1,5 +1,53 @@
 # Development results
 
+## 2026-12-15: Stock channel import transport, local SDK 0b002278
+
+The new `ogc-es` wrapper submits the ticket, TMD, encrypted payloads and
+final status through the existing ES API. Only the stock adapter can open
+a public session. Synthetic host vectors have no signing or write authority.
+
+- Red: the host module did not compile before the session and request types
+  existed. Green: five tests passed with
+  `rustc --edition=2024 --test crates/core/ogc-es/src/import.rs -o "$TMPDIR/es-tests"`
+  followed by `"$TMPDIR/es-tests"`. Cases include rejected identities,
+  zero signature fields, byte counts, aligned copies, exact IOS handles,
+  error injection at each step and cancellation failure.
+- Nightly `cargo check --offline --locked -p ogc-es -Zjson-target-spec -Zbuild-std=core,alloc --target targets/powerpc-nintendo-none.json`
+  and the equivalent `cargo clippy --no-deps` with `-- -D warnings` passed.
+  The source audit passed. The completeness audit stopped at an existing
+  stale evidence row for `ogc-exfat::is_readonly`. The recorded line is 327;
+  the unmodified base source has the method at 374. A separate base-source
+  overlay with only the ES changes hit the same blocker. The inventory is
+  not refreshed. Independent review and probe evidence remain open.
+- No ES write, emulator import, physical Wii test, publication or SDK pin
+  change was performed. The host tests do not verify the production IOS
+  response or persistence. Use an independently approved signed channel
+  and an isolated target for acceptance. See `docs/review/libes.md`.
+
+## 2026-12-15: Stock ordinary-channel removal wrapper
+
+Local SDK base `0b0022782665d953051c5842f37585210c5785ea`. The current
+ES overlay includes `src/lib.rs`, `src/import.rs` and `src/remove.rs` in
+`crates/core/ogc-es`. No published dependency revision changed.
+
+- Red: the standalone tests did not compile before the service and session
+  types existed. A later caller-identity test failed to compile until the
+  service contract included the current ES title. Green:
+  `rustc --edition=2024 --test crates/core/ogc-es/src/remove.rs -o "$TMPDIR/removal"`
+  then `"$TMPDIR/removal"` passed six removal checks and the five existing
+  import checks. These are synthetic host transports, not IOS responses.
+  Checks include protected or current titles, caller and count changes,
+  foreign and device-bound tickets, order, terminal failures and a ticket
+  reappearing after deletion.
+- Nightly `cargo check --offline --locked -p ogc-es -Zjson-target-spec -Zbuild-std=core,alloc --target targets/powerpc-nintendo-none.json`
+  and the equivalent `cargo clippy --no-deps` with `-- -D warnings` passed.
+  `cargo xtask audit-source` passed. `cargo xtask check-inventory` and
+  `cargo xtask audit-stubs` stopped at the existing stale
+  `src/disc.rs:327 ogc-exfat::is_readonly` evidence. No inventory refresh.
+- No IOS mutation, emulator run, physical Wii test, publication or pin
+  update. Independent review and positive target evidence are open.
+  See `docs/review/libes.md` for scope and safety differences.
+
 ## 2026-12-14: Wii std developer preview
 
 The [developer preview](docs/wii-std-developer-preview.md) at SDK

@@ -249,6 +249,7 @@ pub struct SwitchSetupEngine {
     reports_colors: Option<bool>,
     legacy_joycon: Option<([u8; 6], [u8; 6])>,
     try_session_bond: bool,
+    bond_fallback: bool,
     session_key: Option<SessionKey>,
     #[cfg(feature = "joycon-record-readback-probe")]
     inspect_pairing_record: bool,
@@ -268,6 +269,7 @@ impl SwitchSetupEngine {
             reports_colors: None,
             legacy_joycon: None,
             try_session_bond: false,
+            bond_fallback: false,
             session_key: None,
             #[cfg(feature = "joycon-record-readback-probe")]
             inspect_pairing_record: false,
@@ -378,6 +380,7 @@ impl SwitchSetupEngine {
     fn fallback_session_bond(&mut self) -> Result<SwitchOutputPacket, SwitchSetupError> {
         self.session_key = None;
         self.try_session_bond = false;
+        self.bond_fallback = true;
         self.retries = 0;
         self.queue_step(SwitchSetupStep::ManualPair)
     }
@@ -442,11 +445,22 @@ impl SwitchSetupEngine {
         if let Some((address, length)) = step.pairing_record_request() {
             return self.receive_pairing_record(step, ack, address, length);
         }
+        // Only a bond attempt can leave stale action echoes. An ordinary
+        // legacy pairing reply has an opaque payload, not a required tag.
+        if let Some(echo @ 1..=4) = ack.data.first().copied() {
+            let stale = match step.bond_action() {
+                Some(action) => echo != action,
+                None => step == SwitchSetupStep::ManualPair && self.bond_fallback && echo != 4,
+            };
+            if stale {
+                return Ok(SwitchSetupProgress::Ignored);
+            }
+        }
         if let Some(action) = step.bond_action() {
             if !ack.ack {
                 return self.fallback_session_bond().map(SwitchSetupProgress::Send);
             }
-            // All three actions share a subcommand; ignore delayed echoes.
+            // A successful bond action must also include its echo.
             if ack.data.first() != Some(&action) {
                 return Ok(SwitchSetupProgress::Ignored);
             }
@@ -1094,6 +1108,96 @@ mod tests {
         assert_eq!(&retry.bytes()[10..], &[0x10, 0, 0x20, 0, 0, 10]);
         setup.retry().unwrap();
         assert_eq!(setup.pairing_record_readback(), Some(R::Unavailable));
+    }
+
+    fn start_pairing(bond: bool) -> SwitchSetupEngine {
+        let mut setup = SwitchSetupEngine::new_legacy_joycon(true, [7; 6], [6; 6]);
+        if bond {
+            setup.try_session_bond();
+        }
+        setup.start().unwrap();
+        setup
+            .receive(&ack_report(2, &[3, 1, 1, 0, 6, 6, 6, 6, 6, 6, 0, 0], true))
+            .unwrap();
+        setup.receive(&ack_report(8, &[], true)).unwrap();
+        setup
+    }
+
+    #[test]
+    fn pairing_ack_ordinary_legacy_payload_is_opaque() {
+        let setup = start_pairing(false);
+        assert_eq!(setup.step, Some(SwitchSetupStep::ManualPair));
+        for byte in 0..=u8::MAX {
+            let mut legacy = setup;
+            legacy.receive(&ack_report(1, &[byte], true)).unwrap();
+            assert_eq!(legacy.step, Some(SwitchSetupStep::ReportMode));
+            assert!(legacy.session_key.is_none());
+        }
+    }
+
+    fn pending_bond_commit() -> SwitchSetupEngine {
+        let mut setup = start_pairing(true);
+        let mut key_reply = [0x42; 17];
+        key_reply[0] = 2;
+        for report in [
+            ack_report(1, &[1, 6, 6, 6, 6, 6, 6], true),
+            ack_report(1, &key_reply, true),
+        ] {
+            assert!(matches!(
+                setup.receive(&report),
+                Ok(SwitchSetupProgress::Send(_))
+            ));
+        }
+        assert_eq!(setup.step, Some(SwitchSetupStep::BondCommit));
+        setup
+    }
+
+    #[test]
+    fn pairing_ack_late_commit_cannot_complete_manual_fallback() {
+        let mut setup = pending_bond_commit();
+        setup.retry().unwrap();
+        setup.retry().unwrap();
+        assert_eq!(setup.step, Some(SwitchSetupStep::ManualPair));
+        assert!(setup.session_key.is_none());
+        for success in [true, false] {
+            let before = setup;
+            assert_eq!(
+                setup.receive(&ack_report(1, &[3], success)),
+                Ok(SwitchSetupProgress::Ignored)
+            );
+            assert_eq!(setup, before);
+        }
+    }
+
+    #[test]
+    fn pairing_ack_other_action_nack_does_not_cancel_commit() {
+        let mut setup = pending_bond_commit();
+        setup.retry().unwrap();
+        let before = setup;
+        assert_eq!(
+            setup.receive(&ack_report(1, &[2], false)),
+            Ok(SwitchSetupProgress::Ignored)
+        );
+        assert_eq!(setup, before);
+        setup.receive(&ack_report(1, &[3], true)).unwrap();
+        assert_eq!(setup.step, Some(SwitchSetupStep::ReportMode));
+        assert!(setup.session_key.is_some());
+    }
+
+    #[test]
+    fn pairing_ack_current_or_untagged_nack_falls_back_and_accepts_legacy_reply() {
+        for nack in [&[3][..], &[], &[0]] {
+            let mut setup = pending_bond_commit();
+            setup.receive(&ack_report(1, nack, false)).unwrap();
+            assert_eq!(setup.step, Some(SwitchSetupStep::ManualPair));
+            assert!(setup.session_key.is_none());
+            for data in [&[][..], &[0; 20], &[4]] {
+                let mut legacy = setup;
+                legacy.receive(&ack_report(1, data, true)).unwrap();
+                assert_eq!(legacy.step, Some(SwitchSetupStep::ReportMode));
+                assert!(legacy.session_key.is_none());
+            }
+        }
     }
 
     fn empty_user_calibration() -> [u8; 22] {
