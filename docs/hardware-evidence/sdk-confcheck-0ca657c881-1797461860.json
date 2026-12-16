@@ -1,0 +1,10 @@
+{
+  "run_id": "sdk-confcheck-0ca657c881-1797461860",
+  "dol_sha256": "0ca657c8815acd4167d00c0f2adb132db4acf5fe9e533f02a013d50b6ede1b96",
+  "report_sha256": "a5f51cb1a782c5af1bb02202c2d3618931a9093e7ada80466fcabfe47349b787",
+  "probe_passes": 37,
+  "probe_failures": 0,
+  "scope": "Wii public IOS version getters, in-memory CONF result semantics and PPC software SHA known answers. Missing settings values, ES, IOS hardware AES, STM and preferred IOS remain untested.",
+  "returned_browser": true,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus probe-only changes"
+}

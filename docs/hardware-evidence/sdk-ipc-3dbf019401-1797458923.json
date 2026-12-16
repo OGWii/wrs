@@ -1,0 +1,13 @@
+{
+  "run_id": "sdk-ipc-3dbf019401-1797458923",
+  "dol_sha256": "3dbf019401a8a5a4f7629c9db8b02c978475fd315e4842df3f7e5a8c32416de0",
+  "report_sha256": "be43a9b47782601d3fac4cb077070312ae729a74c49db38de7835d3504758131",
+  "target": "rust_async_ios_probe",
+  "probe_passes": 32,
+  "probe_failures": 0,
+  "async_ipc_checks": 18,
+  "scope": "Physical Wii; bounded async IOS open and close callbacks, distinct descriptor ownership, matching missing-service result and exactly one completion. Other async operations and reinitialization not tested.",
+  "returned_browser": true,
+  "return_limit": "Fresh HBC and restarted uptime verified; original session-only return timeout preserved.",
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 with focused diagnostic source"
+}

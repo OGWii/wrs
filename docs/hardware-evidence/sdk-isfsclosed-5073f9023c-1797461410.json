@@ -1,0 +1,11 @@
+{
+  "run_id": "sdk-isfsclosed-5073f9023c-1797461410",
+  "dol_sha256": "5073f9023c505a56fd744bfe9ae8c7dbad15e426bca81aedd4de042b0a830fc7",
+  "report_sha256": "3e7f88f89626790c355497dae20bf3bb7f1fce7246ffb046e7067fdb8069abf0",
+  "probe_passes": 26,
+  "probe_failures": 0,
+  "focused_closed_service_checks_passed": 12,
+  "scope": "Physical Wii read-only, naturally closed ISFS state. Expected errors, preserved outputs and no callback during a bounded window. Independent live IOS submission tracing and initialized NAND operation remain unverified.",
+  "returned_browser": true,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus probe-only changes"
+}
