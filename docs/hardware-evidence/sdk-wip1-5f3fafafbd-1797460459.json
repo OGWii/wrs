@@ -1,0 +1,26 @@
+{
+  "run_id": "sdk-wip1-5f3fafafbd-1797460459",
+  "dol_sha256": "5f3fafafbd7aab760206e01c43b72bd78c07f36e2c030a0f64d68585cee223b5",
+  "report_sha256": "19ae608ef1743366879b17a94a7ad756480f5365314ab29aaf71d2c26fc0e7ba",
+  "final_wire_sha256": "699f078d210124ceeec21eca8e32b56f18a609b150c6682bfe09a7accb5c6897",
+  "probe_passes": 28,
+  "probe_failures": 0,
+  "identity_verified_wip1_records": 10,
+  "stages": [
+    3,
+    1001,
+    1002,
+    1003,
+    1004,
+    1005,
+    1006,
+    1007,
+    1008,
+    1009
+  ],
+  "named_phases_matched": 4,
+  "last_progress_observed_before_final_receipt_seconds": 9.419,
+  "returned_browser": true,
+  "scope": "Physical Wii with normal trusted Wiiload listener. No identity-less hardware mode, timeout or recovery expiry test.",
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 with diagnostic observer/probe only"
+}

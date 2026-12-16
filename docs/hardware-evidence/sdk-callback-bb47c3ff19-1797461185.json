@@ -1,0 +1,11 @@
+{
+  "run_id": "sdk-callback-bb47c3ff19-1797461185",
+  "dol_sha256": "bb47c3ff19088e088aa6a190a697f9db4b8374b8eb694b6e07df67dcfeccd635",
+  "report_sha256": "ab4af1685d275d7de418b13c54cd9c203fe6388646f47f0aec90a4435765a236",
+  "probe_passes": 26,
+  "probe_failures": 0,
+  "focused_registration_checks_passed": 12,
+  "scope": "Physical Wii handler registration/restoration and temporary reset queue links only. No dispatch, real reset/power event, or GameCube testing.",
+  "returned_browser": true,
+  "source": "de68cf3daaa05cfbd04169eed88366f15da2d042 plus probe-only changes"
+}
