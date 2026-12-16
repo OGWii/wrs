@@ -9,9 +9,7 @@ pub(crate) use ogc_controller_protocol::reports::map_hat;
 #[cfg(any(test, target_arch = "powerpc"))]
 pub(crate) use ogc_controller_protocol::reports::normalize_calibrated_axis;
 #[cfg(target_arch = "powerpc")]
-pub(crate) use ogc_controller_protocol::reports::{
-    invert_axis, map_if_u8, map_if_u16, map_if_u32, normalize_i8,
-};
+pub(crate) use ogc_controller_protocol::reports::{map_if_u16, map_if_u32, normalize_i8};
 
 /// Stable text for visible startup and structured probe logs.
 pub fn bluetooth_stage_text(stage: bt::HostStage) -> &'static str {

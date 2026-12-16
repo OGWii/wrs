@@ -2589,3 +2589,14 @@ TMD before use: boot content index 8, size 3,867,904, matching SHA-1
 `26116613f624061ba99c8d1a299aaa6efa85670d`. The runner confirmed the selected
 API and mode, IOS title launch, and execution at the destination in each fresh
 Dolphin profile. Physical Wii IPC cache and DMA checks remain open.
+
+## Reconciliation follow-up (2026-12-16 UTC)
+
+The shared IPC buffer reserves full 32-byte cache lines. Copy the payload
+with from_slice to calculate alignment for a new allocation. The allocation
+offset is specific to the address. The standalone DMA suite passed 8 tests.
+The offline PowerPC check passed for ogc-ipc, ogc-controller and
+ogc-usbstorage-sys with nightly-2026-10-05. The role check covered 106
+packages. The regenerated inventory passed with 3869 entries. Moved line
+references retain their previous evidence scope. No guest or hardware
+checks ran in this follow-up. Independent review remains open.

@@ -16,7 +16,7 @@ use ogc_lwp::sys as lwp_sys;
 
 mod async_completion;
 mod critical_lock;
-mod dma_buffer;
+pub mod dma_buffer;
 mod poll_guard;
 mod raw_contract;
 mod replacement_logic;

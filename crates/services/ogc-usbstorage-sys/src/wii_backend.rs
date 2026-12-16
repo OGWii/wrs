@@ -1822,10 +1822,6 @@ struct CycleOutcome {
     residue: u32,
 }
 
-unsafe fn cycle(dev: &mut UsbStorageHandle, request: CycleRequest<'_>) -> CycleOutcome {
-    unsafe { cycle_with_timeout(dev, request, USBSTORAGE_CONTROL_TIMEOUT_TICKS) }
-}
-
 unsafe fn cycle_with_timeout(
     dev: &mut UsbStorageHandle,
     request: CycleRequest<'_>,
