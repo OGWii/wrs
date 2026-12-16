@@ -1,5 +1,12 @@
 # Development results
 
+## 2026-12-16 physical Wii diagnostics
+
+The [hardware ledger](docs/wii-std-hardware-test-ledger.md) records 66/66
+std thread checks and 14/14 normal heartbeat checks. Only the heartbeat
+run confirmed a normal return to a responsive HBC browser. The
+[hardware queue](docs/wii-hardware-validation.md) starts with arena tests.
+
 ## 2026-12-16 xtask host test fixes
 
 Run `xtfix.7lfPRT` passed all 227 xtask tests with no ignored tests.

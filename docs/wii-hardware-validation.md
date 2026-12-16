@@ -11,6 +11,26 @@ Run `cargo xtask audit-hardware-register` to check the register schema,
 status values, evidence paths, and run/build identities. `cargo xtask verify`
 and `cargo xtask verify-complete` include this audit.
 
+## Physical test queue on 2026-12-16
+
+The register contains 16 passed groups and 42 untested groups. The two
+new [physical results](wii-std-hardware-test-ledger.md) cover diagnostic
+builds. The original 42 groups remain open. Group counts do not measure
+public API coverage.
+
+1. Prepare [the arena probe](../probes/ogc-system-probe/src/arena_probe.rs).
+   Check Arena1 and Arena2 bounds, allocation, free space and restoration.
+   Add separate checks for the 512 KiB LWP workspace in BSS, its 32-byte
+   alignment and separation from available Arena1 memory. Verify the exact
+   DOL and return path in Dolphin before a physical run.
+2. Check NTSC retrace timing, asynchronous IOS IPC and system font data.
+3. Use a controlled peer for socket tests. Connect a known HID device for
+   the separate USB test. Defer standalone LWP stress until recovery passes.
+
+Keep forced stalls and repeat filesystem write tests out of this batch.
+
+## Register scope
+
 The register maps the available system, storage, input, runtime, and
 controller probe suites to the APIs they exercise. The `probe` field names
 the DOL or DOLs. The `build_or_test_command` field gives the command for the

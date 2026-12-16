@@ -9,7 +9,7 @@ check before making a claim about a later change.
 | [API verification plan](api-verification-plan.md) | Work order and package scope for open API evidence | Counts are a dated baseline; check the inventory for current status. |
 | [API inventory](generated/implementation-status.md) | Tracked public APIs and their evidence classifications | An evidence reference does not prove the API behaves correctly. The completeness audit has open entries. |
 | [Source review ledger](../config/static-review-scope.csv) | Review status and outstanding parity work by component | A reviewed scope does not establish hardware behavior. Run `cargo xtask review-status` for current counts. |
-| [Hardware register](hardware-api-validation.csv) | Probe scope, run identity, and recorded Wii results | Many rows are not tested. Use `cargo xtask audit-hardware-register` to validate records, not hardware behavior. |
+| [Hardware register](hardware-api-validation.csv) | Probe scope, run identity, and recorded Wii results | See the [physical thread and heartbeat results](wii-std-hardware-test-ledger.md). The register audit checks record consistency only. |
 | [Dolphin results](../DEVELOPMENT_RESULTS.md) | Target execution for the checks in each probe | Check the recorded build, probe source, and report. Physical Wii acceptance needs a separate run. |
 | [Wii std checklist](wii-std-checklist.md) | Work and evidence for the standard library backend | Service and hardware acceptance remain incomplete. |
 
