@@ -5,6 +5,8 @@ aesnd,crates/media/aesnd,media,aesnd-wrapper,audio,true,reject,compatibility-for
 aesnd-sys,crates/media/aesnd-sys,media,aesnd-engine-abi,audio,true,reject,hardware,audio-probe
 action-event-tests,examples/action-event-tests,tool,host-tests,tool,false,tool,pure,host-tests
 action-input-tests,examples/action-input-tests,tool,host-tests,tool,false,tool,pure,host-tests
+hello-wii,examples/hello-wii,probe,example-programs,probes,false,probe,pure,examples
+letter-flip-tests,examples/letter-flip-tests,tool,host-tests,tool,false,tool,pure,host-tests
 asnd-sys,crates/media/asnd-sys,media,asnd-abi-engine,audio,true,reject,hardware,audio-probe
 iso9660,crates/media/iso9660,services,iso9660-service,storage,true,reject,protocol,dvd-probe
 input-event-line-tests,probes/input-event-line-tests,tool,host-tests,tool,false,tool,pure,host-tests
