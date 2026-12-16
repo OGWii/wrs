@@ -542,10 +542,10 @@ fn usb_transfer_buffer_valid(data: *mut c_void, length: u16) -> bool {
 }
 
 #[cfg(target_arch = "powerpc")]
-#[repr(C)]
+#[repr(C, align(32))]
 struct UsbClassChangeMessage {
-    class: u8,
-    _pad: [u8; 3],
+    argv: [Ioctlv; 1],
+    class: AlignedU8,
     cb: UsbCallback,
     userdata: *mut c_void,
 }
@@ -3329,7 +3329,11 @@ pub unsafe fn device_change_notify_async(
     };
 
     unsafe {
-        (*msg_ptr).class = interface_class;
+        (*msg_ptr).class.0[0] = interface_class;
+        (*msg_ptr).argv[0] = Ioctlv {
+            data: core::ptr::addr_of_mut!((*msg_ptr).class.0).cast(),
+            len: 1,
+        };
         (*msg_ptr).cb = cb;
         (*msg_ptr).userdata = userdata;
     }
@@ -3351,12 +3355,13 @@ pub unsafe fn device_change_notify_async(
         }
     };
 
-    let input =
-        unsafe { core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!((*msg_ptr).class), 1) };
+    // IOS keeps the input vector and its byte until the asynchronous callback.
     let rc = unsafe {
-        fd.ioctl_async(
+        fd.ioctlv_async_raw(
             USBV0_IOCTL_DEVICECLASSCHANGE,
-            IoctlBuffers::from_slices(Some(input), None),
+            1,
+            0,
+            core::ptr::addr_of_mut!((*msg_ptr).argv).cast(),
             Some(usb_class_change_cb),
             msg_ptr.cast(),
         )
