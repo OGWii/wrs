@@ -671,14 +671,13 @@ mod wii_backend {
             return (ret, None);
         }
         if let Some((out, capacity)) = from {
-            let Some(reply) = address.reply(AF_INET as u8) else {
+            let Some((prefix, length)) = address.reply_prefix(AF_INET as u8, capacity) else {
                 return (-EINVAL, None);
             };
-            let copy_len = capacity.min(reply.len());
-            // SAFETY: receive_from validates the raw output contract. The
-            // stack-owned IOS address does not overlap caller storage.
-            unsafe { core::ptr::copy_nonoverlapping(reply.as_ptr(), out, copy_len) };
-            return (ret, Some(reply.len() as SockLenT));
+            // SAFETY: the caller supplies capacity writable bytes. The staged
+            // IOS prefix is separate, initialized storage and fits the capacity.
+            unsafe { core::ptr::copy_nonoverlapping(prefix.as_ptr(), out, prefix.len()) };
+            return (ret, Some(length as SockLenT));
         }
         (ret, None)
     }

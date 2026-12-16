@@ -28,6 +28,23 @@ mod tests {
         address.0[1] = 0;
         assert_eq!(address.reply(2), None);
     }
+    #[test]
+    fn compact_reply_exposes_only_caller_capacity_and_reports_full_abi_length() {
+        let mut address = RecvAddress::new(2);
+        address
+            .0
+            .copy_from_slice(&[8, 2, 0x10, 0xcb, 127, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            address.reply_prefix(2, 16),
+            Some((&[8, 2, 0x10, 0xcb, 127, 0, 0, 1][..], 8))
+        );
+        assert_eq!(
+            address.reply_prefix(2, 4),
+            Some((&[8, 2, 0x10, 0xcb][..], 8))
+        );
+        assert_eq!(address.reply_prefix(2, 0), Some((&[][..], 8)));
+        assert_eq!(address.reply_prefix(99, 16), None);
+    }
 }
 
 /// Full IOS IPv4 receive vector; IOS may return the compact address.
@@ -39,6 +56,12 @@ impl RecvAddress {
         address[0] = address.len() as u8;
         address[1] = family;
         Self(address)
+    }
+
+    /// Return the supported prefix and full IOS length before writing to caller storage.
+    pub(super) fn reply_prefix(&self, family: u8, capacity: usize) -> Option<(&[u8], usize)> {
+        let reply = self.reply(family)?;
+        Some((&reply[..capacity.min(reply.len())], reply.len()))
     }
 
     pub(super) fn reply(&self, family: u8) -> Option<&[u8]> {
