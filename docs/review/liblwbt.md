@@ -222,3 +222,35 @@ pending outbound slot with no handle. Slot order can differ from command
 submission order, so it can fail the wrong setup. An independent review is
 needed for the failure completion fix. Command Status ownership, cancellation
 and stale events during live overlap, and physical Bluetooth remain open.
+
+## 2026-12-16 Addressless setup status
+
+The pinned C reference at `635e9e02` does not select a peer from Command
+Status. In `lwbt/hci.c:2174`, a failed status goes to the generic command
+callback (`lwbt/hci.h:533`). It does not go to a connection confirmation.
+The Connection Complete event carries the peer address. On a page timeout,
+`hci_conn_complete_evt` passes that address to `lp_connect_cfm`, which finds
+the matching PCB (`lwbt/hci.c:1906-1942`, `lwbt/l2cap.c:1372-1386`).
+
+In `23f243f1`, the Rust setup worker no longer fails the first pending PCB
+on a failed CREATE_CONNECTION Command Status. It does not guess command
+ownership from slot or submission order. A failed Connection Complete still
+reports `ERR_CONN` to the matching peer. If no final event arrives, the
+existing ten-second setup timeout reports `ERR_IF` instead of an immediate
+per-peer rejection. This is not a new generic command callback.
+
+The focused PowerPC guest ran the production dispatcher in headless Dolphin
+with a synthetic event stream and no adapter. The original probe passed.
+The expanded probe failed before the fix and passed after it. It starts
+two setups in reverse slot order, checks successful and failed status,
+then sends a page timeout twice for the higher slot. Only that peer gets
+one failure. A late status after free and reuse must not fail the new peer.
+The probe advances the elapsed interval by setting the start tick in the
+fixture. Two timeout scans produce one callback. The existing transport
+failure check still requires one `ERR_IF` per pending setup.
+
+The green DOL SHA-256 is
+`337e6801d0e8c427bde90e44dcf2d9b4ce43ef95a5cc983f2cb6053508c12948`.
+The registered `bt_dispatch_probe` compiled. Its runner does not support
+NoGUI, so this is not a registered suite pass. Independent review, live
+overlap, same-address stale completions, and physical Wii tests remain open.
