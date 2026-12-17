@@ -12,6 +12,8 @@ use core::ffi::c_char;
 #[cfg(target_arch = "powerpc")]
 use core::ffi::c_void;
 #[cfg(target_arch = "powerpc")]
+mod symbol_tables;
+
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, Ordering};
 
@@ -173,6 +175,16 @@ static mut NEXT_SCAN: ScanSnapshot = ScanSnapshot {
     modifiers: 0,
     keycodes: [0; MAX_SCAN_KEYS],
 };
+// Accessed only in the same serialized keyboard event path as HELD_SYMBOLS.
+#[derive(Clone, Copy)]
+enum Compose {
+    Idle,
+    AwaitFirst,
+    AwaitSecond(u16),
+}
+static mut COMPOSE: Compose = Compose::Idle;
+// Internal marker, not a C keysym or an emitted event.
+const CONSUMED_COMPOSE_KEY: u16 = u16::MAX;
 static mut HELD_SYMBOLS: [u16; 256] = [0; 256];
 
 #[cfg(target_arch = "powerpc")]
@@ -382,6 +394,11 @@ fn modifier_mask_for_keycode(keycode: u8) -> u16 {
         227 => 0,
         228 => MOD_CONTROL_R,
         229 => MOD_SHIFT_R,
+        230 if symbol_tables::extended(KEYBOARD_LAYOUT.load(Ordering::Acquire), 230)
+            .is_some_and(|symbols| symbols[0] == 0xf10a) =>
+        {
+            MOD_MODESHIFT
+        }
         230 => MOD_META_R,
         231 => 0,
         _ => 0,
@@ -500,7 +517,62 @@ fn modifier_lock_key_symbol(key_code: u8, modifiers: u16) -> Option<u16> {
     })
 }
 
+fn mode_shift(modifiers: u16) -> bool {
+    modifiers & (MOD_MODESHIFT | MOD_MODELOCK) != 0
+        && modifiers & (MOD_CONTROL_L | MOD_CONTROL_R) == 0
+}
+
+fn keypad_symbol(key: u8, modifiers: u16) -> Option<u16> {
+    const OPERATORS: [u16; 5] = [0xf22f, 0xf22a, 0xf22d, 0xf22b, 0xf20d];
+    const NAVIGATION: [u16; 11] = [
+        0xf29c, 0xf299, 0xf29b, 0xf296, 0xf29d, 0xf298, 0xf295, 0xf297, 0xf29a, 0xf29e, 0xf29f,
+    ];
+    if (84..=88).contains(&key) {
+        return Some(OPERATORS[usize::from(key - 84)]);
+    }
+    let offset = key.checked_sub(89)?;
+    let nav = *NAVIGATION.get(usize::from(offset))?;
+    let shift = modifiers & (MOD_SHIFT_L | MOD_SHIFT_R | MOD_SHIFTLOCK) != 0;
+    if shift ^ (modifiers & MOD_NUMLOCK != 0) {
+        Some(match offset {
+            0..=8 => 0xf231 + u16::from(offset),
+            9 => 0xf230,
+            _ => 0xf29f,
+        })
+    } else {
+        Some(nav)
+    }
+}
+
+fn c_upper(symbol: u16) -> u16 {
+    match symbol {
+        0x61..=0x7a | 0xe0..=0xf6 | 0xf8..=0xfe => symbol - 32,
+        _ => symbol,
+    }
+}
+
+fn is_dead_symbol(symbol: u16) -> bool {
+    matches!(
+        symbol,
+        0x0300 | 0x0301 | 0x0302 | 0x0303 | 0x0308 | 0x030a | 0x0327
+    )
+}
+
 fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
+    if let Some(symbol) = keypad_symbol(key_code, modifiers) {
+        return symbol;
+    }
+    let layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let shift = (modifiers & (MOD_SHIFT_L | MOD_SHIFT_R | MOD_SHIFTLOCK)) != 0;
+    let caps = (modifiers & MOD_CAPSLOCK) != 0;
+    if let Some(groups) = symbol_tables::extended(layout, key_code) {
+        let group = if mode_shift(modifiers) { 2 } else { 0 };
+        return if caps && !shift {
+            c_upper(groups[group])
+        } else {
+            groups[group + usize::from(shift)]
+        };
+    }
     if let Some(symbol) = modifier_lock_key_symbol(key_code, modifiers) {
         return symbol;
     }
@@ -508,9 +580,6 @@ fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
         return symbol;
     }
 
-    let layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
-    let shift = (modifiers & (MOD_SHIFT_L | MOD_SHIFT_R | MOD_SHIFTLOCK)) != 0;
-    let caps = (modifiers & MOD_CAPSLOCK) != 0;
     let is_letter = ((4..=29).contains(&key_code) && !(layout == 2 && key_code == 16))
         || (matches!(layout, 2 | 3) && key_code == 51);
     let use_shifted = if is_letter { shift ^ caps } else { shift };
@@ -766,6 +835,7 @@ fn submit_usb_event(type_: i32, key_code: u8) {
         if keyboard_type == KEYBOARD_DISCONNECTED {
             ACTIVE_MODIFIERS.store(0, Ordering::Release);
             HELD_SYMBOLS = [0; 256];
+            COMPOSE = Compose::Idle;
             modifiers = 0;
             0
         } else {
@@ -790,10 +860,52 @@ fn submit_usb_event(type_: i32, key_code: u8) {
                 KEYBOARD_RELEASED => {
                     let symbol = HELD_SYMBOLS[key_code as usize];
                     HELD_SYMBOLS[key_code as usize] = 0;
+                    if symbol == CONSUMED_COMPOSE_KEY
+                        || (symbol == 0 && is_dead_symbol(translate_symbol(key_code, modifiers)))
+                    {
+                        return;
+                    }
                     symbol
                 }
                 KEYBOARD_PRESSED => {
-                    let symbol = translate_symbol(key_code, modifiers);
+                    let mut symbol = translate_symbol(key_code, modifiers);
+                    if symbol == 0xf109 {
+                        COMPOSE = Compose::AwaitFirst;
+                        HELD_SYMBOLS[key_code as usize] = CONSUMED_COMPOSE_KEY;
+                        ACTIVE_MODIFIERS.store(modifiers | MOD_COMPOSE, Ordering::Release);
+                        return;
+                    }
+                    match COMPOSE {
+                        Compose::AwaitFirst => {
+                            let shifted =
+                                modifiers & (MOD_SHIFT_L | MOD_SHIFT_R | MOD_SHIFTLOCK) != 0;
+                            let column = usize::from(shifted);
+                            let layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+                            let altgr_symbol = mode_shift(modifiers)
+                                && symbol_tables::extended(layout, key_code)
+                                    .is_some_and(|groups| groups[column] != groups[2 + column]);
+                            if !altgr_symbol {
+                                COMPOSE = Compose::AwaitSecond(symbol);
+                                HELD_SYMBOLS[key_code as usize] = CONSUMED_COMPOSE_KEY;
+                                return;
+                            }
+                            COMPOSE = Compose::Idle;
+                            modifiers &= !MOD_COMPOSE;
+                        }
+                        Compose::AwaitSecond(first) => {
+                            COMPOSE = Compose::Idle;
+                            modifiers &= !MOD_COMPOSE;
+                            symbol = symbol_tables::compose(first, symbol);
+                        }
+                        Compose::Idle if is_dead_symbol(symbol) => {
+                            COMPOSE = Compose::AwaitSecond(symbol);
+                            HELD_SYMBOLS[key_code as usize] = CONSUMED_COMPOSE_KEY;
+                            ACTIVE_MODIFIERS.store(modifiers | MOD_COMPOSE, Ordering::Release);
+                            return;
+                        }
+                        Compose::Idle => {}
+                    }
+                    ACTIVE_MODIFIERS.store(modifiers, Ordering::Release);
                     if symbol != 0 {
                         HELD_SYMBOLS[key_code as usize] = symbol;
                     }
@@ -859,6 +971,7 @@ fn reset_scan_state() {
         LAST_SCAN = ScanSnapshot::default();
         NEXT_SCAN = ScanSnapshot::default();
         HELD_SYMBOLS = [0; 256];
+        COMPOSE = Compose::Idle;
     }
     ACTIVE_MODIFIERS.store(0, Ordering::Release);
 }
@@ -2415,4 +2528,105 @@ mod tests {
         host_set_scan_report(0, [KEY_ERROR, 0, 0, 0, 0, 0]);
         assert_eq!(scan(), 0);
     }
+}
+
+/// Exercise production event translation without opening any USB device.
+///
+/// # Safety
+/// Call before opening the USB keyboard or starting its worker. The caller
+/// must have exclusive access to the keyboard subsystem for this call.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_symbol_probe() -> (bool, bool, bool) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (false, false, false);
+    }
+    let original_layout = KEYBOARD_LAYOUT.swap(1, Ordering::AcqRel);
+    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
+    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
+    let symbol = || queue_pop().map(|event| event.symbol);
+    reset_scan_state();
+    queue_flush();
+    press(46);
+    let suppressed = symbol().is_none();
+    release(46);
+    let release_suppressed = symbol().is_none();
+    press(4);
+    let accented = symbol() == Some(0xe1);
+    release(4);
+    let accent_release = symbol() == Some(0xe1);
+    press(46);
+    submit_usb_event(USBKEYBOARD_DISCONNECTED, 0);
+    queue_flush();
+    press(4);
+    let reset = symbol() == Some(b'a' as u16);
+    reset_scan_state();
+    queue_flush();
+    press(225);
+    press(230);
+    release(230);
+    release(225);
+    queue_flush();
+    press(48);
+    let first_suppressed = symbol().is_none();
+    release(48);
+    let first_release_suppressed = symbol().is_none();
+    press(48);
+    let multi = symbol() == Some(b'#' as u16);
+    let compose = suppressed
+        && release_suppressed
+        && accented
+        && accent_release
+        && reset
+        && first_suppressed
+        && first_release_suppressed
+        && multi;
+
+    reset_scan_state();
+    queue_flush();
+    press(230);
+    let mode = queue_pop().is_some_and(|event| event.modifiers & MOD_MODESHIFT != 0);
+    press(20);
+    let at = symbol() == Some(b'@' as u16);
+    release(230);
+    queue_flush();
+    release(20);
+    let stable_release = symbol() == Some(b'@' as u16);
+    press(20);
+    let normal = symbol() == Some(b'q' as u16);
+    reset_scan_state();
+    queue_flush();
+    press(225);
+    press(230);
+    release(225);
+    queue_flush();
+    press(20);
+    let bypass = queue_pop()
+        .is_some_and(|event| event.symbol == b'@' as u16 && event.modifiers & MOD_COMPOSE == 0);
+    let altgr = mode && at && stable_release && normal && bypass;
+
+    KEYBOARD_LAYOUT.store(0, Ordering::Release);
+    reset_scan_state();
+    queue_flush();
+    press(89);
+    let navigation = symbol() == Some(0xf29c);
+    release(89);
+    queue_flush();
+    ACTIVE_MODIFIERS.store(MOD_NUMLOCK, Ordering::Release);
+    press(89);
+    let number = symbol() == Some(0xf231);
+    ACTIVE_MODIFIERS.store(MOD_NUMLOCK | MOD_SHIFT_L, Ordering::Release);
+    release(89);
+    let digit_release = symbol() == Some(0xf231);
+    press(89);
+    let shifted = symbol() == Some(0xf29c);
+    reset_scan_state();
+    queue_flush();
+    KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (
+        compose,
+        altgr,
+        navigation && number && digit_release && shifted,
+    )
 }

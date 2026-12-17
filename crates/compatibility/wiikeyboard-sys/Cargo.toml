@@ -16,3 +16,6 @@ path = "src/lib.rs"
 
 [lints]
 workspace = true
+
+[features]
+dolphin-probe-hooks = []
