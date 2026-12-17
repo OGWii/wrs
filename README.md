@@ -67,6 +67,19 @@ See the [guarded exFAT write probe](docs/exfat.md#guarded-exfat-sd-write-probe).
 Wii support is broader than GameCube support. Most runtime crates are target
 only. Host tests cover repository checks, ABI data, and selected logic.
 
+## Use the current SDK
+
+Active WeeToolz projects follow the SDK's `main` branch rather than an
+application-specific fixed SDK revision. For a local path dependency, update
+a clean SDK checkout from `origin/main`. For a Cargo Git dependency, select
+`branch = "main"` and refresh the SDK packages in `Cargo.lock` before
+verification. Carry the refreshed lockfile into the build so all SDK crates
+use the same commit.
+
+Record the resolved SDK commit in each verification receipt. These commit
+IDs identify the code that ran; they do not select the SDK for future
+development. Compiler and upstream C reference requirements are separate.
+
 ## Develop and test
 
 The preview uses Python 3, Git, Rust, Cargo, `rust-src`, and LLVM tools.
