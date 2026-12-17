@@ -16961,6 +16961,31 @@ fn probe_iso9660_files(logger: &mut ProbeLogger, mount_name: &core::ffi::CStr) {
         "ISO9660 chdir rejects an unreadable root and recovers",
         chdir_rejects_unreadable_directory,
     );
+    let stat_rejects_unreadable_directory = stat_fn.is_some_and(|callback| {
+        use core::sync::atomic::Ordering;
+        let reent = sysbase::current_reent();
+        let mut info = sysbase::Stat {
+            st_ino: 0xfeed,
+            ..sysbase::Stat::default()
+        };
+        let out = (&mut info as *mut sysbase::Stat).cast();
+        ISO_CASE.store(5, Ordering::Relaxed);
+        // SAFETY: The mount and callback are live; the path and output are valid.
+        let rejected = unsafe {
+            sysbase::set_reent_errno(reent, 0);
+            callback(reent, root_path.as_ptr(), out) == -1
+                && (*reent)._errno == sysbase::ENOENT
+                && info.st_ino == 0xfeed
+        };
+        ISO_CASE.store(4, Ordering::Relaxed);
+        // SAFETY: The same mount and writable output remain live after recovery.
+        let recovered = unsafe { callback(reent, root_path.as_ptr(), out) } == 0;
+        rejected && recovered && info.st_ino == 21 && info.st_mode & 0o170000 == 0o040000
+    });
+    logger.record(
+        "ISO9660 stat leaves output unchanged for an unreadable directory",
+        stat_rejects_unreadable_directory,
+    );
 }
 
 fn probe_isfs_uninitialized(logger: &mut ProbeLogger) {

@@ -640,6 +640,11 @@ unsafe extern "C" fn iso_stat(r: *mut sysbase::Reent, path: *const c_char, st: *
         unsafe { set_errno(r, sysbase::ENOENT) };
         return -1;
     };
+    // C resolves and reads a directory before writing its stat result.
+    if entry.is_dir() && directory_entries(mount, &entry).is_none() {
+        unsafe { set_errno(r, sysbase::ENOENT) };
+        return -1;
+    }
     fill_stat(&entry, st);
     0
 }
