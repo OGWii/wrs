@@ -655,12 +655,13 @@ unsafe extern "C" fn iso_chdir(r: *mut sysbase::Reent, path: *const c_char) -> i
         return -1;
     };
     match resolve_entry(mount, path) {
-        Some(entry) if entry.is_dir() => 0,
-        Some(_) => {
+        // C resolves and reads the directory before reporting chdir success.
+        Some(entry) if entry.is_dir() && directory_entries(mount, &entry).is_some() => 0,
+        Some(entry) if !entry.is_dir() => {
             unsafe { set_errno(r, sysbase::ENOTDIR) };
             -1
         }
-        None => {
+        _ => {
             unsafe { set_errno(r, sysbase::ENOENT) };
             -1
         }

@@ -15548,7 +15548,11 @@ fn write_iso_directory_record(
 unsafe extern "C" fn iso_read(sector: u32, count: u32, buffer: *mut core::ffi::c_void) -> bool {
     use core::sync::atomic::Ordering;
     let case = ISO_CASE.load(Ordering::Relaxed);
-    if count != 1 || buffer.is_null() || (case == 1 && sector == 16) || (case == 2 && sector == 20)
+    if count != 1
+        || buffer.is_null()
+        || (case == 1 && sector == 16)
+        || (case == 2 && sector == 20)
+        || (case == 5 && sector == 21)
     {
         return false;
     }
@@ -16875,6 +16879,24 @@ fn probe_iso9660_files(logger: &mut ProbeLogger, mount_name: &core::ffi::CStr) {
     logger.record("ISO9660 file close completes", file_closed);
     logger.record("ISO9660 stat reports file metadata", stat_ok);
     logger.record("ISO9660 chdir accepts the root directory", chdir_ok);
+    let chdir_rejects_unreadable_directory = chdir_fn.is_some_and(|callback| {
+        use core::sync::atomic::Ordering;
+        let reent = sysbase::current_reent();
+        ISO_CASE.store(5, Ordering::Relaxed);
+        // SAFETY: reent is owned by this thread and root_path is NUL-terminated.
+        let rejected = unsafe {
+            sysbase::set_reent_errno(reent, 0);
+            callback(reent, root_path.as_ptr()) == -1 && (*reent)._errno == sysbase::ENOENT
+        };
+        ISO_CASE.store(4, Ordering::Relaxed);
+        // SAFETY: the same live mounted device and callback remain in scope.
+        let recovered = unsafe { callback(reent, root_path.as_ptr()) == 0 };
+        rejected && recovered
+    });
+    logger.record(
+        "ISO9660 chdir rejects an unreadable root and recovers",
+        chdir_rejects_unreadable_directory,
+    );
 }
 
 fn probe_isfs_uninitialized(logger: &mut ProbeLogger) {
