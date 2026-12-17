@@ -7,8 +7,9 @@ fixes, not changes to the HBC, Nintendont, or YAWM applications.
   conversion with a double-precision Pi, then rounds to a float. Rust now
   rounds at the same point. The GX host suite passed nine tests. At 88
   degrees, an extracted C reference and the Rust conversion replay matched
-  the tested flat-spot coefficient bit for bit. This is not a physical
-  graphics result.
+  the tested flat-spot coefficient bit for bit. A focused Dolphin DOL
+  also checked all three coefficients through the production API. This is
+  not a physical graphics result.
 - **ISO9660 directory change.** C `_ISO9660_chdir_r` returns `ENOENT`
   when its directory cannot be read. Rust could report success without
   reading the root. A standalone Dolphin fixture first reproduced success
@@ -24,12 +25,22 @@ fixes, not changes to the HBC, Nintendont, or YAWM applications.
   initialization, with an empty channel after initialization, and after
   shutdown. Actual audio on a physical Wii Remote was not tested.
 
-## Next runtime contract
+## Follow-up: reserve alarm storage at creation
 
-C allocates the embedded alarm timer when `SYS_CreateAlarm` succeeds
-(`lwpcompat/lwpc_alarm.c` and `tuxedo/tick.c`). Rust can allocate timer
-storage later when the alarm is first armed. Audit the ownership and
-cleanup states before changing allocation. Test successful creation,
-allocation failure injection before arm, one-shot and periodic arming,
-cancel and re-arm, and safe removal. This is an open parity finding,
-not included in this patch.
+C embeds a `KTickTask` in the alarm object and allocates that object in
+`SYS_CreateAlarm`. Arming an existing alarm does not allocate. Rust now
+reserves its scheduler node at creation and keeps the node until removal.
+Cancel and one-shot expiry unlink the node without releasing it. Periodic
+alarms update the node before invoking the callback. The generic timer
+recycle list does not contain alarm-owned nodes.
+
+The focused PowerPC DOL used the production SYS entry points. It denied
+LWP workspace allocations after successful creation. The baseline rejected
+all three arm requests and attempted three allocations. The candidate made
+zero allocation attempts, delivered the one-shot and periodic callbacks with
+their correct handle and argument, stopped callbacks on cancel, re-armed
+the alarm, and removed it. The in-tree `runtime_probe` also checks a batch
+of eight alarms under allocation pressure. It passed its PowerPC build check.
+An independent source review compared the scheduler paths with C. Real Wii
+verification of this change remains open. Invalid and stale handles are
+rejected rather than dereferenced.
