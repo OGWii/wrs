@@ -21,6 +21,7 @@ use gc_firmware::{DVD_PATCH_CODE_04, DVD_PATCH_CODE_06, DVD_PATCH_CODE_08, DVD_P
 
 use ogc_di as di;
 use ogc_ipc::{IPC_OPEN_RW, IoctlBuffers, open_file};
+use ogc_irq_sys as irq;
 use ogc_lwp_sys as lwp;
 pub use ogc_sys::Bool;
 
@@ -536,16 +537,27 @@ fn gc_di_prepare_extensions(info: &DvdDrvInfo) -> i32 {
     0
 }
 
+fn gc_di_idle_cover_reset() {
+    // Repeated initialization may occur while a worker is blocked. Do
+    // not disarm that wait or clear a different handler's cover mask.
+    let state = irq::k_irq_disable_all();
+    if !gc_di_irq_busy() {
+        // SAFETY: this is the idle GameCube DI cover register.
+        unsafe { ptr::write_volatile(gc_di_register(1), 0) };
+    }
+    irq::k_irq_restore_all(state);
+}
+
 fn gc_di_initialize() {
     unsafe {
         ptr::write_volatile(gc_di_register(0), 0);
-        ptr::write_volatile(gc_di_register(1), 0);
+        gc_di_idle_cover_reset();
     }
 }
 
 fn gc_di_reset(reset_mode: u32) {
     unsafe {
-        ptr::write_volatile(gc_di_register(1), 0);
+        gc_di_idle_cover_reset();
         let mut value = ptr::read_volatile(GC_PI_RESET_REG as *const u32);
         ptr::write_volatile(GC_PI_RESET_REG as *mut u32, (value & !4) | 1);
         let start = lwp::now_ticks();
@@ -676,22 +688,99 @@ fn gc_di_drive_status() -> i32 {
     }
 }
 
-fn gc_status_has_disc(status: u32) -> bool {
-    matches!(status >> 24, 0 | 2 | 4 | 5)
+const GC_CVR_OPEN: u32 = 1;
+const GC_CVR_MASK: u32 = 2;
+const GC_CVR_INT: u32 = 4;
+const GC_DI_IRQ: u32 = 1 << irq::IRQ_PI_DI;
+const GC_RC_COVER_WAIT_FAILED: i32 = i32::MIN + 3;
+
+fn gc_di_irq_busy() -> bool {
+    irq::k_irq_get(irq::IRQ_PI_DI).is_some() || irq::mask() & GC_DI_IRQ != 0
 }
 
-fn gc_wait_for_cover_close() -> i32 {
-    loop {
-        match gc_di_request_error() {
-            Ok(status) if gc_status_has_disc(status) => return 0,
-            Ok(_) => lwp::sleep_ticks(COVER_POLL_TICKS),
-            Err(error) => return error,
+fn gc_cover_ack(status: u32) -> Option<u32> {
+    if status & (GC_CVR_MASK | GC_CVR_INT) != (GC_CVR_MASK | GC_CVR_INT) {
+        None
+    } else if status & GC_CVR_OPEN != 0 {
+        Some(GC_CVR_INT | GC_CVR_MASK)
+    } else {
+        Some(GC_CVR_INT)
+    }
+}
+
+unsafe extern "C" fn gc_cover_irq(_: irq::KIrqId, user: *mut c_void) {
+    // SAFETY: Only the GameCube DVD worker installs this handler. The DI
+    // cover register is MMIO; user encodes a queue handle, not a pointer.
+    unsafe {
+        let cover = gc_di_register(1);
+        if let Some(ack) = gc_cover_ack(ptr::read_volatile(cover)) {
+            ptr::write_volatile(cover, ack);
+            // A close can arrive between sampling an open lid and
+            // acknowledging its latch. Check the level again before sleep.
+            if ack == GC_CVR_INT || ptr::read_volatile(cover) & GC_CVR_OPEN == 0 {
+                if ack != GC_CVR_INT {
+                    ptr::write_volatile(cover, GC_CVR_INT);
+                }
+                lwp::thread_signal(user as lwp::LwpQueue);
+            }
         }
     }
 }
 
-fn gc_cover_is_inserted() -> Result<bool, i32> {
-    gc_di_request_error().map(gc_status_has_disc)
+fn gc_stop_and_wait_for_cover_close(observed_open: bool) -> i32 {
+    // The single DVD worker owns the transport. Do not replace an existing
+    // DI handler, or start a wait with an unowned DI interrupt enabled.
+    let mut queue = lwp::LWP_TQUEUE_NULL;
+    // SAFETY: queue is writable for the duration of init_queue.
+    if unsafe { lwp::init_queue(&mut queue) } != lwp::LWP_SUCCESSFUL {
+        return GC_RC_COVER_WAIT_FAILED;
+    }
+    let result = gc_wait_with_queue(queue, observed_open);
+    lwp::close_queue(queue);
+    result
+}
+
+fn gc_wait_with_queue(queue: lwp::LwpQueue, observed_open: bool) -> i32 {
+    let cover = gc_di_register(1);
+    let state = irq::k_irq_disable_all();
+    if gc_di_irq_busy() {
+        irq::k_irq_restore_all(state);
+        return GC_RC_COVER_WAIT_FAILED;
+    }
+    // SAFETY: this is GameCube DI MMIO. Clear a stale insertion before
+    // motor stop, but preserve a close latched after an observed open.
+    if !observed_open {
+        unsafe { ptr::write_volatile(cover, GC_CVR_INT) };
+    }
+    irq::k_irq_restore_all(state);
+    let stopped = gc_di_stop_motor();
+    if stopped != 0 {
+        return stopped;
+    }
+    let state = irq::k_irq_disable_all();
+    if gc_di_irq_busy() {
+        irq::k_irq_restore_all(state);
+        return GC_RC_COVER_WAIT_FAILED;
+    }
+    // IRQ delivery stays disabled until the waiter is queued. A close
+    // during motor stop remains latched because the status is write-one
+    // to clear. The scheduler restores this lock when the worker resumes.
+    let previous = irq::k_irq_set(irq::IRQ_PI_DI, Some(gc_cover_irq), queue as *mut c_void);
+    debug_assert!(previous.is_none());
+    // SAFETY: the serialized GameCube worker now owns the DI cover mask.
+    unsafe { ptr::write_volatile(cover, GC_CVR_MASK) };
+    irq::k_irq_enable(GC_DI_IRQ);
+    let wait = lwp::thread_sleep(queue);
+    irq::k_irq_disable(GC_DI_IRQ);
+    // SAFETY: disarm the cover source before unregistering the handler.
+    unsafe { ptr::write_volatile(cover, 0) };
+    let removed = irq::k_irq_set(irq::IRQ_PI_DI, None, ptr::null_mut());
+    irq::k_irq_restore_all(state);
+    if wait == lwp::LWP_SUCCESSFUL && removed.is_some() {
+        0
+    } else {
+        GC_RC_COVER_WAIT_FAILED
+    }
 }
 
 fn gc_read_current_disk_id() -> [u8; DVD_DISKIDSIZE] {
@@ -724,8 +813,7 @@ fn gc_spin_up_and_read_id(output: &mut [u8; DVD_DISKIDSIZE]) -> i32 {
         LAST_ERROR.store(status & 0x00ff_ffff, Ordering::Release);
         match status >> 24 {
             1 | 3 => {
-                let _ = gc_di_stop_motor();
-                let wait_result = gc_wait_for_cover_close();
+                let wait_result = gc_stop_and_wait_for_cover_close(status >> 24 == 1);
                 if wait_result != 0 {
                     return wait_result;
                 }
@@ -844,8 +932,7 @@ fn gc_read_chunks_with_recovery(
             }
             1..=3 => {
                 if (status >> 24) != 2 {
-                    let _ = gc_di_stop_motor();
-                    let wait_result = gc_wait_for_cover_close();
+                    let wait_result = gc_stop_and_wait_for_cover_close(status >> 24 == 1);
                     if wait_result != 0 {
                         return (wait_result, transferred);
                     }
@@ -890,8 +977,7 @@ fn gc_read_disk_id_with_recovery(output: &mut [u8; DVD_DISKIDSIZE]) -> i32 {
                 retries += 1;
             }
             1 | 3 => {
-                let _ = gc_di_stop_motor();
-                let wait_result = gc_wait_for_cover_close();
+                let wait_result = gc_stop_and_wait_for_cover_close(status >> 24 == 1);
                 if wait_result != 0 {
                     return wait_result;
                 }
@@ -919,8 +1005,7 @@ fn gc_seek_with_recovery(offset_words: u32) -> i32 {
             0 | 5 if retries < GC_MAX_INTERNAL_RETRIES => retries += 1,
             1..=3 => {
                 if (status >> 24) != 2 {
-                    let _ = gc_di_stop_motor();
-                    let wait_result = gc_wait_for_cover_close();
+                    let wait_result = gc_stop_and_wait_for_cover_close(status >> 24 == 1);
                     if wait_result != 0 {
                         return wait_result;
                     }
@@ -962,7 +1047,7 @@ fn map_error(rc: i32) -> (i32, i32) {
     if rc == GC_RC_COVER_CLOSED {
         return (DVD_STATE_COVER_CLOSED, DVD_ERROR_COVER_CLOSED);
     }
-    if rc == GC_RC_WRONG_DISK {
+    if rc == GC_RC_WRONG_DISK || rc == GC_RC_COVER_WAIT_FAILED {
         return (DVD_STATE_FATAL_ERROR, DVD_ERROR_FATAL);
     }
     if rc == 0 {
@@ -1038,10 +1123,7 @@ fn wait_for_cover_close() -> i32 {
     }
 }
 
-fn cover_is_inserted() -> Result<bool, i32> {
-    if is_gamecube() {
-        return gc_cover_is_inserted();
-    }
+fn ios_cover_is_inserted() -> Result<bool, i32> {
     let mut cover = 0;
     let result = di::get_cover_register(&mut cover);
     if result == 0 {
@@ -1049,6 +1131,10 @@ fn cover_is_inserted() -> Result<bool, i32> {
     } else {
         Err(result)
     }
+}
+
+fn bs_needs_recovery(command: u32, read_result: i32) -> bool {
+    read_result != 0 && command == ReadCommand::ForBs.value()
 }
 
 fn recover_bs_read(
@@ -1060,7 +1146,7 @@ fn recover_bs_read(
     mut canceled: impl FnMut() -> bool,
     mut sleep: impl FnMut(),
 ) -> BsReadRecovery {
-    if read_result == 0 || command != ReadCommand::ForBs.value() {
+    if !bs_needs_recovery(command, read_result) {
         return BsReadRecovery::NotRequired;
     }
 
@@ -1334,33 +1420,28 @@ unsafe fn execute(request: Request) {
                     }
                 };
 
-                match recover_bs_read(
-                    if submitted_to_di { request.command } else { 0 },
-                    read_result,
-                    || {
-                        if is_gamecube() {
-                            gc_di_stop_motor()
-                        } else {
-                            di::stop_motor()
+                let command = if submitted_to_di { request.command } else { 0 };
+                let recovery = if is_gamecube() {
+                    if !bs_needs_recovery(command, read_result) {
+                        BsReadRecovery::NotRequired
+                    } else {
+                        match gc_stop_and_wait_for_cover_close(false) {
+                            0 => BsReadRecovery::CoverClosed,
+                            error => BsReadRecovery::Failed(error),
                         }
-                    },
-                    || {
-                        if is_gamecube() {
-                            gc_cover_is_inserted()
-                        } else {
-                            cover_is_inserted()
-                        }
-                    },
-                    || {
-                        if is_gamecube() {
-                            gc_wait_for_cover_close()
-                        } else {
-                            wait_for_cover_close()
-                        }
-                    },
-                    || false,
-                    || lwp::sleep_ticks(COVER_POLL_TICKS),
-                ) {
+                    }
+                } else {
+                    recover_bs_read(
+                        command,
+                        read_result,
+                        di::stop_motor,
+                        ios_cover_is_inserted,
+                        wait_for_cover_close,
+                        || false,
+                        || lwp::sleep_ticks(COVER_POLL_TICKS),
+                    )
+                };
+                match recovery {
                     BsReadRecovery::NotRequired => read_result,
                     BsReadRecovery::CoverClosed => {
                         fail_queued_requests_after_bs_cover_close();
@@ -2336,6 +2417,15 @@ mod tests {
                 (GC_DI_MAX_READ_SIZE, GC_DI_MAX_READ_SIZE),
             ]
         );
+    }
+
+    #[test]
+    fn gamecube_cover_irq_requires_mask_and_pending_and_rearms_on_open() {
+        for status in 0..6 {
+            assert_eq!(super::gc_cover_ack(status), None);
+        }
+        assert_eq!(super::gc_cover_ack(7), Some(6));
+        assert_eq!(super::gc_cover_ack(6), Some(4));
     }
 
     #[test]

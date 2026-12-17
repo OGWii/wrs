@@ -8,6 +8,7 @@ license.workspace = true
 ogc-cache = { path = "../../core/ogc-cache" }
 ogc-di = { path = "../../services/ogc-di" }
 ogc-ipc = { path = "../../core/ogc-ipc" }
+ogc-irq-sys = { path = "../../core/ogc-irq-sys" }
 ogc-lwp-sys = { path = "../../core/ogc-lwp-sys" }
 ogc-sys = { path = "../../abi/ogc-sys" }
 
