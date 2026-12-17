@@ -27,553 +27,101 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, compiler_fence};
 use ogc_cache::dc_flush_range;
 pub use ogc_gu::{GuVector, Mtx, Mtx33, Mtx44};
 pub use ogc_gx_sys::GxrModeObj;
+// Re-export existing GX constants; the raw GX crate owns their definitions.
+pub use ogc_gx_sys::{
+    GX_AF_NONE, GX_AF_SPEC, GX_AF_SPOT, GX_ALPHA_BUMP, GX_ALPHA_BUMPN, GX_ALPHA0, GX_ALPHA1,
+    GX_ALWAYS, GX_ANISO_1, GX_ANISO_2, GX_ANISO_4, GX_BL_DSTALPHA, GX_BL_DSTCLR, GX_BL_INVDSTALPHA,
+    GX_BL_INVDSTCLR, GX_BL_INVSRCALPHA, GX_BL_INVSRCCLR, GX_BL_ONE, GX_BL_SRCALPHA, GX_BL_SRCCLR,
+    GX_BL_ZERO, GX_BLEND, GX_BM_BLEND, GX_BM_LOGIC, GX_BM_NONE, GX_BM_SUBTRACT, GX_CA_A0, GX_CA_A1,
+    GX_CA_A2, GX_CA_APREV, GX_CA_KONST, GX_CA_RASA, GX_CA_TEXA, GX_CA_ZERO, GX_CC_A0, GX_CC_A1,
+    GX_CC_A2, GX_CC_APREV, GX_CC_C0, GX_CC_C1, GX_CC_C2, GX_CC_CPREV, GX_CC_HALF, GX_CC_KONST,
+    GX_CC_ONE, GX_CC_RASA, GX_CC_RASC, GX_CC_TEXA, GX_CC_TEXC, GX_CC_ZERO, GX_CH_ALPHA, GX_CH_BLUE,
+    GX_CH_GREEN, GX_CH_RED, GX_CLAMP_BOTTOM, GX_CLAMP_NONE, GX_CLAMP_TOP, GX_CLIP_DISABLE,
+    GX_CLIP_ENABLE, GX_CLR_RGB, GX_CLR_RGBA, GX_COLOR0, GX_COLOR0A0, GX_COLOR1, GX_COLOR1A1,
+    GX_COLORNULL, GX_COLORZERO, GX_COPY_INTLC_EVEN, GX_COPY_INTLC_ODD, GX_COPY_PROGRESSIVE,
+    GX_CS_DIVIDE_2, GX_CS_SCALE_1, GX_CS_SCALE_2, GX_CS_SCALE_4, GX_CTF_A8, GX_CTF_B8, GX_CTF_G8,
+    GX_CTF_GB8, GX_CTF_R4, GX_CTF_R8, GX_CTF_RA4, GX_CTF_RA8, GX_CTF_RG8, GX_CTF_YUVA8, GX_CTF_Z4,
+    GX_CTF_Z8L, GX_CTF_Z8M, GX_CTF_Z16L, GX_CULL_ALL, GX_CULL_BACK, GX_CULL_FRONT, GX_CULL_NONE,
+    GX_DA_GENTLE, GX_DA_MEDIUM, GX_DA_OFF, GX_DA_STEEP, GX_DECAL, GX_DF_CLAMP, GX_DF_NONE,
+    GX_DF_SIGNED, GX_DIRECT, GX_DISABLE, GX_DTTIDENTITY, GX_DTTMTX0, GX_ENABLE, GX_EQUAL, GX_F32,
+    GX_FALSE, GX_FIFO_HIWATERMARK, GX_FIFO_MINSIZE, GX_FIFO_OBJSIZE, GX_FOG_EXP, GX_FOG_EXP2,
+    GX_FOG_LIN, GX_FOG_NONE, GX_FOG_ORTHO_EXP, GX_FOG_ORTHO_EXP2, GX_FOG_ORTHO_LIN,
+    GX_FOG_ORTHO_REVEXP, GX_FOG_ORTHO_REVEXP2, GX_FOG_PERSP_EXP, GX_FOG_PERSP_EXP2,
+    GX_FOG_PERSP_LIN, GX_FOG_PERSP_REVEXP, GX_FOG_PERSP_REVEXP2, GX_FOG_REVEXP, GX_FOG_REVEXP2,
+    GX_GEQUAL, GX_GM_1_0, GX_GM_1_7, GX_GM_2_2, GX_GREATER, GX_IDENTITY, GX_INDEX8, GX_INDEX16,
+    GX_INDTEXSTAGE0, GX_INDTEXSTAGE1, GX_INDTEXSTAGE2, GX_INDTEXSTAGE3, GX_ITB_NONE, GX_ITB_S,
+    GX_ITB_ST, GX_ITB_STU, GX_ITB_SU, GX_ITB_T, GX_ITB_TU, GX_ITB_U, GX_ITBA_OFF, GX_ITBA_S,
+    GX_ITBA_T, GX_ITBA_U, GX_ITF_3, GX_ITF_4, GX_ITF_5, GX_ITF_8, GX_ITM_0, GX_ITM_1, GX_ITM_2,
+    GX_ITM_OFF, GX_ITM_S0, GX_ITM_S1, GX_ITM_S2, GX_ITM_T0, GX_ITM_T1, GX_ITM_T2, GX_ITS_1,
+    GX_ITS_2, GX_ITS_4, GX_ITS_8, GX_ITS_16, GX_ITS_32, GX_ITS_64, GX_ITS_128, GX_ITS_256,
+    GX_ITW_0, GX_ITW_16, GX_ITW_32, GX_ITW_64, GX_ITW_128, GX_ITW_256, GX_ITW_OFF, GX_LEQUAL,
+    GX_LESS, GX_LIGHT0, GX_LIGHT1, GX_LIGHT2, GX_LIGHT3, GX_LIGHT4, GX_LIGHT5, GX_LIGHT6,
+    GX_LIGHT7, GX_LIGHTARRAY, GX_LIGHTNULL, GX_LIN_MIP_LIN, GX_LIN_MIP_NEAR, GX_LINEAR, GX_LO_AND,
+    GX_LO_CLEAR, GX_LO_COPY, GX_LO_EQUIV, GX_LO_INV, GX_LO_INVAND, GX_LO_INVCOPY, GX_LO_INVOR,
+    GX_LO_NAND, GX_LO_NOOP, GX_LO_NOR, GX_LO_OR, GX_LO_REVAND, GX_LO_REVOR, GX_LO_SET, GX_LO_XOR,
+    GX_MAX_ANISOTROPY, GX_MAX_TEVSTAGE, GX_MAX_TEXMAP, GX_MAX_VTXATTRFMT_LISTSIZE,
+    GX_MAX_VTXDESC_LISTSIZE, GX_MAXCOORD, GX_MAXLIGHT, GX_MAXVTXFMT, GX_MODULATE,
+    GX_MT_DL_SAVE_CTX, GX_MT_NULL, GX_MT_XF_FLUSH, GX_MTX2X4, GX_MTX3X4, GX_NEAR, GX_NEAR_MIP_LIN,
+    GX_NEAR_MIP_NEAR, GX_NEQUAL, GX_NEVER, GX_NONE, GX_NRM_NBT, GX_NRM_NBT3, GX_NRM_XYZ,
+    GX_NRMMTXARRAY, GX_ORTHOGRAPHIC, GX_PASSCLR, GX_PERF0_AVG_QUAD_CNT, GX_PERF0_CLIP_CLKS,
+    GX_PERF0_CLIP_RATIO, GX_PERF0_CLIP_VTX, GX_PERF0_CLOCKS, GX_PERF0_NONE, GX_PERF0_QUAD_0CVG,
+    GX_PERF0_QUAD_1CVG, GX_PERF0_QUAD_2CVG, GX_PERF0_QUAD_3CVG, GX_PERF0_QUAD_4CVG,
+    GX_PERF0_QUAD_NON0CVG, GX_PERF0_TRIANGLES, GX_PERF0_TRIANGLES_0CLR, GX_PERF0_TRIANGLES_0TEX,
+    GX_PERF0_TRIANGLES_1CLR, GX_PERF0_TRIANGLES_1TEX, GX_PERF0_TRIANGLES_2CLR,
+    GX_PERF0_TRIANGLES_2TEX, GX_PERF0_TRIANGLES_3TEX, GX_PERF0_TRIANGLES_4TEX,
+    GX_PERF0_TRIANGLES_5TEX, GX_PERF0_TRIANGLES_6TEX, GX_PERF0_TRIANGLES_7TEX,
+    GX_PERF0_TRIANGLES_8TEX, GX_PERF0_TRIANGLES_CULLED, GX_PERF0_TRIANGLES_PASSED,
+    GX_PERF0_TRIANGLES_SCISSORED, GX_PERF0_VERTICES, GX_PERF0_XF_BOT_CLKS, GX_PERF0_XF_LIT_CLKS,
+    GX_PERF0_XF_REGLD_CLKS, GX_PERF0_XF_REGRD_CLKS, GX_PERF0_XF_WAIT_IN, GX_PERF0_XF_WAIT_OUT,
+    GX_PERF0_XF_XFRM_CLKS, GX_PERF1_CALL_REQ, GX_PERF1_CLOCKS, GX_PERF1_CP_ALL_REQ,
+    GX_PERF1_FIFO_REQ, GX_PERF1_NONE, GX_PERF1_TC_CHECK1_2, GX_PERF1_TC_CHECK3_4,
+    GX_PERF1_TC_CHECK5_6, GX_PERF1_TC_CHECK7_8, GX_PERF1_TC_MISS, GX_PERF1_TEXELS,
+    GX_PERF1_TX_IDLE, GX_PERF1_TX_MEMSTALL, GX_PERF1_TX_REGS, GX_PERF1_VC_ALL_STALLS,
+    GX_PERF1_VC_ELEMQ_FULL, GX_PERF1_VC_MEMREQ_FULL, GX_PERF1_VC_MISS_REQ, GX_PERF1_VC_MISSQ_FULL,
+    GX_PERF1_VC_MISSREP_FULL, GX_PERF1_VC_STATUS7, GX_PERF1_VC_STREAMBUF_LOW, GX_PERF1_VERTICES,
+    GX_PERSPECTIVE, GX_PF_RGB8_Z24, GX_PF_RGB565_Z16, GX_PF_RGBA6_Z24, GX_PF_U8, GX_PF_V8,
+    GX_PF_Y8, GX_PF_YUV420, GX_PF_Z24, GX_PNMTX0, GX_POS_XY, GX_POS_XYZ, GX_POSMTXARRAY,
+    GX_READ_00, GX_READ_FF, GX_READ_NONE, GX_REPLACE, GX_RGB8, GX_RGB565, GX_RGBA4, GX_RGBA6,
+    GX_RGBA8, GX_RGBX8, GX_S8, GX_S16, GX_SP_COS, GX_SP_COS2, GX_SP_FLAT, GX_SP_OFF, GX_SP_RING1,
+    GX_SP_RING2, GX_SP_SHARP, GX_SRC_REG, GX_SRC_VTX, GX_TB_ADDHALF, GX_TB_SUBHALF, GX_TB_ZERO,
+    GX_TEV_ADD, GX_TEV_COMP_A8_EQ, GX_TEV_COMP_A8_GT, GX_TEV_COMP_BGR24_EQ, GX_TEV_COMP_BGR24_GT,
+    GX_TEV_COMP_GR16_EQ, GX_TEV_COMP_GR16_GT, GX_TEV_COMP_R8_EQ, GX_TEV_COMP_R8_GT,
+    GX_TEV_COMP_RGB8_EQ, GX_TEV_COMP_RGB8_GT, GX_TEV_SUB, GX_TEV_SWAP0, GX_TEV_SWAP1, GX_TEV_SWAP2,
+    GX_TEV_SWAP3, GX_TEVPREV, GX_TEVREG0, GX_TEVREG1, GX_TEVREG2, GX_TEVSTAGE0, GX_TEVSTAGE1,
+    GX_TEVSTAGE2, GX_TEVSTAGE3, GX_TEVSTAGE4, GX_TEVSTAGE5, GX_TEVSTAGE6, GX_TEVSTAGE7,
+    GX_TEVSTAGE8, GX_TEVSTAGE9, GX_TEVSTAGE10, GX_TEVSTAGE11, GX_TEVSTAGE12, GX_TEVSTAGE13,
+    GX_TEVSTAGE14, GX_TEVSTAGE15, GX_TEX_S, GX_TEX_ST, GX_TEXCACHE_32K, GX_TEXCACHE_128K,
+    GX_TEXCACHE_512K, GX_TEXCACHE_NONE, GX_TEXCOORD0, GX_TEXCOORD1, GX_TEXCOORD2, GX_TEXCOORD3,
+    GX_TEXCOORD4, GX_TEXCOORD5, GX_TEXCOORD6, GX_TEXCOORD7, GX_TEXCOORDNULL, GX_TEXMAP_DISABLE,
+    GX_TEXMAP_NULL, GX_TEXMAP0, GX_TEXMAP1, GX_TEXMAP2, GX_TEXMAP3, GX_TEXMAP4, GX_TEXMAP5,
+    GX_TEXMAP6, GX_TEXMAP7, GX_TEXMTXARRAY, GX_TF_A8, GX_TF_CI4, GX_TF_CI8, GX_TF_CI14, GX_TF_CMPR,
+    GX_TF_I4, GX_TF_I8, GX_TF_IA4, GX_TF_IA8, GX_TF_RGB5A3, GX_TF_RGB565, GX_TF_RGBA8, GX_TF_Z8,
+    GX_TF_Z16, GX_TF_Z24X8, GX_TG_BINRM, GX_TG_BUMP0, GX_TG_BUMP1, GX_TG_BUMP2, GX_TG_BUMP3,
+    GX_TG_BUMP4, GX_TG_BUMP5, GX_TG_BUMP6, GX_TG_BUMP7, GX_TG_COLOR0, GX_TG_COLOR1, GX_TG_MTX2X4,
+    GX_TG_MTX3X4, GX_TG_NRM, GX_TG_POS, GX_TG_SRTG, GX_TG_TANGENT, GX_TG_TEX0, GX_TG_TEX1,
+    GX_TG_TEX2, GX_TG_TEX3, GX_TG_TEX4, GX_TG_TEX5, GX_TG_TEX6, GX_TG_TEX7, GX_TG_TEXCOORD0,
+    GX_TG_TEXCOORD1, GX_TG_TEXCOORD2, GX_TG_TEXCOORD3, GX_TG_TEXCOORD4, GX_TG_TEXCOORD5,
+    GX_TG_TEXCOORD6, GX_TL_IA8, GX_TL_RGB5A3, GX_TL_RGB565, GX_TLUT_16, GX_TLUT_32, GX_TLUT_64,
+    GX_TLUT_128, GX_TLUT_256, GX_TLUT_512, GX_TLUT_1024, GX_TLUT_2048, GX_TO_ZERO, GX_TRUE, GX_U8,
+    GX_U16, GX_VA_CLR0, GX_VA_CLR1, GX_VA_MAXATTR, GX_VA_NBT, GX_VA_NRM, GX_VA_NULL, GX_VA_POS,
+    GX_VA_PTNMTXIDX, GX_VA_TEX0, GX_VA_TEX0MTXIDX, GX_VA_TEX1, GX_VA_TEX1MTXIDX, GX_VA_TEX2,
+    GX_VA_TEX2MTXIDX, GX_VA_TEX3, GX_VA_TEX3MTXIDX, GX_VA_TEX4, GX_VA_TEX4MTXIDX, GX_VA_TEX5,
+    GX_VA_TEX5MTXIDX, GX_VA_TEX6, GX_VA_TEX6MTXIDX, GX_VA_TEX7, GX_VA_TEX7MTXIDX, GX_VTXFMT0,
+    GX_VTXFMT1, GX_VTXFMT2, GX_VTXFMT3, GX_VTXFMT4, GX_VTXFMT5, GX_VTXFMT6, GX_VTXFMT7,
+    GX_XF_FLUSH_NONE, GX_XF_FLUSH_SAFE, GX_ZC_FAR, GX_ZC_LINEAR, GX_ZC_MID, GX_ZC_NEAR, GX_ZT_ADD,
+    GX_ZT_DISABLE, GX_ZT_REPLACE,
+};
+// GX primitive opcodes occupy bits 3..6 of the byte written to the GP FIFO.
+// The low three bits select the vertex format.
+pub use ogc_gx_sys::{
+    GX_LINES, GX_LINESTRIP, GX_POINTS, GX_QUADS, GX_TRIANGLEFAN, GX_TRIANGLES, GX_TRIANGLESTRIP,
+};
 use ogc_sysbase::DeviceFile;
 #[cfg(not(gamecube))]
 use ogc_system::{get_arena2_hi, get_arena2_lo, set_arena2_lo};
 
-pub const GX_FALSE: u8 = 0;
-pub const GX_TRUE: u8 = 1;
-pub const GX_DISABLE: u8 = 0;
-pub const GX_ENABLE: u8 = 1;
-pub const GX_CLIP_DISABLE: u8 = 1;
-pub const GX_CLIP_ENABLE: u8 = 0;
-pub const GX_FIFO_MINSIZE: u32 = 64 * 1024;
 pub const GX_FIFO_DEFAULT_SIZE: u32 = 256 * 1024;
 pub const GX_FIFO_MAXSIZE: u32 = 1024 * 1024;
-pub const GX_FIFO_HIWATERMARK: u32 = 16 * 1024;
-pub const GX_FIFO_OBJSIZE: u32 = 128;
-pub const GX_PERSPECTIVE: u8 = 0;
-pub const GX_ORTHOGRAPHIC: u8 = 1;
-
-pub const GX_FOG_NONE: u8 = 0;
-pub const GX_FOG_PERSP_LIN: u8 = 2;
-pub const GX_FOG_PERSP_EXP: u8 = 4;
-pub const GX_FOG_PERSP_EXP2: u8 = 5;
-pub const GX_FOG_PERSP_REVEXP: u8 = 6;
-pub const GX_FOG_PERSP_REVEXP2: u8 = 7;
-pub const GX_FOG_ORTHO_LIN: u8 = 10;
-pub const GX_FOG_ORTHO_EXP: u8 = 12;
-pub const GX_FOG_ORTHO_EXP2: u8 = 13;
-pub const GX_FOG_ORTHO_REVEXP: u8 = 14;
-pub const GX_FOG_ORTHO_REVEXP2: u8 = 15;
-pub const GX_FOG_LIN: u8 = GX_FOG_PERSP_LIN;
-pub const GX_FOG_EXP: u8 = GX_FOG_PERSP_EXP;
-pub const GX_FOG_EXP2: u8 = GX_FOG_PERSP_EXP2;
-pub const GX_FOG_REVEXP: u8 = GX_FOG_PERSP_REVEXP;
-pub const GX_FOG_REVEXP2: u8 = GX_FOG_PERSP_REVEXP2;
-// GX primitive opcodes occupy bits 3..6 of the byte written to the GP FIFO.
-// The low three bits select the vertex format.
-pub const GX_QUADS: u8 = 0x80;
-pub const GX_TRIANGLES: u8 = 0x90;
-pub const GX_TRIANGLESTRIP: u8 = 0x98;
-pub const GX_TRIANGLEFAN: u8 = 0xA0;
-pub const GX_LINES: u8 = 0xA8;
-pub const GX_LINESTRIP: u8 = 0xB0;
-pub const GX_POINTS: u8 = 0xB8;
-pub const GX_VTXFMT0: u8 = 0;
-pub const GX_VTXFMT1: u8 = 1;
-pub const GX_VTXFMT2: u8 = 2;
-pub const GX_VTXFMT3: u8 = 3;
-pub const GX_VTXFMT4: u8 = 4;
-pub const GX_VTXFMT5: u8 = 5;
-pub const GX_VTXFMT6: u8 = 6;
-pub const GX_VTXFMT7: u8 = 7;
-pub const GX_MAXVTXFMT: u8 = 8;
-
-pub const GX_NONE: u8 = 0;
-pub const GX_DIRECT: u8 = 1;
-pub const GX_INDEX8: u8 = 2;
-pub const GX_INDEX16: u8 = 3;
-pub const GX_U8: u32 = 0;
-pub const GX_S8: u32 = 1;
-pub const GX_U16: u32 = 2;
-pub const GX_S16: u32 = 3;
-pub const GX_F32: u32 = 4;
-pub const GX_RGB565: u32 = 0;
-pub const GX_RGB8: u32 = 1;
-pub const GX_RGBX8: u32 = 2;
-pub const GX_RGBA4: u32 = 3;
-pub const GX_RGBA6: u32 = 4;
-pub const GX_RGBA8: u32 = 5;
-pub const GX_POS_XY: u32 = 0;
-pub const GX_POS_XYZ: u32 = 1;
-pub const GX_NRM_XYZ: u32 = 0;
-pub const GX_NRM_NBT: u32 = 1;
-pub const GX_NRM_NBT3: u32 = 2;
-pub const GX_CLR_RGB: u32 = 0;
-pub const GX_CLR_RGBA: u32 = 1;
-pub const GX_TEX_S: u32 = 0;
-pub const GX_TEX_ST: u32 = 1;
-pub const GX_VA_PTNMTXIDX: u8 = 0;
-pub const GX_VA_TEX0MTXIDX: u8 = 1;
-pub const GX_VA_TEX1MTXIDX: u8 = 2;
-pub const GX_VA_TEX2MTXIDX: u8 = 3;
-pub const GX_VA_TEX3MTXIDX: u8 = 4;
-pub const GX_VA_TEX4MTXIDX: u8 = 5;
-pub const GX_VA_TEX5MTXIDX: u8 = 6;
-pub const GX_VA_TEX6MTXIDX: u8 = 7;
-pub const GX_VA_TEX7MTXIDX: u8 = 8;
-pub const GX_VA_POS: u8 = 9;
-pub const GX_VA_NRM: u8 = 10;
-pub const GX_VA_CLR0: u8 = 11;
-pub const GX_VA_CLR1: u8 = 12;
-pub const GX_VA_TEX0: u8 = 13;
-pub const GX_VA_TEX1: u8 = 14;
-pub const GX_VA_TEX2: u8 = 15;
-pub const GX_VA_TEX3: u8 = 16;
-pub const GX_VA_TEX4: u8 = 17;
-pub const GX_VA_TEX5: u8 = 18;
-pub const GX_VA_TEX6: u8 = 19;
-pub const GX_VA_TEX7: u8 = 20;
-pub const GX_POSMTXARRAY: u8 = 21;
-pub const GX_NRMMTXARRAY: u8 = 22;
-pub const GX_TEXMTXARRAY: u8 = 23;
-pub const GX_LIGHTARRAY: u8 = 24;
-pub const GX_VA_NBT: u8 = 25;
-pub const GX_VA_MAXATTR: u8 = 26;
-pub const GX_VA_NULL: u8 = 0xff;
-pub const GX_MAX_VTXDESC_LISTSIZE: usize = GX_VA_MAXATTR as usize + 1;
-pub const GX_MAX_VTXATTRFMT_LISTSIZE: usize = GX_VA_MAXATTR as usize + 1;
-pub const GX_MT_NULL: u8 = 0;
-pub const GX_MT_XF_FLUSH: u8 = 1;
-pub const GX_MT_DL_SAVE_CTX: u8 = 2;
-
-pub const GX_PERF0_VERTICES: u32 = 0;
-pub const GX_PERF0_CLIP_VTX: u32 = 1;
-pub const GX_PERF0_CLIP_CLKS: u32 = 2;
-pub const GX_PERF0_XF_WAIT_IN: u32 = 3;
-pub const GX_PERF0_XF_WAIT_OUT: u32 = 4;
-pub const GX_PERF0_XF_XFRM_CLKS: u32 = 5;
-pub const GX_PERF0_XF_LIT_CLKS: u32 = 6;
-pub const GX_PERF0_XF_BOT_CLKS: u32 = 7;
-pub const GX_PERF0_XF_REGLD_CLKS: u32 = 8;
-pub const GX_PERF0_XF_REGRD_CLKS: u32 = 9;
-pub const GX_PERF0_CLIP_RATIO: u32 = 10;
-pub const GX_PERF0_TRIANGLES: u32 = 11;
-pub const GX_PERF0_TRIANGLES_CULLED: u32 = 12;
-pub const GX_PERF0_TRIANGLES_PASSED: u32 = 13;
-pub const GX_PERF0_TRIANGLES_SCISSORED: u32 = 14;
-pub const GX_PERF0_TRIANGLES_0TEX: u32 = 15;
-pub const GX_PERF0_TRIANGLES_1TEX: u32 = 16;
-pub const GX_PERF0_TRIANGLES_2TEX: u32 = 17;
-pub const GX_PERF0_TRIANGLES_3TEX: u32 = 18;
-pub const GX_PERF0_TRIANGLES_4TEX: u32 = 19;
-pub const GX_PERF0_TRIANGLES_5TEX: u32 = 20;
-pub const GX_PERF0_TRIANGLES_6TEX: u32 = 21;
-pub const GX_PERF0_TRIANGLES_7TEX: u32 = 22;
-pub const GX_PERF0_TRIANGLES_8TEX: u32 = 23;
-pub const GX_PERF0_TRIANGLES_0CLR: u32 = 24;
-pub const GX_PERF0_TRIANGLES_1CLR: u32 = 25;
-pub const GX_PERF0_TRIANGLES_2CLR: u32 = 26;
-pub const GX_PERF0_QUAD_0CVG: u32 = 27;
-pub const GX_PERF0_QUAD_NON0CVG: u32 = 28;
-pub const GX_PERF0_QUAD_1CVG: u32 = 29;
-pub const GX_PERF0_QUAD_2CVG: u32 = 30;
-pub const GX_PERF0_QUAD_3CVG: u32 = 31;
-pub const GX_PERF0_QUAD_4CVG: u32 = 32;
-pub const GX_PERF0_AVG_QUAD_CNT: u32 = 33;
-pub const GX_PERF0_CLOCKS: u32 = 34;
-pub const GX_PERF0_NONE: u32 = 35;
-pub const GX_PERF1_TEXELS: u32 = 0;
-pub const GX_PERF1_TX_IDLE: u32 = 1;
-pub const GX_PERF1_TX_REGS: u32 = 2;
-pub const GX_PERF1_TX_MEMSTALL: u32 = 3;
-pub const GX_PERF1_TC_CHECK1_2: u32 = 4;
-pub const GX_PERF1_TC_CHECK3_4: u32 = 5;
-pub const GX_PERF1_TC_CHECK5_6: u32 = 6;
-pub const GX_PERF1_TC_CHECK7_8: u32 = 7;
-pub const GX_PERF1_TC_MISS: u32 = 8;
-pub const GX_PERF1_VC_ELEMQ_FULL: u32 = 9;
-pub const GX_PERF1_VC_MISSQ_FULL: u32 = 10;
-pub const GX_PERF1_VC_MEMREQ_FULL: u32 = 11;
-pub const GX_PERF1_VC_STATUS7: u32 = 12;
-pub const GX_PERF1_VC_MISSREP_FULL: u32 = 13;
-pub const GX_PERF1_VC_STREAMBUF_LOW: u32 = 14;
-pub const GX_PERF1_VC_ALL_STALLS: u32 = 15;
-pub const GX_PERF1_VERTICES: u32 = 16;
-pub const GX_PERF1_FIFO_REQ: u32 = 17;
-pub const GX_PERF1_CALL_REQ: u32 = 18;
-pub const GX_PERF1_VC_MISS_REQ: u32 = 19;
-pub const GX_PERF1_CP_ALL_REQ: u32 = 20;
-pub const GX_PERF1_CLOCKS: u32 = 21;
-pub const GX_PERF1_NONE: u32 = 22;
-pub const GX_XF_FLUSH_NONE: u8 = 0;
-pub const GX_XF_FLUSH_SAFE: u8 = 1;
-pub const GX_PNMTX0: u32 = 0;
-pub const GX_IDENTITY: u32 = 60;
-pub const GX_TO_ZERO: u8 = 0;
-
-pub const GX_MTX3X4: u8 = 0;
-pub const GX_MTX2X4: u8 = 1;
-pub const GX_NEAR: u8 = 0;
-pub const GX_LINEAR: u8 = 1;
-pub const GX_NEAR_MIP_NEAR: u8 = 2;
-pub const GX_LIN_MIP_NEAR: u8 = 3;
-pub const GX_NEAR_MIP_LIN: u8 = 4;
-pub const GX_LIN_MIP_LIN: u8 = 5;
-pub const GX_ANISO_1: u8 = 0;
-pub const GX_ANISO_2: u8 = 1;
-pub const GX_ANISO_4: u8 = 2;
-pub const GX_MAX_ANISOTROPY: u8 = 3;
-pub const GX_TEXCACHE_32K: u8 = 0;
-pub const GX_TEXCACHE_128K: u8 = 1;
-pub const GX_TEXCACHE_512K: u8 = 2;
-pub const GX_TEXCACHE_NONE: u8 = 3;
-pub const GX_TF_I4: u8 = 0x0;
-pub const GX_TF_I8: u8 = 0x1;
-pub const GX_TF_IA4: u8 = 0x2;
-pub const GX_TF_IA8: u8 = 0x3;
-pub const GX_TF_RGB565: u8 = 0x4;
-pub const GX_TF_RGB5A3: u8 = 0x5;
-pub const GX_TF_RGBA8: u8 = 0x6;
-pub const GX_TF_CI4: u8 = 0x8;
-pub const GX_TF_CI8: u8 = 0x9;
-pub const GX_TF_CI14: u8 = 0xA;
-pub const GX_TF_CMPR: u8 = 0xE;
-pub const GX_TF_A8: u8 = 0x27;
-pub const GX_TL_IA8: u8 = 0x00;
-pub const GX_TL_RGB565: u8 = 0x01;
-pub const GX_TL_RGB5A3: u8 = 0x02;
-pub const GX_CTF_R4: u8 = 0x20;
-pub const GX_CTF_RA4: u8 = 0x22;
-pub const GX_CTF_RA8: u8 = 0x23;
-pub const GX_CTF_YUVA8: u8 = 0x26;
-pub const GX_CTF_A8: u8 = 0x27;
-pub const GX_CTF_R8: u8 = 0x28;
-pub const GX_CTF_G8: u8 = 0x29;
-pub const GX_CTF_B8: u8 = 0x2A;
-pub const GX_CTF_RG8: u8 = 0x2B;
-pub const GX_CTF_GB8: u8 = 0x2C;
-pub const GX_TF_Z8: u8 = 0x11;
-pub const GX_TF_Z16: u8 = 0x13;
-pub const GX_TF_Z24X8: u8 = 0x16;
-pub const GX_CTF_Z4: u8 = 0x30;
-pub const GX_CTF_Z8M: u8 = 0x39;
-pub const GX_CTF_Z8L: u8 = 0x3A;
-pub const GX_CTF_Z16L: u8 = 0x3C;
-pub const GX_TLUT_16: u16 = 1;
-pub const GX_TLUT_32: u16 = 2;
-pub const GX_TLUT_64: u16 = 4;
-pub const GX_TLUT_128: u16 = 8;
-pub const GX_TLUT_256: u16 = 16;
-pub const GX_TLUT_512: u16 = 32;
-pub const GX_TLUT_1024: u16 = 64;
-pub const GX_TLUT_2048: u16 = 128;
-pub const GX_LIGHT0: u16 = 0x001;
-pub const GX_LIGHT1: u16 = 0x002;
-pub const GX_LIGHT2: u16 = 0x004;
-pub const GX_LIGHT3: u16 = 0x008;
-pub const GX_LIGHT4: u16 = 0x010;
-pub const GX_LIGHT5: u16 = 0x020;
-pub const GX_LIGHT6: u16 = 0x040;
-pub const GX_LIGHT7: u16 = 0x080;
-pub const GX_MAXLIGHT: u16 = 0x100;
-pub const GX_LIGHTNULL: u16 = 0x000;
-
-pub const GX_NEVER: u8 = 0;
-pub const GX_LESS: u8 = 1;
-pub const GX_EQUAL: u8 = 2;
-pub const GX_LEQUAL: u8 = 3;
-pub const GX_GREATER: u8 = 4;
-pub const GX_NEQUAL: u8 = 5;
-pub const GX_GEQUAL: u8 = 6;
-pub const GX_ALWAYS: u8 = 7;
-
-pub const GX_READ_00: u8 = 0;
-pub const GX_READ_FF: u8 = 1;
-pub const GX_READ_NONE: u8 = 2;
-
-pub const GX_BM_NONE: u8 = 0;
-pub const GX_BM_BLEND: u8 = 1;
-pub const GX_BM_LOGIC: u8 = 2;
-pub const GX_BM_SUBTRACT: u8 = 3;
-
-pub const GX_BL_ZERO: u8 = 0;
-pub const GX_BL_ONE: u8 = 1;
-pub const GX_BL_SRCCLR: u8 = 2;
-pub const GX_BL_INVSRCCLR: u8 = 3;
-pub const GX_BL_SRCALPHA: u8 = 4;
-pub const GX_BL_INVSRCALPHA: u8 = 5;
-pub const GX_BL_DSTALPHA: u8 = 6;
-pub const GX_BL_INVDSTALPHA: u8 = 7;
-pub const GX_BL_DSTCLR: u8 = GX_BL_SRCCLR;
-pub const GX_BL_INVDSTCLR: u8 = GX_BL_INVSRCCLR;
-
-pub const GX_LO_CLEAR: u8 = 0;
-pub const GX_LO_AND: u8 = 1;
-pub const GX_LO_REVAND: u8 = 2;
-pub const GX_LO_COPY: u8 = 3;
-pub const GX_LO_INVAND: u8 = 4;
-pub const GX_LO_NOOP: u8 = 5;
-pub const GX_LO_XOR: u8 = 6;
-pub const GX_LO_OR: u8 = 7;
-pub const GX_LO_NOR: u8 = 8;
-pub const GX_LO_EQUIV: u8 = 9;
-pub const GX_LO_INV: u8 = 10;
-pub const GX_LO_REVOR: u8 = 11;
-pub const GX_LO_INVCOPY: u8 = 12;
-pub const GX_LO_INVOR: u8 = 13;
-pub const GX_LO_NAND: u8 = 14;
-pub const GX_LO_SET: u8 = 15;
-
-pub const GX_CULL_NONE: u8 = 0;
-pub const GX_CULL_FRONT: u8 = 1;
-pub const GX_CULL_BACK: u8 = 2;
-pub const GX_CULL_ALL: u8 = 3;
-
-pub const GX_PF_RGB8_Z24: u8 = 0;
-pub const GX_PF_RGBA6_Z24: u8 = 1;
-pub const GX_PF_RGB565_Z16: u8 = 2;
-pub const GX_PF_Z24: u8 = 3;
-pub const GX_PF_Y8: u8 = 4;
-pub const GX_PF_U8: u8 = 5;
-pub const GX_PF_V8: u8 = 6;
-pub const GX_PF_YUV420: u8 = 7;
-
-pub const GX_CLAMP_NONE: u8 = 0;
-pub const GX_CLAMP_TOP: u8 = 1;
-pub const GX_CLAMP_BOTTOM: u8 = 2;
-
-pub const GX_GM_1_0: u8 = 0;
-pub const GX_GM_1_7: u8 = 1;
-pub const GX_GM_2_2: u8 = 2;
-
-pub const GX_COPY_PROGRESSIVE: u8 = 0;
-pub const GX_COPY_INTLC_EVEN: u8 = 2;
-pub const GX_COPY_INTLC_ODD: u8 = 3;
-
-pub const GX_ZC_LINEAR: u8 = 0;
-pub const GX_ZC_NEAR: u8 = 1;
-pub const GX_ZC_MID: u8 = 2;
-pub const GX_ZC_FAR: u8 = 3;
-
-pub const GX_SRC_REG: u8 = 0;
-pub const GX_SRC_VTX: u8 = 1;
-
-pub const GX_DF_NONE: u8 = 0;
-pub const GX_DF_SIGNED: u8 = 1;
-pub const GX_DF_CLAMP: u8 = 2;
-
-pub const GX_AF_SPEC: u8 = 0;
-pub const GX_AF_SPOT: u8 = 1;
-pub const GX_AF_NONE: u8 = 2;
-
-pub const GX_COLOR0: u8 = 0;
-pub const GX_COLOR1: u8 = 1;
-pub const GX_ALPHA0: u8 = 2;
-pub const GX_ALPHA1: u8 = 3;
-pub const GX_COLOR0A0: u8 = 4;
-pub const GX_COLOR1A1: u8 = 5;
-pub const GX_COLORZERO: u8 = 6;
-pub const GX_ALPHA_BUMP: u8 = 7;
-pub const GX_ALPHA_BUMPN: u8 = 8;
-pub const GX_COLORNULL: u8 = 0xff;
-
-pub const GX_MODULATE: u8 = 0;
-pub const GX_DECAL: u8 = 1;
-pub const GX_BLEND: u8 = 2;
-pub const GX_REPLACE: u8 = 3;
-pub const GX_PASSCLR: u8 = 4;
-
-pub const GX_CC_CPREV: u8 = 0;
-pub const GX_CC_APREV: u8 = 1;
-pub const GX_CC_C0: u8 = 2;
-pub const GX_CC_A0: u8 = 3;
-pub const GX_CC_C1: u8 = 4;
-pub const GX_CC_A1: u8 = 5;
-pub const GX_CC_C2: u8 = 6;
-pub const GX_CC_A2: u8 = 7;
-pub const GX_CC_TEXC: u8 = 8;
-pub const GX_CC_TEXA: u8 = 9;
-pub const GX_CC_RASC: u8 = 10;
-pub const GX_CC_RASA: u8 = 11;
-pub const GX_CC_ONE: u8 = 12;
-pub const GX_CC_HALF: u8 = 13;
-pub const GX_CC_KONST: u8 = 14;
-pub const GX_CC_ZERO: u8 = 15;
-
-pub const GX_CA_APREV: u8 = 0;
-pub const GX_CA_A0: u8 = 1;
-pub const GX_CA_A1: u8 = 2;
-pub const GX_CA_A2: u8 = 3;
-pub const GX_CA_TEXA: u8 = 4;
-pub const GX_CA_RASA: u8 = 5;
-pub const GX_CA_KONST: u8 = 6;
-pub const GX_CA_ZERO: u8 = 7;
-
-pub const GX_TEVSTAGE0: u8 = 0;
-pub const GX_TEVSTAGE1: u8 = 1;
-pub const GX_TEVSTAGE2: u8 = 2;
-pub const GX_TEVSTAGE3: u8 = 3;
-pub const GX_TEVSTAGE4: u8 = 4;
-pub const GX_TEVSTAGE5: u8 = 5;
-pub const GX_TEVSTAGE6: u8 = 6;
-pub const GX_TEVSTAGE7: u8 = 7;
-pub const GX_TEVSTAGE8: u8 = 8;
-pub const GX_TEVSTAGE9: u8 = 9;
-pub const GX_TEVSTAGE10: u8 = 10;
-pub const GX_TEVSTAGE11: u8 = 11;
-pub const GX_TEVSTAGE12: u8 = 12;
-pub const GX_TEVSTAGE13: u8 = 13;
-pub const GX_TEVSTAGE14: u8 = 14;
-pub const GX_TEVSTAGE15: u8 = 15;
-pub const GX_MAX_TEVSTAGE: u8 = 16;
-
-pub const GX_TEV_ADD: u8 = 0;
-pub const GX_TEV_SUB: u8 = 1;
-pub const GX_TEV_COMP_R8_GT: u8 = 8;
-pub const GX_TEV_COMP_R8_EQ: u8 = 9;
-pub const GX_TEV_COMP_GR16_GT: u8 = 10;
-pub const GX_TEV_COMP_GR16_EQ: u8 = 11;
-pub const GX_TEV_COMP_BGR24_GT: u8 = 12;
-pub const GX_TEV_COMP_BGR24_EQ: u8 = 13;
-pub const GX_TEV_COMP_RGB8_GT: u8 = 14;
-pub const GX_TEV_COMP_RGB8_EQ: u8 = 15;
-pub const GX_TEV_COMP_A8_GT: u8 = GX_TEV_COMP_RGB8_GT;
-pub const GX_TEV_COMP_A8_EQ: u8 = GX_TEV_COMP_RGB8_EQ;
-
-pub const GX_TB_ZERO: u8 = 0;
-pub const GX_TB_ADDHALF: u8 = 1;
-pub const GX_TB_SUBHALF: u8 = 2;
-pub const GX_CS_SCALE_1: u8 = 0;
-pub const GX_CS_SCALE_2: u8 = 1;
-pub const GX_CS_SCALE_4: u8 = 2;
-pub const GX_CS_DIVIDE_2: u8 = 3;
-pub const GX_TEVPREV: u8 = 0;
-pub const GX_TEVREG0: u8 = 1;
-pub const GX_TEVREG1: u8 = 2;
-pub const GX_TEVREG2: u8 = 3;
-
-pub const GX_TEXMAP0: u32 = 0;
-pub const GX_TEXMAP1: u32 = 1;
-pub const GX_TEXMAP2: u32 = 2;
-pub const GX_TEXMAP3: u32 = 3;
-pub const GX_TEXMAP4: u32 = 4;
-pub const GX_TEXMAP5: u32 = 5;
-pub const GX_TEXMAP6: u32 = 6;
-pub const GX_TEXMAP7: u32 = 7;
-pub const GX_MAX_TEXMAP: u32 = 8;
-pub const GX_TEXMAP_NULL: u32 = 0xff;
-pub const GX_TEXMAP_DISABLE: u32 = 0x100;
-
-pub const GX_TEV_SWAP0: u8 = 0;
-pub const GX_TEV_SWAP1: u8 = 1;
-pub const GX_TEV_SWAP2: u8 = 2;
-pub const GX_TEV_SWAP3: u8 = 3;
-pub const GX_CH_RED: u8 = 0;
-pub const GX_CH_GREEN: u8 = 1;
-pub const GX_CH_BLUE: u8 = 2;
-pub const GX_CH_ALPHA: u8 = 3;
-
-pub const GX_TEXCOORD0: u16 = 0;
-pub const GX_TEXCOORD1: u16 = 1;
-pub const GX_TEXCOORD2: u16 = 2;
-pub const GX_TEXCOORD3: u16 = 3;
-pub const GX_TEXCOORD4: u16 = 4;
-pub const GX_TEXCOORD5: u16 = 5;
-pub const GX_TEXCOORD6: u16 = 6;
-pub const GX_TEXCOORD7: u16 = 7;
-pub const GX_MAXCOORD: u16 = 8;
-pub const GX_TEXCOORDNULL: u16 = 0xff;
-
-pub const GX_TG_MTX3X4: u32 = 0;
-pub const GX_TG_MTX2X4: u32 = 1;
-pub const GX_TG_BUMP0: u32 = 2;
-pub const GX_TG_BUMP1: u32 = 3;
-pub const GX_TG_BUMP2: u32 = 4;
-pub const GX_TG_BUMP3: u32 = 5;
-pub const GX_TG_BUMP4: u32 = 6;
-pub const GX_TG_BUMP5: u32 = 7;
-pub const GX_TG_BUMP6: u32 = 8;
-pub const GX_TG_BUMP7: u32 = 9;
-pub const GX_TG_SRTG: u32 = 10;
-pub const GX_TG_POS: u32 = 0;
-pub const GX_TG_NRM: u32 = 1;
-pub const GX_TG_BINRM: u32 = 2;
-pub const GX_TG_TANGENT: u32 = 3;
-pub const GX_TG_TEX0: u32 = 4;
-pub const GX_TG_TEX1: u32 = 5;
-pub const GX_TG_TEX2: u32 = 6;
-pub const GX_TG_TEX3: u32 = 7;
-pub const GX_TG_TEX4: u32 = 8;
-pub const GX_TG_TEX5: u32 = 9;
-pub const GX_TG_TEX6: u32 = 10;
-pub const GX_TG_TEX7: u32 = 11;
-pub const GX_TG_TEXCOORD0: u32 = 12;
-pub const GX_TG_TEXCOORD1: u32 = 13;
-pub const GX_TG_TEXCOORD2: u32 = 14;
-pub const GX_TG_TEXCOORD3: u32 = 15;
-pub const GX_TG_TEXCOORD4: u32 = 16;
-pub const GX_TG_TEXCOORD5: u32 = 17;
-pub const GX_TG_TEXCOORD6: u32 = 18;
-pub const GX_TG_COLOR0: u32 = 19;
-pub const GX_TG_COLOR1: u32 = 20;
-
-pub const GX_DTTMTX0: u32 = 64;
-pub const GX_DTTIDENTITY: u32 = 125;
-pub const GX_ZT_DISABLE: u8 = 0;
-pub const GX_ZT_ADD: u8 = 1;
-pub const GX_ZT_REPLACE: u8 = 2;
-
-pub const GX_INDTEXSTAGE0: u8 = 0;
-pub const GX_INDTEXSTAGE1: u8 = 1;
-pub const GX_INDTEXSTAGE2: u8 = 2;
-pub const GX_INDTEXSTAGE3: u8 = 3;
-pub const GX_ITF_8: u8 = 0;
-pub const GX_ITF_5: u8 = 1;
-pub const GX_ITF_4: u8 = 2;
-pub const GX_ITF_3: u8 = 3;
-pub const GX_ITB_NONE: u8 = 0;
-pub const GX_ITB_S: u8 = 1;
-pub const GX_ITB_T: u8 = 2;
-pub const GX_ITB_ST: u8 = 3;
-pub const GX_ITB_U: u8 = 4;
-pub const GX_ITB_SU: u8 = 5;
-pub const GX_ITB_TU: u8 = 6;
-pub const GX_ITB_STU: u8 = 7;
-pub const GX_ITM_OFF: u8 = 0;
-pub const GX_ITM_0: u8 = 1;
-pub const GX_ITM_1: u8 = 2;
-pub const GX_ITM_2: u8 = 3;
-pub const GX_ITM_S0: u8 = 5;
-pub const GX_ITM_S1: u8 = 6;
-pub const GX_ITM_S2: u8 = 7;
-pub const GX_ITM_T0: u8 = 9;
-pub const GX_ITM_T1: u8 = 10;
-pub const GX_ITM_T2: u8 = 11;
-pub const GX_ITW_OFF: u8 = 0;
-pub const GX_ITW_256: u8 = 1;
-pub const GX_ITW_128: u8 = 2;
-pub const GX_ITW_64: u8 = 3;
-pub const GX_ITW_32: u8 = 4;
-pub const GX_ITW_16: u8 = 5;
-pub const GX_ITW_0: u8 = 6;
-pub const GX_ITBA_OFF: u8 = 0;
-pub const GX_ITBA_S: u8 = 1;
-pub const GX_ITBA_T: u8 = 2;
-pub const GX_ITBA_U: u8 = 3;
-pub const GX_ITS_1: u8 = 0;
-pub const GX_ITS_2: u8 = 1;
-pub const GX_ITS_4: u8 = 2;
-pub const GX_ITS_8: u8 = 3;
-pub const GX_ITS_16: u8 = 4;
-pub const GX_ITS_32: u8 = 5;
-pub const GX_ITS_64: u8 = 6;
-pub const GX_ITS_128: u8 = 7;
-pub const GX_ITS_256: u8 = 8;
-
-pub const GX_DA_OFF: u8 = 0;
-pub const GX_DA_GENTLE: u8 = 1;
-pub const GX_DA_MEDIUM: u8 = 2;
-pub const GX_DA_STEEP: u8 = 3;
-
-pub const GX_SP_OFF: u8 = 0;
-pub const GX_SP_FLAT: u8 = 1;
-pub const GX_SP_COS: u8 = 2;
-pub const GX_SP_COS2: u8 = 3;
-pub const GX_SP_SHARP: u8 = 4;
-pub const GX_SP_RING1: u8 = 5;
-pub const GX_SP_RING2: u8 = 6;
 
 #[repr(C)]
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
