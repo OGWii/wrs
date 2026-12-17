@@ -207,3 +207,18 @@ these contracts was found. No runtime or hardware result is claimed.
   cannot select a replacement. Next: define the target validity and
   execution-context rules, then verify registration, clearing and a
   real replacement through the switch path.
+
+### Caller-backed mailbox implementation
+
+`tuxedo_sys::mailbox::KMailbox` borrows the caller's word storage
+and uses no allocation or per-mailbox scheduler slot. Like C
+`tuxedo/mailbox.c:8–67`, the try calls do not wait, and the receive
+call waits for an empty ring to become nonempty. The masked ring update
+and scheduler's atomic pending-count comparison prevent a missed wake.
+A send makes one waiting receiver runnable by effective priority,
+with FIFO ordering for equal priorities. Unlike the C wake path it
+does not force a cooperative preemption from a try send. Rust rechecks
+the actual ring after a wake, rejects empty/oversized backing storage
+and returns an error if a blocking wait is attempted in exception
+context or with interrupts disabled. The typed borrowing API does not
+export C struct layout or symbols. No physical hardware result is claimed.

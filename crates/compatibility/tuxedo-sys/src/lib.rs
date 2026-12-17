@@ -1466,3 +1466,5 @@ mod tests {
 
     unsafe extern "C" fn test_tick_callback(_: *mut KTickTask) {}
 }
+
+pub mod mailbox;

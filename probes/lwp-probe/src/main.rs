@@ -2592,6 +2592,24 @@ mod wii {
         logger.record("interrupt scratch preserved DSI vector", vector_preserved);
     }
 
+    fn probe_tuxedo_caller_mailbox(logger: &mut ProbeLogger) {
+        use tuxedo_sys::mailbox::KMailbox;
+        let mut storage = [0usize; 2];
+        let mailbox = KMailbox::new(&mut storage).expect("two caller-owned words");
+        logger.record(
+            "Caller-backed Tuxedo mailbox preserves FIFO, full, and wrap",
+            mailbox.try_recv().is_none()
+                && mailbox.try_send(0)
+                && mailbox.try_send(7)
+                && !mailbox.try_send(9)
+                && mailbox.recv() == Ok(0)
+                && mailbox.try_send(usize::MAX)
+                && mailbox.try_recv() == Some(7)
+                && mailbox.recv() == Ok(usize::MAX)
+                && mailbox.try_recv().is_none(),
+        );
+    }
+
     pub fn run() -> i32 {
         // `SYS_Init` calls LWP initialize before main. Drain the diagnostic
         // queue before this probe makes any call that can initialize LWP.
@@ -2619,6 +2637,7 @@ mod wii {
         run_interrupt_frame_integrity(&mut logger);
         run_switch_and_join(&mut logger);
         probe_priority_order(&mut logger);
+        probe_tuxedo_caller_mailbox(&mut logger);
         probe_priority_preemption(&mut logger);
         probe_irq_priority_nomination(&mut logger);
         probe_reschedule_rotation(&mut logger);
