@@ -69,6 +69,7 @@ pub use runtime::{
     timer_cancel, timer_start, timer_start_with_key, tls_create, tls_destroy, tls_get, tls_set,
     wake_external_by_mask, wake_external_by_value, wake_thread_with_token, yield_thread,
 };
+pub use runtime::{GAMECUBE_TICKS_PER_SECOND, NOMINAL_TIMEBASE_HZ};
 #[doc(hidden)]
 pub use runtime::{alarm_arm, alarm_create, alarm_disarm};
 

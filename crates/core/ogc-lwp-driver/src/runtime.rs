@@ -46,6 +46,14 @@ pub const MQ_ERROR_TOOMANY: i32 = -5;
 pub const MQ_MSG_BLOCK: u32 = 0;
 pub const MQ_MSG_NOBLOCK: u32 = 1;
 pub const TICKS_PER_SECOND: u64 = 60_750_000;
+pub const GAMECUBE_TICKS_PER_SECOND: u64 = 40_500_000;
+
+/// Nominal timebase frequency of the build target. Raw tick APIs do not convert.
+pub const NOMINAL_TIMEBASE_HZ: u64 = if cfg!(gamecube) {
+    GAMECUBE_TICKS_PER_SECOND
+} else {
+    TICKS_PER_SECOND
+};
 
 const THREAD_PAGE_SLOTS: usize = 32;
 const MAX_QUEUES: usize = 64;
@@ -3846,7 +3854,7 @@ fn normalize_timeslice_ticks(requested: u32, current: u64) -> u64 {
     match requested {
         0 => 0,
         1 if current != 0 => current,
-        1 => TICKS_PER_SECOND / 100,
+        1 => NOMINAL_TIMEBASE_HZ / 100,
         ticks => ticks as u64,
     }
 }
@@ -4215,7 +4223,8 @@ mod waiter_priority_tests {
     #[test]
     fn timeslice_request_one_keeps_the_active_interval_or_uses_ten_ms() {
         assert_eq!(normalize_timeslice_ticks(0, 0), 0);
-        assert_eq!(normalize_timeslice_ticks(1, 0), TICKS_PER_SECOND / 100);
+        let default_ticks = if cfg!(gamecube) { 405_000 } else { 607_500 };
+        assert_eq!(normalize_timeslice_ticks(1, 0), default_ticks);
         assert_eq!(normalize_timeslice_ticks(1, 1234), 1234);
         assert_eq!(normalize_timeslice_ticks(1234, 0), 1234);
     }

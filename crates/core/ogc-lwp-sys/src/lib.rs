@@ -83,8 +83,9 @@ unsafe fn relative_ticks(reltime: *const TimeSpec) -> Result<Option<u64>, i32> {
     let value = unsafe { *reltime };
     // C performs this conversion without validating timespec ranges. Signed
     // fields therefore follow the platform's unsigned conversion/wrap rules.
-    let seconds = (value.tv_sec as u64).wrapping_mul(TICKS_PER_SECOND);
-    let nanos = (value.tv_nsec as u64).wrapping_mul(TICKS_PER_SECOND) / 1_000_000_000;
+    let seconds = (value.tv_sec as u64).wrapping_mul(ogc_lwp_driver::NOMINAL_TIMEBASE_HZ);
+    let nanos =
+        (value.tv_nsec as u64).wrapping_mul(ogc_lwp_driver::NOMINAL_TIMEBASE_HZ) / 1_000_000_000;
     Ok(Some(seconds.wrapping_add(nanos)))
 }
 

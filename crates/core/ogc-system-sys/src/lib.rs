@@ -406,8 +406,6 @@ const POWER_CALLBACK_COOLDOWN_MS: u32 = 50;
 const TB_TICKS_PER_MILLISECOND: u32 = 60_750;
 #[cfg(target_arch = "powerpc")]
 const BOOT_TIME_ADDRESS: usize = 0x8000_30d8;
-#[cfg(target_arch = "powerpc")]
-const GAMECUBE_TICKS_PER_SECOND: u64 = 40_500_000;
 
 #[cfg(target_arch = "powerpc")]
 fn sys_millisecs_to_ticks(ms: u32) -> u32 {
@@ -623,7 +621,7 @@ fn set_boot_time() {
     };
     let bias = unsafe { sys_get_counter_bias() };
     let adjusted_seconds = u64::from(seconds.wrapping_add(bias));
-    set_system_time(adjusted_seconds * GAMECUBE_TICKS_PER_SECOND);
+    set_system_time(adjusted_seconds * ogc_lwp_driver::GAMECUBE_TICKS_PER_SECOND);
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -5766,10 +5764,7 @@ mod tests {
     }
 }
 
-#[cfg(gamecube)]
-const NOMINAL_TIMEBASE_HZ: u64 = GAMECUBE_TICKS_PER_SECOND;
-#[cfg(not(gamecube))]
-const NOMINAL_TIMEBASE_HZ: u64 = ogc_lwp_driver::TICKS_PER_SECOND;
+const NOMINAL_TIMEBASE_HZ: u64 = ogc_lwp_driver::NOMINAL_TIMEBASE_HZ;
 
 /// Busy-wait on the raw timebase for the requested microseconds.
 pub fn sys_busy_wait_us(micros: u32) {
