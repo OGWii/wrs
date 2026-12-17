@@ -1052,3 +1052,30 @@ both runs passed Off and independent age controls. The fixed probe passed
 all five. Host policy tests also cover the 300th tick, zero disable,
 activity resets, and once-only expiry. No controller, radio, or
 physical Wii was tested.
+
+## 2026-12-17: Default Nunchuk orientation on WPAD event delivery
+
+The pinned Wii C producer copies the live Nunchuk calibration into each
+queued report; it leaves Nunchuk orientation uncomputed under GEKKO
+(`635e9e02`, `wiiuse/nunchuk.c:37–61,145–155`;
+`wiiuse/wpad.c:620–625,713–721`). A data-bearing `WPAD_ReadEvent` starts
+from the preceding delivered orientation and updates the **report copy**
+of the filter accumulators. The live seed is the Remote calibration
+at attachment. Consecutive cold reports with a raw 45-degree angle
+each deliver 13.5 degrees; they do not accumulate toward 45
+(`wiiuse/wpad.c:475–513,579,1371–1385`; `wiiuse/dynamics.c:63–117,189–222`).
+
+Rust now uses separate retained Nunchuk orientation and packet-local
+calibration on its native Wii Remote path. It keeps the raw angles and
+joystick and g-force behavior. A null read or flush does not advance
+Nunchuk orientation. The state starts fresh when the remote slot is
+reused. Rust does not reinterpret another expansion's data as Nunchuk
+history.
+
+The focused synthetic headless Dolphin DOL fails on the baseline and passes
+on the candidate. It covers queued and interleaved fresh packets, a warm
+Remote seed at attachment, sign change, an out-of-bounds axis, null reads,
+flush, and slot reuse. The pinned C dynamics fixture passes seven cases.
+The registered Wii probe builds; it was not run. The test uses no adapter
+or physical Wii, and does not qualify expansion attach I/O, stock Wiiuse's
+private smoothing flag controls, or other expansion types.

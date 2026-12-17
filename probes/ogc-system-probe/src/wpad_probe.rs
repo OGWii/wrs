@@ -27,6 +27,10 @@ pub fn run(logger: &mut ProbeLogger) {
             "WPAD Remote smoothing advances when orientation is read",
             wpad::dolphin_orientation_smoothing_probe(),
         );
+        logger.record(
+            "WPAD Nunchuk preserves packet-local filter calibration",
+            wpad::dolphin_nunchuk_orientation_probe(),
+        );
         let (status, disconnect) = wpad::dolphin_live_callback_probe();
         logger.record(
             "WPAD public status callback completes once per valid reply",
