@@ -932,3 +932,36 @@ No runtime or hardware result is claimed.
   which crate owns the live contract. If required, check per-remote
   independence and active update order against C. Do not count this as a
   confirmed WPAD implementation gap until direct Wiiuse scope is settled.
+
+## 2026-12-17: Public status and disconnect callback delivery
+
+Source comparison: SDK `304b1d22`, pinned C
+`635e9e02878dbdc11a5077089e973df33a93fea5`. These are two open
+`wpad-sys` implementation gaps, distinct from the existing orientation
+and direct Wiiuse IR findings. No new runtime or hardware result is claimed.
+
+- **`WPAD_PadStatus` request completion callback.** C stores the public
+  callback (`wiiuse/wpad.c:1710–1716`) and passes its completion
+  wrapper to `wiiuse_status` for a connected remote (`:2031–2048`).
+  Rust submits the request and marks activity
+  (`crates/services/wpad-sys/src/powerpc_backend.rs:1346–1361`).
+  The status report updates remote/handshake state and completes the
+  command (`:1731–1788,1988–1991`), but does not deliver the registered
+  public callback for the request. The callback from `set_connected`
+  (`crates/services/wpad-sys/src/lib.rs:752,781–800`) is not request
+  completion. Next: carry ownership of explicit requests through
+  completion and check one callback for the correct channel, without
+  treating unsolicited status or handshake traffic as a public request.
+- **Live disconnect reason and legacy fallback.** C matches the
+  remote, calls the unified disconnect callback with its reason when
+  registered, and otherwise dispatches battery-death or power-off to
+  the corresponding legacy callback (`wiiuse/wpad.c:807–834`).
+  Rust retains the reason in the diagnostic HID event, but the live
+  handler clears the slot through a reasonless cleanup
+  (`crates/services/wpad-sys/src/powerpc_backend.rs:2028–2049,2355–2360`).
+  The separate host compatibility callback for explicit `disconnect`
+  (`crates/services/wpad-sys/src/lib.rs:1405–1421`) is not the live
+  PowerPC path. Next: map live reasons to the public WPAD contract,
+  deliver one callback for the correct channel, and verify unified
+  precedence, both legacy routes, and no legacy callback for unrelated
+  reasons while preserving existing queue retirement.
