@@ -29,7 +29,7 @@ Rust `modifier_mask_for_keycode` handles only HID modifier keycodes 224-231 and 
 
 ### Symbol translation omits C function-key symbols and changes Return
 
-C's US keyboard map maps HID keycode 58 to `KS_Cmd_Screen0`/`KS_f1`, and keycodes 59-69 to the remaining F-key pairs (`../../C-sources/libogc/libwiikeyboard/ukbdmap.c:105-116`). The C event path handles `KS_GROUP_Function` and stores the symbol in the event (`../../C-sources/libogc/libwiikeyboard/keyboard.c:338-370`). Rust's `US_LAYOUT` covers only keycodes 4-56 (`crates/compatibility/wiikeyboard-sys/src/lib.rs:298-352`), `translate_symbol` returns zero for unlisted codes (`:354-383`), and `submit_usb_event` emits the resulting zero symbol for function-key presses (`:610-632`). This loses C's function-key symbols and makes the stdin callback skip them (`:633-638`).
+C's US keyboard map stores the `KS_Cmd_Screen0` command tag separately from the `KS_f1` symbol for HID keycode 58. Keycodes 59-69 use the same structure for the remaining F keys (`../../C-sources/libogc/libwiikeyboard/ukbdmap.c:105-116`). The C event path handles `KS_GROUP_Function` and stores the symbol in the event (`../../C-sources/libogc/libwiikeyboard/keyboard.c:338-370`). Rust's `US_LAYOUT` covers only keycodes 4-56 (`crates/compatibility/wiikeyboard-sys/src/lib.rs:298-352`), `translate_symbol` returns zero for unlisted codes (`:354-383`), and `submit_usb_event` emits the resulting zero symbol for function-key presses (`:610-632`). This loses C's function-key symbols and makes the stdin callback skip them (`:633-638`).
 
 There is also a direct printable-symbol mismatch: C defines `KS_Return` as `0x0d` (`../../C-sources/libogc/gc/wiikeyboard/wsksymdef.h:55`) and maps HID code 40 to it (`../../C-sources/libogc/libwiikeyboard/ukbdmap.c:87`), while Rust maps keycode 40 to line feed `0x0a` (`crates/compatibility/wiikeyboard-sys/src/lib.rs:335`). The resulting event and stdin byte differ.
 
@@ -74,7 +74,7 @@ Those historical function-key and fixed-event-queue findings are superseded by t
 
 The two remaining concrete keyboard findings are addressed in the current source.
 
-- HID F1-F12 keycodes now select C's `KS_Cmd_Screen0..KS_Cmd_Screen11` symbols when unshifted and `KS_f1..KS_f12` when shifted; the separate public `KS_F1..KS_F20` constant range remains available.
+- The historical function-key attempt misread the Screen command tag as a symbol. The corrected result is documented below.
 - the fixed 32-slot/31-event ring was replaced by a dynamically growing FIFO, so the keyboard layer no longer silently drops events when the old ring fills. A regression queues 64 events and verifies FIFO delivery beyond the old limit.
 - the earlier automatic polling and lock-key work was rechecked after this change: Caps/Scroll/Num lock still toggle C's modifier bits on press and update the corresponding USB LED; the poll worker remains the sole automatic scan/discovery loop.
 
@@ -110,7 +110,7 @@ Validation: `cargo check -p wiikeyboard-sys --target powerpc-unknown-linux-gnu` 
 
 ### Confirmed mismatches and open findings
 
-1. **Function-key symbols ignored the C keymap's shifted and unshifted values; fix awaits independent re-review.** C maps HID 58 to `KS_Cmd_Screen0` when unshifted and `KS_f1` when shifted, with corresponding pairs through keycode 69 (`../../C-sources/libogc/libwiikeyboard/ukbdmap.c:105-116`). The C translation selects `group[0]` or `group[1]` from the active Shift state and copies the selected symbol into the event (`keyboard.c:270-290,338-370`). Before the fix, Rust's `function_key_symbol` ignored modifiers and always returned uppercase `KS_F1..KS_F12` (`crates/compatibility/wiikeyboard-sys/src/lib.rs:412-423`), so keycode 58 returned `0xf340` in both states instead of C's unshifted command value `0xf400` or shifted `KS_f1 == 0xf300` (`wsksymdef.h:554-585,575-586,630-641`). The earlier regression test covered only unshifted input. This affected the public event symbol and the low byte queued for stdin (`:704-731`). The fix and new coverage are recorded below.
+1. **Historical function-key finding (corrected below).** The old review treated the C map's command tag as a group symbol. C's runtime lookup strips that tag before it fills the symbol groups (wskbdutil.c:349–371), so the former Rust command-looking output was not C parity. The original implementation and test results in this section are historical.
 2. **Modifier-key event symbols are lost, including the lock symbols whose state was fixed.** C's US map defines Caps Lock, Hold Screen, and Num Lock (`ukbdmap.c:104,117-130`); `keyboard.c` writes the chosen keysym into `event.symbol` after modifier handling (`:211-230,257-268,270-290,367-370`). Rust has no mappings for keycodes 57, 71, 83, or the modifier keycodes in `translate_symbol`; the US table ends at 56 and the only later special mappings are F1-F12, so the resulting `KeyboardEvent.symbol` is zero (`lib.rs:385-423,721-726`). For example, C emits `KS_Caps_Lock` (`wsksymdef.h:488`) while Rust emits zero for keycode 57. Lock state and LED transitions now match on press, but the event symbol and corresponding stdin byte do not.
 3. **The Rust stdin bridge does not consume events from the public event FIFO as C does.** When C `KEYBOARD_Init` receives a keypress callback, it creates `_kbd_buf_thread` (`keyboard.c:576-599`). That worker removes each next event from the same `_queue` via `KEYBOARD_GetEvent`, subject to stdin-buffer space, and enqueues only pressed symbols (`:433-446`). Rust instead enqueues a public `KeyboardEvent` and independently pushes the pressed symbol to `STDIN_KEY_QUEUE` from `submit_usb_event` (`lib.rs:721-731`); the stdin reader drains only that second queue (`:266-289`). With stdin enabled, Rust therefore lets `get_event` observe events that C's stdin worker consumes, and it has different event ordering/competition semantics. The queue-growth tests do not cover this behavior.
 4. **Keyboard discovery omits C's connection LED flash.** After a successful open, C turns on the Num/Caps/Scroll LEDs, waits 200 ms, turns them off, resets modifier/held state, and queues a connected event (`keyboard.c:375-404`). Rust's `powerpc_find_keyboard` resets state and emits a connected event, but it does not perform the LED on/off sequence (`lib.rs:980-1006`). This changes the visible connection behavior and delays the first scan differently. No regression covers the startup feedback sequence.
@@ -125,7 +125,19 @@ Validation: `cargo check -p wiikeyboard-sys --target powerpc-unknown-linux-gnu` 
 
 **BUG FIX.** Implementer: `worker_a`. Independent re-review is needed; the review thread will handle it. Other keyboard findings remain open.
 
-Rust now selects the unshifted `KS_Cmd_Screen0..KS_Cmd_Screen11` range for HID keycodes 58–69 and the shifted `KS_f1..KS_f12` range when either Shift key or Shift Lock is active. Caps Lock alone does not change the command symbol, matching C's `MOD_ANYSHIFT` selection in `keyboard.c`. The updated regression checks all 12 keycodes with left Shift, right Shift, Shift Lock, Caps Lock alone, and no modifiers.
+The base F1–F12 symbol fallback now matches the pinned C dispatcher:
+usages 58–69 deliver lower-case F keysyms (0xf300–0xf30b) normally
+and upper-case keysyms (0xf340–0xf34b) with Shift, Shift Lock or
+Caps Lock. Ctrl/Alt alone do not change either case. The Screen
+command tags in the original map are not emitted and no screen or
+debugger action is performed. The held symbol from the press remains
+on release. Explicit maps take precedence, so both iOpener variants
+retain Escape and their F1–F11 offset. This changes public raw
+event values in the default fallback; stdin and its callback still
+receive the low byte, which changes for Shift/Caps F keys. Existing
+modifier event symbols, Compose and usage 120 are not part of this
+fix. The following validation paragraph describes the old handoff,
+not the corrected release gate.
 
 Validation: `cargo check -p wiikeyboard-sys --target powerpc-unknown-linux-gnu` passed. `cargo test -p wiikeyboard-sys --no-run --target powerpc-unknown-linux-gnu` did not compile because of ten existing unsafe-call errors in other tests (`lib.rs:2082-2179`); therefore no tests ran. No hardware verification was performed.
 

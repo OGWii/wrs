@@ -64,7 +64,6 @@ pub const KS_F20: u16 = 0xf353;
 
 const KS_LOWER_F1: u16 = 0xf300;
 const KS_LOWER_F20: u16 = KS_LOWER_F1 + (KS_F20 - KS_F1);
-const KS_CMD_SCREEN0: u16 = 0xf400;
 
 // Modifier and lock keysyms from wsksymdef.h. Keep the event values aligned
 // with ukbd_keydesc_us in libogc's ukbdmap.c.
@@ -533,17 +532,14 @@ const US_LAYOUT: &[(u8, u16, u16)] = &[
 ];
 
 fn function_key_symbol(key_code: u8, modifiers: u16) -> Option<u16> {
-    if (58..=69).contains(&key_code) {
-        let offset = u16::from(key_code - 58);
-        let shifted = modifiers & (MOD_SHIFT_L | MOD_SHIFT_R | MOD_SHIFTLOCK) != 0;
-        Some(if shifted {
-            KS_LOWER_F1 + offset
-        } else {
-            KS_CMD_SCREEN0 + offset
-        })
-    } else {
-        None
+    if !(58..=69).contains(&key_code) {
+        return None;
     }
+    // Pinned wscons extracts the Screen command tag before filling the row.
+    // The one real symbol is lower-case F; Shift or Caps selects upper-case F.
+    let plain = KS_LOWER_F1 + u16::from(key_code - 58);
+    let uppercase = modifiers & (MOD_SHIFT_L | MOD_SHIFT_R | MOD_SHIFTLOCK | MOD_CAPSLOCK) != 0;
+    Some(if uppercase { c_upper(plain) } else { plain })
 }
 
 fn modifier_lock_key_symbol(key_code: u8, modifiers: u16) -> Option<u16> {
@@ -2108,18 +2104,26 @@ mod tests {
     fn function_keys_match_libogc_symbols() {
         for (offset, keycode) in (58u8..=69).enumerate() {
             let offset = offset as u16;
-            assert_eq!(translate_symbol(keycode, 0), KS_CMD_SCREEN0 + offset);
-            assert_eq!(translate_symbol(keycode, MOD_SHIFT_L), KS_LOWER_F1 + offset);
-            assert_eq!(translate_symbol(keycode, MOD_SHIFT_R), KS_LOWER_F1 + offset);
-            assert_eq!(
-                translate_symbol(keycode, MOD_SHIFTLOCK),
-                KS_LOWER_F1 + offset
-            );
-            assert_eq!(
-                translate_symbol(keycode, MOD_CAPSLOCK),
-                KS_CMD_SCREEN0 + offset
-            );
+            for modifiers in [0, MOD_CONTROL_L, MOD_META_L, MOD_MODESHIFT] {
+                assert_eq!(
+                    function_key_symbol(keycode, modifiers),
+                    Some(KS_LOWER_F1 + offset)
+                );
+            }
+            for modifiers in [
+                MOD_SHIFT_L,
+                MOD_SHIFT_R,
+                MOD_SHIFTLOCK,
+                MOD_CAPSLOCK,
+                MOD_CAPSLOCK | MOD_SHIFT_L,
+            ] {
+                assert_eq!(
+                    function_key_symbol(keycode, modifiers),
+                    Some(KS_F1 + offset)
+                );
+            }
         }
+        assert_eq!(function_key_symbol(120, 0), None);
         assert_eq!(KS_F20, 0xf353);
     }
 
