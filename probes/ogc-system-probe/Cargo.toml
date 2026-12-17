@@ -414,3 +414,9 @@ path = "src/exfat_browse_probe/main.rs"
 name = "exfat_write_fixture_probe"
 path = "src/exfat_write_fixture_probe/main.rs"
 required-features = ["exfat-write-fixture-probe"]
+
+[[bin]]
+name = "ansi_console_probe"
+path = "src/ansi_console_probe/main.rs"
+test = false
+bench = false
