@@ -3062,6 +3062,8 @@ mod nordic_probe_vectors;
 #[cfg(feature = "dolphin-probe-hooks")]
 #[doc(hidden)]
 pub unsafe fn dolphin_nordic_probe() -> (u8, u16, u16, u8, u8, u8) {
+    use probe_fifo::{pair, press, release, reset};
+
     if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
         return (0, 0, 0, 0, 0, 0);
     }
@@ -3074,21 +3076,6 @@ pub unsafe fn dolphin_nordic_probe() -> (u8, u16, u16, u8, u8, u8) {
         b"no\n",
         b"no-nodead\n",
     ];
-    let reset = || {
-        reset_scan_state();
-        queue_flush();
-    };
-    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
-    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
-    let event = |kind, key, symbol| {
-        queue_pop().is_some_and(|e| e.type_ == kind && e.keycode == key && e.symbol == symbol)
-    };
-    let pair = |key, symbol| {
-        press(key);
-        let down = event(KEYBOARD_PRESSED, key, symbol);
-        release(key);
-        event(KEYBOARD_RELEASED, key, symbol) && down && queue_pop().is_none()
-    };
     let (mut selected, mut cells, mut total, mut modes, mut caps, mut inherited) =
         (0, 0, 0, 0, 0, 0);
     let mut seen = [None; 6];
@@ -3262,6 +3249,8 @@ mod uk_probe_vectors;
 #[cfg(feature = "dolphin-probe-hooks")]
 #[doc(hidden)]
 pub unsafe fn dolphin_uk_probe() -> (u8, u8, u8, u8, u8) {
+    use probe_fifo::{pair, press, release, reset};
+
     if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
         return (0, 0, 0, 0, 0);
     }
@@ -3273,22 +3262,6 @@ pub unsafe fn dolphin_uk_probe() -> (u8, u8, u8, u8, u8) {
         | (u8::from(layout_from_map_contents(b"UK").is_none()) << 3)
         | (u8::from(layout_from_map_contents(b"uk-nodead").is_none()) << 4);
     KEYBOARD_LAYOUT.store(uk.unwrap_or(0), Ordering::Release);
-
-    let reset = || {
-        reset_scan_state();
-        queue_flush();
-    };
-    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
-    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
-    let event = |kind, key, symbol| {
-        queue_pop().is_some_and(|e| e.type_ == kind && e.keycode == key && e.symbol == symbol)
-    };
-    let pair = |key, symbol| {
-        press(key);
-        let down = event(KEYBOARD_PRESSED, key, symbol);
-        release(key);
-        event(KEYBOARD_RELEASED, key, symbol) && down && queue_pop().is_none()
-    };
 
     let mut cells = 0;
     for (key, groups) in uk_probe_vectors::ROWS {
@@ -3385,4 +3358,37 @@ pub unsafe fn dolphin_uk_probe() -> (u8, u8, u8, u8, u8) {
         u8::from(caps_alone) | (u8::from(caps_shift) << 1),
         u8::from(plain) | (u8::from(caps_us && caps_shift_us) << 1),
     )
+}
+
+// Shared only by probes with identical FIFO matching and consumption.
+#[cfg(feature = "dolphin-probe-hooks")]
+mod probe_fifo {
+    use super::{
+        KEYBOARD_PRESSED, KEYBOARD_RELEASED, USBKEYBOARD_PRESSED, USBKEYBOARD_RELEASED,
+        queue_flush, queue_pop, reset_scan_state, submit_usb_event,
+    };
+
+    pub(super) fn reset() {
+        reset_scan_state();
+        queue_flush();
+    }
+
+    pub(super) fn press(key: u8) {
+        submit_usb_event(USBKEYBOARD_PRESSED, key);
+    }
+
+    pub(super) fn release(key: u8) {
+        submit_usb_event(USBKEYBOARD_RELEASED, key);
+    }
+
+    fn event(kind: i32, key: u8, symbol: u16) -> bool {
+        queue_pop().is_some_and(|e| e.type_ == kind && e.keycode == key && e.symbol == symbol)
+    }
+
+    pub(super) fn pair(key: u8, symbol: u16) -> bool {
+        press(key);
+        let down = event(KEYBOARD_PRESSED, key, symbol);
+        release(key);
+        event(KEYBOARD_RELEASED, key, symbol) && down && queue_pop().is_none()
+    }
 }
