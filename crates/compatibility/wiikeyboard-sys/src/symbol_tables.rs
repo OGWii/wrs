@@ -37,7 +37,9 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
         | super::LAYOUT_LV
         | super::LAYOUT_PL
         | super::LAYOUT_SI
-        | super::LAYOUT_HU => 0,
+        | super::LAYOUT_HU
+        | super::LAYOUT_RU
+        | super::LAYOUT_UA => 0,
         super::LAYOUT_DE_NODEAD => 1,
         super::LAYOUT_FR_APPLE => 2,
         super::LAYOUT_NL_NODEAD => 5,
@@ -755,6 +757,59 @@ fn hungarian_symbols(key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Both pinned libogc 635e9e02 maps (ukbdmap.c:631–714) inherit US.
+// Share identical rows, not a Russian parent, and keep the raw byte keysyms.
+fn cyrillic_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
+    if layout == super::LAYOUT_UA {
+        match key {
+            45 => return Some([0x002d, 0x005f, 0x00a6, 0x00b6]),
+            46 => return Some([0x003d, 0x002b, 0x00a4, 0x00b4]),
+            49 | 50 => return Some([0x005c, 0x007c, 0x00a7, 0x00b7]),
+            53 => return Some([0x0060, 0x007e, 0x00ad, 0x00bd]),
+            _ => {}
+        }
+    }
+    Some(match key {
+        4 => [0x0061, 0x0041, 0x00c6, 0x00e6],
+        5 => [0x0062, 0x0042, 0x00c9, 0x00e9],
+        6 => [0x0063, 0x0043, 0x00d3, 0x00f3],
+        7 => [0x0064, 0x0044, 0x00d7, 0x00f7],
+        8 => [0x0065, 0x0045, 0x00d5, 0x00f5],
+        9 => [0x0066, 0x0046, 0x00c1, 0x00e1],
+        10 => [0x0067, 0x0047, 0x00d0, 0x00f0],
+        11 => [0x0068, 0x0048, 0x00d2, 0x00f2],
+        12 => [0x0069, 0x0049, 0x00db, 0x00fb],
+        13 => [0x006a, 0x004a, 0x00cf, 0x00ef],
+        14 => [0x006b, 0x004b, 0x00cc, 0x00ec],
+        15 => [0x006c, 0x004c, 0x00c4, 0x00e4],
+        16 => [0x006d, 0x004d, 0x00d8, 0x00f8],
+        17 => [0x006e, 0x004e, 0x00d4, 0x00f4],
+        18 => [0x006f, 0x004f, 0x00dd, 0x00fd],
+        19 => [0x0070, 0x0050, 0x00da, 0x00fa],
+        20 => [0x0071, 0x0051, 0x00ca, 0x00ea],
+        21 => [0x0072, 0x0052, 0x00cb, 0x00eb],
+        22 => [0x0073, 0x0053, 0x00d9, 0x00f9],
+        23 => [0x0074, 0x0054, 0x00c5, 0x00e5],
+        24 => [0x0075, 0x0055, 0x00c7, 0x00e7],
+        25 => [0x0076, 0x0056, 0x00cd, 0x00ed],
+        26 => [0x0077, 0x0057, 0x00c3, 0x00e3],
+        27 => [0x0078, 0x0058, 0x00de, 0x00fe],
+        28 => [0x0079, 0x0059, 0x00ce, 0x00ee],
+        29 => [0x007a, 0x005a, 0x00d1, 0x00f1],
+        35 => [0x0036, 0x005e, 0x0036, 0x002c],
+        36 => [0x0037, 0x0026, 0x0037, 0x002e],
+        47 => [0x005b, 0x007b, 0x00c8, 0x00e8],
+        48 => [0x005d, 0x007d, 0x00df, 0x00ff],
+        51 => [0x003b, 0x003a, 0x00d6, 0x00f6],
+        52 => [0x0027, 0x0022, 0x00dc, 0x00fc],
+        54 => [0x002c, 0x003c, 0x00c2, 0x00e2],
+        55 => [0x002e, 0x003e, 0x00c0, 0x00e0],
+        56 => [0x002f, 0x003f, 0x00a3, 0x00b3],
+        230 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 fn us_child_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
     let local = match layout {
         super::LAYOUT_US_IOPENER => iopener_symbols(key),
@@ -763,6 +818,7 @@ fn us_child_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
         super::LAYOUT_PL => polish_symbols(key),
         super::LAYOUT_SI => slovenian_symbols(key),
         super::LAYOUT_HU => hungarian_symbols(key),
+        super::LAYOUT_RU | super::LAYOUT_UA => cyrillic_symbols(layout, key),
         _ => return None,
     };
     // These selected US children expose inherited real modifier symbols,
