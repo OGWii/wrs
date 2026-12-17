@@ -24,7 +24,7 @@ fn trace_net_init_stage(stage: u32) {
 }
 
 mod ipc_cleanup;
-#[cfg(all(target_arch = "powerpc", not(gamecube)))]
+#[cfg(target_arch = "powerpc")]
 mod wc24_startup;
 
 const STAGE_SOCKET_READY_AFTER_WC24_RECOVERY: u32 = 30;
