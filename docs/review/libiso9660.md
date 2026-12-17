@@ -162,3 +162,18 @@ Mount-time path-table validation now checks the parent index of every record. Th
 Directory open now reads and parses the child list before publishing the iterator state. A media read/parse failure therefore fails `diropen` with `EIO`, and `dirnext` walks the captured list without rereading the disc. `dirreset` rewinds the captured index, and `dirclose` releases the captured vector. This matches C's `entry_from_path`/`DIR_ENTRY.children` snapshot timing. Regression coverage mutates the synthetic on-disc directory after open and verifies that iteration still returns the original captured name.
 
 These changes close the two remaining recorded ISO9660 blockers at source level. The crate moves to `needs_re_review`; PowerPC compilation and media/runtime validation are still required before `reviewed`.
+
+## 2026-12-16: Directory stat reads before reporting success
+
+C `_ISO9660_stat_r` calls `entry_from_path` before writing the caller's
+`stat` output. For a directory, that path reads the directory. A read
+failure returns `-1` with `ENOENT` before any output update.
+
+The Rust callback now checks the directory read before writing metadata.
+The focused PowerPC DOL in Dolphin verified a readable root, then denied
+the root sector read. The baseline reported success and changed the output.
+The candidate returned `-1` with `ENOENT`, preserved the output sentinel,
+and reported the directory metadata after the fixture recovered. The
+in-tree runtime probe retains the same failure and recovery check. A
+separate source review confirmed the scoped C error and output ordering.
+This fixture does not test a real optical drive or disc.
