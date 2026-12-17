@@ -7,6 +7,7 @@ const fn swap_ctrl_caps_parent(layout: u8) -> Option<u8> {
         super::LAYOUT_US_SWAPCTRLCAPS => 0,
         super::LAYOUT_FR_SWAPCTRLCAPS => 2,
         super::LAYOUT_FR_DVORAK_SWAPCTRLCAPS => super::LAYOUT_FR_DVORAK,
+        super::LAYOUT_FR_APPLE_SWAPCTRLCAPS => super::LAYOUT_FR_APPLE,
         super::LAYOUT_JP_SWAPCTRLCAPS => 6,
         super::LAYOUT_BE_SWAPCTRLCAPS => super::LAYOUT_BE,
         _ => return None,
@@ -31,6 +32,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
     };
     match layout {
         super::LAYOUT_DE_NODEAD => 1,
+        super::LAYOUT_FR_APPLE => 2,
         super::LAYOUT_NL_NODEAD => 5,
         super::LAYOUT_US_DVORAK | super::LAYOUT_UK | super::LAYOUT_CF | super::LAYOUT_CF_NODEAD => {
             0
@@ -529,6 +531,49 @@ fn french_dvorak_symbols(key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// French Apple wscons rows: libogc 635e9e02, libwiikeyboard/ukbdmap.c:306–344.
+// The runtime C lookup uses the first row for usage 37.
+fn french_apple_symbols(key: u8) -> Option<[u16; 4]> {
+    Some(match key {
+        5 => [0x0062, 0x0042, 0x00df, 0x00df],
+        8 => [0x0065, 0x0045, 0x00ea, 0x00ca],
+        11 => [0x0068, 0x0048, 0x00cc, 0x00ce],
+        12 => [0x0069, 0x0049, 0x00ee, 0x00ef],
+        13 => [0x006a, 0x004a, 0x00cf, 0x00cd],
+        14 => [0x006b, 0x004b, 0x00c8, 0x00cb],
+        15 => [0x006c, 0x004c, 0xf500, 0x007c],
+        16 => [0x002c, 0x003f, 0xf500, 0x00bf],
+        17 => [0x006e, 0x004e, 0x007e, 0x007e],
+        20 => [0x0061, 0x0041, 0x00e6, 0x00c6],
+        21 => [0x0072, 0x0052, 0x00ae, 0x002c],
+        22 => [0x0073, 0x0053, 0x00d2, 0x00d2],
+        26 => [0x007a, 0x005a, 0x00c2, 0x00c5],
+        28 => [0x0079, 0x0059, 0x00da, 0x00da],
+        31 => [0x00e9, 0x0032, 0x00eb, 0x00cb],
+        32 => [0x0022, 0x0033, 0x0022, 0x0033],
+        33 => [0x0027, 0x0034, 0x0027, 0x0034],
+        34 => [0x0028, 0x0035, 0x007b, 0x005b],
+        35 => [0x00a7, 0x0036, 0x00a7, 0x0036],
+        36 => [0x00e8, 0x0037, 0x00ab, 0x00bb],
+        37 => [0x0021, 0x0038, 0x0021, 0x0038],
+        38 => [0x00e7, 0x0039, 0x00c7, 0x00c1],
+        39 => [0x00e0, 0x0030, 0x00f8, 0x00d8],
+        45 => [0x0029, 0x00b0, 0x007d, 0x005d],
+        46 => [0x002d, 0x005f, 0x002d, 0x005f],
+        47 => [0x0302, 0x0308, 0x00f4, 0x00d4],
+        48 => [0x0024, 0x002a, 0x00a2, 0x00a5],
+        50 => [0x0060, 0x00a3, 0x0040, 0x0023],
+        51 => [0x006d, 0x004d, 0x00b5, 0x00d3],
+        52 => [0x00f9, 0x0025, 0x00d9, 0x00d9],
+        53 => [0x0040, 0x0023, 0x0040, 0x0023],
+        55 => [0x003a, 0x002f, 0xf500, 0x005c],
+        56 => [0x003d, 0x002b, 0x003d, 0x002b],
+        103 => [0xf23d, 0xf23d, 0xf23d, 0xf23d],
+        231 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -572,6 +617,11 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some([symbol; 4]);
     }
     let layout = swap_ctrl_caps_parent(layout).unwrap_or(layout);
+    if layout == super::LAYOUT_FR_APPLE
+        && let Some(groups) = french_apple_symbols(key)
+    {
+        return Some(groups);
+    }
     if layout == super::LAYOUT_FR_DVORAK
         && let Some(groups) = french_dvorak_symbols(key)
     {

@@ -168,6 +168,8 @@ const LAYOUT_TR: u8 = 33;
 const LAYOUT_TR_NODEAD: u8 = 34;
 const LAYOUT_FR_DVORAK: u8 = 35;
 const LAYOUT_FR_DVORAK_SWAPCTRLCAPS: u8 = 36;
+const LAYOUT_FR_APPLE: u8 = 37;
+const LAYOUT_FR_APPLE_SWAPCTRLCAPS: u8 = 38;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -215,6 +217,8 @@ enum Compose {
 static mut COMPOSE: Compose = Compose::Idle;
 // Internal marker, not a C keysym or an emitted event.
 const CONSUMED_COMPOSE_KEY: u16 = u16::MAX;
+const HELD_EXPLICIT_VOID: u16 = u16::MAX - 1;
+const KS_VOID_SYMBOL: u16 = 0xf500;
 static mut HELD_SYMBOLS: [u16; 256] = [0; 256];
 
 #[cfg(target_arch = "powerpc")]
@@ -424,8 +428,9 @@ fn modifier_mask_for_keycode(keycode: u8) -> u16 {
         227 => 0,
         228 => MOD_CONTROL_R,
         229 => MOD_SHIFT_R,
-        230 if symbol_tables::extended(KEYBOARD_LAYOUT.load(Ordering::Acquire), 230)
-            .is_some_and(|symbols| symbols[0] == 0xf10a) =>
+        230 | 231
+            if symbol_tables::extended(KEYBOARD_LAYOUT.load(Ordering::Acquire), keycode)
+                .is_some_and(|symbols| symbols[0] == 0xf10a) =>
         {
             MOD_MODESHIFT
         }
@@ -783,6 +788,8 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"fr-swapctrlcaps" => Some(LAYOUT_FR_SWAPCTRLCAPS),
         b"fr-dvorak" => Some(LAYOUT_FR_DVORAK),
         b"fr-swapctrlcaps-dvorak" => Some(LAYOUT_FR_DVORAK_SWAPCTRLCAPS),
+        b"fr-apple" => Some(LAYOUT_FR_APPLE),
+        b"fr-swapctrlcaps-apple" => Some(LAYOUT_FR_APPLE_SWAPCTRLCAPS),
         b"es" | b"es-es" => Some(3),
         b"it" | b"it-it" => Some(4),
         b"nl" | b"nl-nl" => Some(5),
@@ -924,15 +931,30 @@ fn submit_usb_event(type_: i32, key_code: u8) {
                 KEYBOARD_RELEASED => {
                     let symbol = HELD_SYMBOLS[key_code as usize];
                     HELD_SYMBOLS[key_code as usize] = 0;
-                    if symbol == CONSUMED_COMPOSE_KEY
-                        || (symbol == 0 && is_dead_symbol(translate_symbol(key_code, modifiers)))
-                    {
+                    if symbol == CONSUMED_COMPOSE_KEY {
                         return;
                     }
-                    symbol
+                    let apple_mode = mode_shift(modifiers)
+                        && matches!(layout, LAYOUT_FR_APPLE | LAYOUT_FR_APPLE_SWAPCTRLCAPS);
+                    if symbol == HELD_EXPLICIT_VOID || symbol == 0 || apple_mode {
+                        let current = translate_symbol(key_code, modifiers);
+                        if symbol == 0 && is_dead_symbol(current) {
+                            return;
+                        }
+                        // Explicit Void is not a cached printable press in wscons.
+                        // The old slot is consumed even when the new plane is Void.
+                        if symbol == HELD_EXPLICIT_VOID || current == KS_VOID_SYMBOL {
+                            current
+                        } else {
+                            symbol
+                        }
+                    } else {
+                        symbol
+                    }
                 }
                 KEYBOARD_PRESSED => {
                     let mut symbol = translate_symbol(key_code, modifiers);
+                    let mut explicit_void = symbol == KS_VOID_SYMBOL;
                     if symbol == 0xf109 {
                         COMPOSE = Compose::AwaitFirst;
                         HELD_SYMBOLS[key_code as usize] = CONSUMED_COMPOSE_KEY;
@@ -957,6 +979,7 @@ fn submit_usb_event(type_: i32, key_code: u8) {
                             modifiers &= !MOD_COMPOSE;
                         }
                         Compose::AwaitSecond(first) => {
+                            explicit_void = false;
                             COMPOSE = Compose::Idle;
                             modifiers &= !MOD_COMPOSE;
                             symbol = symbol_tables::compose(first, symbol);
@@ -971,7 +994,14 @@ fn submit_usb_event(type_: i32, key_code: u8) {
                     }
                     ACTIVE_MODIFIERS.store(modifiers, Ordering::Release);
                     if symbol != 0 {
-                        HELD_SYMBOLS[key_code as usize] = symbol;
+                        // A failed Compose also emits Void, but is not an
+                        // explicit map cell and keeps its existing release.
+                        HELD_SYMBOLS[key_code as usize] =
+                            if explicit_void && symbol == KS_VOID_SYMBOL {
+                                HELD_EXPLICIT_VOID
+                            } else {
+                                symbol
+                            };
                     }
                     symbol
                 }
