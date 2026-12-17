@@ -5,9 +5,10 @@ edition.workspace = true
 license = "BSD-3-Clause"
 
 [features]
-dolphin-automation = []
+dolphin-automation = ["dep:ogc-ipc"]
 
 [dependencies]
+ogc-ipc = { path = "../../core/ogc-ipc", optional = true }
 ogc-sys = { path = "../../abi/ogc-sys" }
 ogc-bt-sync = { path = "../../services/ogc-bt-sync" }
 ogc-conf = { path = "../../core/ogc-conf" }

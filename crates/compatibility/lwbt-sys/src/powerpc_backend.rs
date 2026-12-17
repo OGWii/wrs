@@ -756,23 +756,6 @@ fn process_connection_event(host: &BtSyncHost, bytes: &[u8]) {
                 }
             }
         }
-        HciEvent::CommandStatus {
-            opcode: HciOpcode::CREATE_CONNECTION,
-            status,
-        } if status != 0 => {
-            if let Some(index) = (0..crate::PCB_SLOTS).find(|index| {
-                CONNECTION_TASKS[*index].load(Ordering::Acquire) == CONNECTION_TASK_CONNECT
-                    && setup_task_is_current(*index)
-                    && transport_handle(*index) == Some(0)
-            }) {
-                finish_connection_task(
-                    CONNECTION_TASK_CONNECT,
-                    index,
-                    CONNECTION_TASK_GENERATION[index].load(Ordering::Acquire),
-                    Err(ERR_CONN),
-                );
-            }
-        }
         HciEvent::CommandComplete {
             opcode: HciOpcode::WRITE_SCAN_ENABLE,
             status,
@@ -806,6 +789,9 @@ fn process_connection_event(host: &BtSyncHost, bytes: &[u8]) {
                 finish_connection_task(mode, index, generation, Err(ERR_CONN));
             }
         }
+        // CREATE_CONNECTION Command Status has no peer address. Like C, do
+        // not infer a setup owner from the pool. Only an addressed completion
+        // can finish that peer here; the worker bounds a missing completion.
         other => handle_pairing_event(host, other),
     }
 }
@@ -1518,41 +1504,92 @@ fn connection_failure_callbacks_match() -> bool {
         return false;
     }
     let mut observed = [(0u32, 0u8); 2];
-    let mut pcbs = [core::ptr::null_mut(); 2];
-    let mut initialized = true;
-    for ((pcb, state), mode) in pcbs
-        .iter_mut()
-        .zip(&mut observed)
-        .zip([CONNECTION_TASK_CONNECT, CONNECTION_TASK_LISTEN])
-    {
-        // SAFETY: The probe frees the allocated PCB after local completion.
-        *pcb = unsafe { crate::new() };
-        let Some(index) = crate::pcb_index(*pcb) else {
-            initialized = false;
-            break;
-        };
-        let Some(generation) = crate::pcb_generation(index) else {
-            initialized = false;
-            break;
-        };
+    // SAFETY: The probe owns both slots until cleanup, with no active worker.
+    let mut pcbs = [unsafe { crate::new() }, unsafe { crate::new() }];
+    let prepare = |pcb: *mut crate::BtePcb, state: &mut (u32, u8), mode, peer| {
+        let index = crate::pcb_index(pcb)?;
+        let generation = crate::pcb_generation(index)?;
+        // SAFETY: The worker is stopped. The callback state outlives dispatch.
         unsafe {
-            (**pcb).cbarg = core::ptr::from_mut(state).cast();
-            (**pcb).conn_cfm = Some(record_failure);
-            (**pcb).state = crate::HIDP_STATE_CONNECTING;
+            (*pcb).cbarg = core::ptr::from_mut(state).cast();
+            (*pcb).conn_cfm = Some(record_failure);
+            (*pcb).state = crate::HIDP_STATE_CONNECTING;
+            PCB_TRANSPORTS[index].address = BluetoothAddress::new([peer; 6]);
+            CONNECTION_TASK_STARTED[index] = now_ticks();
         }
         CONNECTION_TASK_GENERATION[index].store(generation, Ordering::Release);
         CONNECTION_TASKS[index].store(mode, Ordering::Release);
-    }
-    let passed = if initialized {
+        Some(index)
+    };
+    let passed = (|| {
+        prepare(pcbs[0], &mut observed[0], CONNECTION_TASK_CONNECT, 1)?;
+        prepare(pcbs[1], &mut observed[1], CONNECTION_TASK_LISTEN, 2)?;
         fail_connection_tasks(ERR_IF);
         fail_connection_tasks(ERR_IF);
-        observed == [(1, ERR_IF as u8); 2]
-            && pcbs
+        if observed != [(1, ERR_IF as u8); 2]
+            || !pcbs
                 .iter()
                 .all(|&pcb| unsafe { (*pcb).state == crate::HIDP_STATE_READY })
-    } else {
-        false
-    };
+        {
+            return None;
+        }
+        // No adapter is opened. Only parse and dispatch synthetic events.
+        let host = BtSyncHost::from_file_descriptor(
+            ogc_ipc::FileDescriptor::new(-1),
+            ogc_bt_sync::DEFAULT_ACL_OUT_ENDPOINT,
+            ogc_bt_sync::DEFAULT_EVENT_IN_ENDPOINT,
+            ogc_bt_sync::DEFAULT_ACL_IN_ENDPOINT,
+        )
+        .ok()?;
+        observed = [(0, 0); 2];
+        // Start the higher slot first. Neither Command Status identifies a peer.
+        let high = prepare(pcbs[1], &mut observed[1], CONNECTION_TASK_CONNECT, 2)?;
+        let low = prepare(pcbs[0], &mut observed[0], CONNECTION_TASK_CONNECT, 1)?;
+        if low >= high {
+            return None;
+        }
+        let rejected = [0x0f, 4, 0x0c, 1, 5, 4];
+        process_connection_event(&host, &[0x0f, 4, 0, 1, 5, 4]);
+        process_connection_event(&host, &rejected);
+        if observed != [(0, 0); 2]
+            || !pcbs
+                .iter()
+                .all(|&pcb| unsafe { (*pcb).state == crate::HIDP_STATE_CONNECTING })
+        {
+            return None;
+        }
+        // A page timeout identifies peer 2. A duplicate must not notify peer 1.
+        let timeout = [3, 11, 4, 0, 0, 2, 2, 2, 2, 2, 2, 1, 0];
+        process_connection_event(&host, &timeout);
+        process_connection_event(&host, &timeout);
+        if observed != [(0, 0), (1, ERR_CONN as u8)]
+            || unsafe { (*pcbs[1]).state != crate::HIDP_STATE_READY }
+        {
+            return None;
+        }
+        // Cancel peer 1, reuse its slot, and deliver a late addressless error.
+        // SAFETY: No worker can race this probe's ownership of the slots.
+        unsafe {
+            crate::free(pcbs[0]);
+            pcbs[0] = crate::new();
+        }
+        if prepare(pcbs[0], &mut observed[0], CONNECTION_TASK_CONNECT, 3)? != low {
+            return None;
+        }
+        process_connection_event(&host, &rejected);
+        if observed[0] != (0, 0) {
+            return None;
+        }
+        // A missing final event must not leave the replacement pending forever.
+        // SAFETY: Only the probe has access to this active setup.
+        unsafe { CONNECTION_TASK_STARTED[low] = now_ticks().wrapping_sub(11 * TICKS_PER_SECOND) };
+        timeout_connection_tasks();
+        timeout_connection_tasks();
+        (observed == [(1, ERR_IF as u8), (1, ERR_CONN as u8)]
+            && unsafe { (*pcbs[0]).state == crate::HIDP_STATE_READY })
+        .then_some(())
+    })()
+    .is_some();
     for pcb in pcbs.into_iter().filter(|pcb| !pcb.is_null()) {
         // SAFETY: Every non-null entry is owned by this probe.
         unsafe { crate::free(pcb) };
