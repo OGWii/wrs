@@ -1415,26 +1415,7 @@ fn retire_event_bufs(chan: usize) {
 /// non-null. The caller is responsible for alignment and lifetime exactly as in
 /// the C ABI.
 pub unsafe fn set_event_bufs(chan: i32, bufs: *mut WpadData, cnt: u32) -> i32 {
-    if cfg!(target_arch = "powerpc") {
-        let Some(chan) = valid_chan(chan) else {
-            return WPAD_ERR_BAD_CHANNEL as i32;
-        };
-        if bufs.is_null() || cnt == 0 {
-            return WPAD_ERR_BADVALUE as i32;
-        }
-        unsafe {
-            EVENT_BUFS[chan] = bufs;
-            EVENT_BUF_COUNTS[chan] = cnt;
-            EVENT_BUF_WRITE[chan] = 0;
-            EVENT_BUF_HEAD[chan] = 0;
-            EVENT_BUF_QUEUED[chan] = 0;
-            REPORT_RING_HEAD[chan] = 0;
-            REPORT_RING_TAIL[chan] = 0;
-            REPORT_RING_COUNT[chan] = 0;
-        }
-        return WPAD_ERR_NONE as i32;
-    }
-    if !wpad_host_compatibility_enabled() {
+    if !cfg!(target_arch = "powerpc") && !wpad_host_compatibility_enabled() {
         return WPAD_ERR_NOT_READY as i32;
     }
     let Some(chan) = valid_chan(chan) else {
