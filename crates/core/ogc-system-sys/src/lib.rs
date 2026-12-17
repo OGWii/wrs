@@ -857,40 +857,153 @@ pub fn sys_stdio_report(use_stdout: Bool) {
 }
 
 #[cfg(target_arch = "powerpc")]
-static mut UART_DEVOPTAB: ogc_sysbase::Devoptab = ogc_sysbase::Devoptab {
-    name: c"uart".as_ptr(),
-    struct_size: 0,
-    open_r: None,
-    close_r: None,
-    write_r: Some(uart_devoptab_write),
-    read_r: None,
-    seek_r: None,
-    fstat_r: None,
-    stat_r: None,
-    link_r: None,
-    unlink_r: None,
-    chdir_r: None,
-    rename_r: None,
-    mkdir_r: None,
-    dir_state_size: 0,
-    diropen_r: None,
-    dirreset_r: None,
-    dirnext_r: None,
-    dirclose_r: None,
-    statvfs_r: None,
-    ftruncate_r: None,
-    fsync_r: None,
-    device_data: core::ptr::null_mut(),
-    chmod_r: None,
-    fchmod_r: None,
-    rmdir_r: None,
-    lstat_r: None,
-    utimes_r: None,
-    fpathconf_r: None,
-    pathconf_r: None,
-    symlink_r: None,
-    readlink_r: None,
-};
+const fn stdio_output_device(
+    name: &core::ffi::CStr,
+    write: ogc_sysbase::WriteFn,
+) -> ogc_sysbase::Devoptab {
+    ogc_sysbase::Devoptab {
+        name: name.as_ptr(),
+        struct_size: 0,
+        open_r: None,
+        close_r: None,
+        write_r: Some(write),
+        read_r: None,
+        seek_r: None,
+        fstat_r: None,
+        stat_r: None,
+        link_r: None,
+        unlink_r: None,
+        chdir_r: None,
+        rename_r: None,
+        mkdir_r: None,
+        dir_state_size: 0,
+        diropen_r: None,
+        dirreset_r: None,
+        dirnext_r: None,
+        dirclose_r: None,
+        statvfs_r: None,
+        ftruncate_r: None,
+        fsync_r: None,
+        device_data: core::ptr::null_mut(),
+        chmod_r: None,
+        fchmod_r: None,
+        rmdir_r: None,
+        lstat_r: None,
+        utimes_r: None,
+        fpathconf_r: None,
+        pathconf_r: None,
+        symlink_r: None,
+        readlink_r: None,
+    }
+}
+
+#[cfg(target_arch = "powerpc")]
+static mut UART_DEVOPTAB: ogc_sysbase::Devoptab = stdio_output_device(c"uart", uart_devoptab_write);
+#[cfg(target_arch = "powerpc")]
+static mut GECKO_DEVOPTAB: ogc_sysbase::Devoptab =
+    stdio_output_device(c"console-gecko", gecko_devoptab_write);
+
+#[cfg(target_arch = "powerpc")]
+#[derive(Clone, Copy)]
+struct GeckoConsoleRoute {
+    channel: i32,
+    safe: bool,
+    screen: fn(&[u8]) -> Result<usize, i32>,
+}
+
+#[cfg(target_arch = "powerpc")]
+static mut GECKO_CONSOLE_ROUTE: Option<GeckoConsoleRoute> = None;
+#[cfg(target_arch = "powerpc")]
+static mut GECKO_PREVIOUS_STREAMS: [*const ogc_sysbase::Devoptab; 2] = [core::ptr::null(); 2];
+#[cfg(target_arch = "powerpc")]
+static GECKO_OUTPUT_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Select opt-in Gecko mirroring for stdout and stderr. A failed device
+/// check disables the mirror. Disabling restores the saved stdio devices
+/// only where this mirror still owns the stream.
+#[cfg(target_arch = "powerpc")]
+pub fn sys_console_enable_gecko(
+    channel: i32,
+    safe: bool,
+    screen: fn(&[u8]) -> Result<usize, i32>,
+) -> bool {
+    let active = matches!(channel, 0 | 1) && ogc_usbgecko::try_probe_console_gecko(channel);
+    let state = irq::irq_disable();
+    // SAFETY: This single CPU serializes all route changes and snapshots
+    // with interrupts masked. The static devoptab lifetime outlives use.
+    unsafe {
+        let table = core::ptr::addr_of_mut!(ogc_sysbase::devoptab_list)
+            .cast::<*const ogc_sysbase::Devoptab>();
+        let gecko = core::ptr::addr_of!(GECKO_DEVOPTAB);
+        for stream in 1..=2 {
+            let entry = table.add(stream);
+            if active {
+                if entry.read() != gecko {
+                    GECKO_PREVIOUS_STREAMS[stream - 1] = entry.read();
+                    entry.write(gecko);
+                }
+            } else if entry.read() == gecko {
+                entry.write(GECKO_PREVIOUS_STREAMS[stream - 1]);
+            }
+        }
+        GECKO_CONSOLE_ROUTE = active.then_some(GeckoConsoleRoute {
+            channel,
+            safe,
+            screen,
+        });
+    }
+    irq::irq_restore(state);
+    active || channel == -1
+}
+
+#[cfg(target_arch = "powerpc")]
+unsafe extern "C" fn gecko_devoptab_write(
+    reent: *mut ogc_sysbase::Reent,
+    _file: *mut c_void,
+    bytes: *const c_char,
+    length: usize,
+) -> isize {
+    if length > isize::MAX as usize || (length != 0 && bytes.is_null()) {
+        unsafe { ogc_sysbase::set_reent_errno(reent, ogc_sysbase::EINVAL) };
+        return -1;
+    }
+    if length == 0 {
+        return 0;
+    }
+    if GECKO_OUTPUT_BUSY.swap(true, Ordering::AcqRel) {
+        unsafe { ogc_sysbase::set_reent_errno(reent, ogc_sysbase::EBUSY) };
+        return -1;
+    }
+    struct Busy;
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            GECKO_OUTPUT_BUSY.store(false, Ordering::Release);
+        }
+    }
+    let _busy = Busy;
+    let state = irq::irq_disable();
+    let route = unsafe { GECKO_CONSOLE_ROUTE };
+    irq::irq_restore(state);
+    let Some(route) = route else {
+        unsafe { ogc_sysbase::set_reent_errno(reent, ogc_sysbase::ENODEV) };
+        return -1;
+    };
+    let data = unsafe { core::slice::from_raw_parts(bytes.cast::<u8>(), length) };
+    // No video state is borrowed during EXI output. In Gecko-only mode
+    // return the bytes actually accepted, not an apparent screen failure.
+    let sent = ogc_usbgecko::try_write_console_gecko(route.channel, data, route.safe);
+    let state = irq::irq_disable();
+    let screen = (route.screen)(data);
+    irq::irq_restore(state);
+    if let Ok(count) = screen {
+        return count as isize;
+    }
+    if sent != 0 {
+        return sent as isize;
+    }
+    unsafe { ogc_sysbase::set_reent_errno(reent, ogc_sysbase::EIO) };
+    -1
+}
 
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn uart_devoptab_write(
@@ -922,12 +1035,18 @@ pub unsafe fn sys_stdio_write(stream: usize, bytes: *const u8, length: usize) ->
     }
     let table =
         core::ptr::addr_of!(ogc_sysbase::devoptab_list).cast::<*const ogc_sysbase::Devoptab>();
+    let state = irq::irq_disable();
     let device = unsafe { table.add(stream).read() };
-    if device != core::ptr::addr_of!(UART_DEVOPTAB) {
+    irq::irq_restore(state);
+    let writer = if device == core::ptr::addr_of!(UART_DEVOPTAB) {
+        uart_devoptab_write
+    } else if device == core::ptr::addr_of!(GECKO_DEVOPTAB) {
+        gecko_devoptab_write
+    } else {
         return None;
-    }
+    };
     let reent = ogc_sysbase::current_reent();
-    let result = unsafe { uart_devoptab_write(reent, core::ptr::null_mut(), bytes.cast(), length) };
+    let result = unsafe { writer(reent, core::ptr::null_mut(), bytes.cast(), length) };
     Some(if result < 0 {
         -(ogc_sysbase::errno() as isize)
     } else {

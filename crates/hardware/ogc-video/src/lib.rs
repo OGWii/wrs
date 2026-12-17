@@ -1051,6 +1051,19 @@ pub unsafe fn console_init_framebuffer(
     }
 }
 
+/// Writes only after the selected console has an initialized framebuffer.
+pub fn console_write_initialized(bytes: &[u8]) -> Result<usize, i32> {
+    unsafe {
+        if !CURRENT_CONSOLE_PTR
+            .as_ref()
+            .is_some_and(|console| console.console_initialised && !console.destbuffer.is_null())
+        {
+            return Err(-1);
+        }
+        console_write_inner(bytes)
+    }
+}
+
 pub fn console_write(bytes: &[u8]) -> Result<usize, i32> {
     unsafe { console_write_inner(bytes) }
 }

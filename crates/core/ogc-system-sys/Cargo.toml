@@ -23,6 +23,7 @@ ogc-exi = { path = "../../hardware/ogc-exi" }
 ogc-si = { path = "../../hardware/ogc-si" }
 ogc-sys = { path = "../../abi/ogc-sys" }
 wpad-sys = { path = "../../services/wpad-sys" }
+ogc-usbgecko = { path = "../../services/ogc-usbgecko" }
 ogc-wiilaunch = { path = "../ogc-wiilaunch" }
 ogc-video-sys = { path = "../../hardware/ogc-video-sys" }
 

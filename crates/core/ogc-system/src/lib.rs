@@ -581,6 +581,14 @@ pub fn stdio_report(use_stdout: bool) {
     sys::sys_stdio_report(use_stdout as Bool)
 }
 
+/// Mirror stdout and stderr to a detected USB Gecko in EXI slot A (0)
+/// or B (1). Pass -1 to disable. If video is initialized, its console
+/// still receives the data. Safe mode checks FIFO space before each byte.
+#[cfg(target_arch = "powerpc")]
+pub fn console_enable_gecko(channel: i32, safe: bool) -> bool {
+    sys::sys_console_enable_gecko(channel, safe, ogc_video::console_write_initialized)
+}
+
 pub fn stdio_report_uses_stdout() -> bool {
     #[cfg(target_arch = "powerpc")]
     {
