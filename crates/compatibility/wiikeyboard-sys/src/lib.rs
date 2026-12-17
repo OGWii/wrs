@@ -151,6 +151,7 @@ const LAYOUT_SV_NODEAD: u8 = 16;
 const LAYOUT_NO: u8 = 17;
 const LAYOUT_NO_NODEAD: u8 = 18;
 const LAYOUT_UK: u8 = 19;
+const LAYOUT_NL_NODEAD: u8 = 20;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -765,6 +766,7 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"es" | b"es-es" => Some(3),
         b"it" | b"it-it" => Some(4),
         b"nl" | b"nl-nl" => Some(5),
+        b"nl-nodead" => Some(LAYOUT_NL_NODEAD),
         b"jp" | b"jp-jp" => Some(6),
         b"jp-swapctrlcaps" => Some(LAYOUT_JP_SWAPCTRLCAPS),
         b"dk" => Some(LAYOUT_DK),
@@ -3391,4 +3393,107 @@ mod probe_fifo {
         release(key);
         event(KEYBOARD_RELEASED, key, symbol) && down && queue_pop().is_none()
     }
+}
+
+/// Compare exact Dutch nodead selection and overlay through the production FIFO.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_nl_nodead_probe() -> (bool, u8, bool, bool, bool, bool) {
+    use probe_fifo::{pair, press, release, reset};
+
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (false, 0, false, false, false, false);
+    }
+    let original = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let nl = layout_from_map_contents(b"nl\n");
+    let variant = layout_from_map_contents(b"nl-nodead\n");
+    let selected = variant.is_some()
+        && variant != nl
+        && variant == layout_from_map_contents(b"nl-nodead\r\n")
+        && layout_from_map_contents(b"nl-nl-nodead").is_none();
+    // Baseline intentionally falls back to the Dutch parent, not US.
+    KEYBOARD_LAYOUT.store(variant.or(nl).unwrap_or(0), Ordering::Release);
+
+    // Independent oracle: pinned libogc 635e9e02 ukbdmap.c:1065–1070
+    // and wskbdutil.c:296–308. C rows expand to these numeric keysyms.
+    let mut cells = 0;
+    for (key, groups) in [
+        (46, [0x00b0, 0x007e, 0x00b8, 0x00b8]),
+        (47, [0x0022, 0x005e, 0x0022, 0x005e]),
+        (52, [0x0027, 0x0060, 0x0027, 0x0060]),
+    ] {
+        for (column, symbol) in groups.into_iter().enumerate() {
+            reset();
+            // Engage Dutch Mode_switch by pressing Right Alt before
+            // Shift, which would otherwise select Multi_key.
+            if column & 2 != 0 {
+                press(230);
+                queue_flush();
+            }
+            if column & 1 != 0 {
+                press(225);
+                queue_flush();
+            }
+            let matched = pair(key, symbol);
+            let letter = pair(4, if column & 1 == 0 { 0x0061 } else { 0x0041 });
+            cells += u8::from(matched && letter);
+        }
+    }
+
+    reset();
+    let group1 = pair(31, 0x0032) && pair(45, 0x002f);
+    press(230);
+    let mode_down = queue_pop().is_some_and(|e| {
+        e.keycode == 230
+            && e.type_ == KEYBOARD_PRESSED
+            && e.symbol == 0xf10a
+            && e.modifiers == MOD_MODESHIFT
+    });
+    let group2 = pair(31, 0x00b2) && pair(45, 0x005c);
+    let mut ctrl = true;
+    for key in [224, 228] {
+        press(key);
+        queue_flush();
+        ctrl &= pair(31, 0x0032);
+        release(key);
+        queue_flush();
+        ctrl &= pair(31, 0x00b2);
+    }
+    press(225);
+    queue_flush();
+    let shifted_group2 = pair(31, 0x00b2);
+    release(225);
+    queue_flush();
+    release(230);
+    let mode_up = queue_pop().is_some_and(|e| {
+        e.keycode == 230 && e.type_ == KEYBOARD_RELEASED && e.symbol == 0xf10a && e.modifiers == 0
+    });
+    let mode = group1 && mode_down && group2 && shifted_group2 && mode_up && pair(31, 0x0032);
+
+    reset();
+    press(57);
+    release(57);
+    queue_flush();
+    let caps_only = pair(4, 0x0041) && pair(53, 0x0040);
+    press(225);
+    queue_flush();
+    let caps_and_shift = pair(4, 0x0041) && pair(53, 0x00a7);
+    release(225);
+    queue_flush();
+    press(230);
+    queue_flush();
+    let caps = caps_only && caps_and_shift && pair(53, 0x00ac) && pair(46, 0x00b8);
+
+    reset();
+    KEYBOARD_LAYOUT.store(nl.unwrap_or(0), Ordering::Release);
+    press(52);
+    release(52);
+    let parent_dead = queue_pop().is_none() && pair(4, 0x00e1);
+    reset();
+    KEYBOARD_LAYOUT.store(original, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (selected, cells, mode, ctrl, caps, parent_dead)
 }

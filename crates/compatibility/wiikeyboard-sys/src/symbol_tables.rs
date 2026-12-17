@@ -29,6 +29,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
     };
     match layout {
         super::LAYOUT_DE_NODEAD => 1,
+        super::LAYOUT_NL_NODEAD => 5,
         super::LAYOUT_US_DVORAK | super::LAYOUT_UK => 0,
         layout if nordic_parent(layout).is_some() => 0,
         _ => layout,
@@ -191,17 +192,19 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some([symbol; 4]);
     }
     let layout = swap_ctrl_caps_parent(layout).unwrap_or(layout);
-    if layout == super::LAYOUT_DE_NODEAD {
-        // NetBSD wscons de-nodead overrides only these three HID usages.
-        let overlay = match key {
-            46 => Some([0x0027, 0x0060, 0x0027, 0x0060]),
-            48 => Some([0x002b, 0x002a, 0x007e, 0x007e]),
-            53 => Some([0x005e, 0x00b0, 0x005e, 0x00b0]),
-            _ => None,
-        };
-        if overlay.is_some() {
-            return overlay;
-        }
+    // These wscons child layouts replace three usages each and otherwise
+    // inherit their parent's ordinary and AltGr columns.
+    let nodead = match (layout, key) {
+        (super::LAYOUT_DE_NODEAD, 46) => Some([0x0027, 0x0060, 0x0027, 0x0060]),
+        (super::LAYOUT_DE_NODEAD, 48) => Some([0x002b, 0x002a, 0x007e, 0x007e]),
+        (super::LAYOUT_DE_NODEAD, 53) => Some([0x005e, 0x00b0, 0x005e, 0x00b0]),
+        (super::LAYOUT_NL_NODEAD, 46) => Some([0x00b0, 0x007e, 0x00b8, 0x00b8]),
+        (super::LAYOUT_NL_NODEAD, 47) => Some([0x0022, 0x005e, 0x0022, 0x005e]),
+        (super::LAYOUT_NL_NODEAD, 52) => Some([0x0027, 0x0060, 0x0027, 0x0060]),
+        _ => None,
+    };
+    if nodead.is_some() {
+        return nodead;
     }
     if layout == super::LAYOUT_US_DVORAK
         && let Some([plain, shifted]) = us_dvorak_pair(key)
