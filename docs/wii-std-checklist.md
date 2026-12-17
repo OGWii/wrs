@@ -275,7 +275,7 @@ supplied or detected. The result was **405 passed, 8 failed**, not an overall pa
 Final main return and TLS cleanup also completed. Evidence:
 [structured returned checks](hardware-evidence/wii-std-readiness-rvl001-20261015.json)
 and [Wii framebuffer](hardware-evidence/wii-std-readiness-rvl001-20261015.png).
-The complete raw run artifacts remain in `target/wii-runs/1792070611-686276000-10.0.0.242/`.
+The original raw run used run ID `1792070611-686276000`.
 
 Keep real media removal, interrupted writes, power loss, RTC failure, terminal
 panic/entropy and all unexercised cases open. These passes apply to the tested
@@ -285,8 +285,8 @@ The later network-only run `1792071595-115194000` returned 109 passed and
 3 failed. SD and USB were removed. This run did not execute either storage
 suite. It confirmed that a native 32-byte HTTP receive returns `HTTP/`, while
 the five-byte std receive returns `HTTP\0`. The local TCP acceptance and UDP
-broadcast option checks also failed. The actual report and framebuffer are in
-`target/wii-runs/1792071595-115194000-10.0.0.242/`.
+broadcast option checks also failed. The report and framebuffer belong to
+run ID `1792071595-115194000`.
 
 The next build uses one shared receive buffer and reader mutex per socket.
 Short stream reads keep extra bytes for later reads through any clone. Datagram
@@ -300,7 +300,7 @@ on the same RVL-001 without SD or USB. The complete returned report records
 read through a clone both passed. Final socket cleanup also passed. Local TCP
 acceptance, the UDP broadcast option, and UDP datagram acceptance remain open.
 The latter reached a real IOS send error `-63` (newlib `95`). The full report and
-framebuffer are in `target/wii-runs/1792071743-658606000-10.0.0.242/`.
+framebuffer belong to run ID `1792071743-658606000`.
 
 The network-only run `1792074739-165610000` tested DOL SHA-256
 `3c7392d3d14a6dc446d1ff1fa2c8da71010cc7150c1055f0d97b01c9b797af55` on the
@@ -314,4 +314,4 @@ sending. The probe shows its final report for five seconds, then requests a
 return to the System Menu. Evidence:
 [structured result](hardware-evidence/wii-std-network-rvl001-20261015.json),
 [Wii framebuffer](hardware-evidence/wii-std-network-rvl001-20261015.png), and
-raw artifacts in `target/wii-runs/1792074739-165610000-10.0.0.242/`.
+raw artifacts for run ID `1792074739-165610000`.

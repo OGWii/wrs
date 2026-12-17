@@ -95,7 +95,7 @@ Rust path also tracks presses, holds, and releases, selects a Wii Remote with a
 valid IR pointer as pointer owner, and reads PAD channel zero. PAD channel-zero
 buttons remain included. When a pointer owner exists, that Remote supplies the
 Remote button events. With no owner, connected Wii Remote button events are
-combined. The input scan and mapping are in `RustPorts/hbc-rs/src/platform/input.rs`.
+combined. The input scan and mapping are in `WeeToolz/hbc-rs/src/platform/input.rs`.
 
 | Logical action | GameCube PAD source mask | Wii Remote source mask | Rust event/use |
 | --- | --- | --- | --- |
@@ -153,7 +153,7 @@ required.
 
 The following comparison covers the logical button conversion in
 `C-sources/hbc/channel/channelapp/source/controls.c` and `controls.h` against
-`RustPorts/hbc-rs/src/platform/input.rs`. The comparison is source review only.
+`WeeToolz/hbc-rs/src/platform/input.rs`. The comparison is source review only.
 The observed controller behavior on a Wii remains unverified.
 
 | Physical input | C action mask | Rust logical action | Source comparison |
@@ -218,7 +218,7 @@ No Wii acceptance result is added by this document.
 
 ## Source register
 
-- Rust HBC: `RustPorts/hbc-rs/src/platform/input.rs`, `src/app.rs`, `src/runtime.rs`, and `src/main.rs`.
+- Rust HBC: `WeeToolz/hbc-rs/src/platform/input.rs`, `src/app.rs`, `src/runtime.rs`, and `src/main.rs`.
 - C HBC: `C-sources/hbc/channel/channelapp/source/controls.c`, `controls.h`, and screen handlers under `source/`.
 - C libogc PAD and WPAD API: `C-sources/libogc/gc/ogc/pad.h`, `libogc/pad.c`, `gc/wiiuse/wpad.h`, and `wiiuse/wpad.c`.
 - No matching C sources for the seven Rust game examples were found under `C-sources/`.

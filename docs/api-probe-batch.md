@@ -86,13 +86,13 @@ For example, draft a manifest for an unverified network API. Replace the
 probe function and symbol with your selection.
 
 ```sh
-python3 scripts/api-probe-batch.py manifest --crate ogc-network --probe runtime_probe --evidence-path probes/ogc-system-probe/src/runtime_probe.rs --function probe_socket_select --api-prefix net select > /tmp/libogc-api-batch.json
+python3 scripts/api-probe-batch.py manifest --crate ogc-network --probe runtime_probe --evidence-path probes/ogc-system-probe/src/runtime_probe.rs --function probe_socket_select --api-prefix net select > /Volumes/SSD/WiiDev/tmp/libogc-api-batch.json
 ```
 
 After you fill in the check labels, run the batch and review the report.
 
 ```sh
-python3 scripts/api-probe-batch.py run /tmp/libogc-api-batch.json docs/dolphin-runs/new-batch --dolphin /Applications/Dolphin.app/Contents/MacOS/Dolphin
+python3 scripts/api-probe-batch.py run /Volumes/SSD/WiiDev/tmp/libogc-api-batch.json docs/dolphin-runs/new-batch --dolphin "${DOLPHIN_NOGUI:?Set the headless Dolphin executable path}"
 python3 scripts/api-probe-batch.py finish docs/dolphin-runs/new-batch
 ```
 
@@ -115,7 +115,7 @@ python3 scripts/api-probe-batch.py report docs/dolphin-runs/new-batch --compare 
 ```
 
 To audit an existing inventory without changing it, run
-`cargo xtask audit-stubs --json /tmp/libogc-completeness.json`. Add
+`cargo xtask audit-stubs --json /Volumes/SSD/WiiDev/tmp/libogc-completeness.json`. Add
 `--refresh-inventory` to regenerate the inventory and audit the same
 snapshot. Both modes exit with status 1 if completeness entries remain.
 The JSON is written after the source audit and inventory step succeed.

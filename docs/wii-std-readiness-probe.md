@@ -173,7 +173,7 @@ The Wii probe read model `RVL-001(USA)` from settings and Hollywood revision
 RVL-101 / RVK-CPU-01 identification for the std thread probe; the combined
 probe did not verify that board label. See the [combined Wii result](hardware-evidence/wii-std-readiness-rvl001-20261015.json),
 [captured screen](hardware-evidence/wii-std-readiness-rvl001-20261015.png),
-and raw run directory `target/wii-runs/1792070611-686276000-10.0.0.242/`.
+and run ID `1792070611-686276000`.
 
 NOT RUN: USB FAT persistence acceptance, media removal, interrupted writes,
 power-loss/recovery, and panic/entropy terminal modes through HBC. The later

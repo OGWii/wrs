@@ -187,7 +187,7 @@ target/xtask/probes/lwp_probe.dol
 Run on a real Wii and retain:
 
 - the full visible-console result;
-- `/tmp/ogc-system-probe.log` when available;
+- the Wii NAND log `/tmp/ogc-system-probe.log` when available;
 - any mounted log produced by the aggregate probe logger;
 - final counters;
 - the first failure, if any;

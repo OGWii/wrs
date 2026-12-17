@@ -17,7 +17,7 @@ prevents an upload's `--restart-after-probe` argument from returning to HBC
 before the DOL can request the System Menu. Other probes keep the existing
 `summary` behavior.
 
-Build from `RustPorts/libogc-rs`:
+Build from `WeeToolz/libogc-rs`:
 
 ```sh
 cargo xtask build-dol ogc-system-probe --bin reset_to_menu_probe \
@@ -26,7 +26,8 @@ cargo xtask build-dol ogc-system-probe --bin reset_to_menu_probe \
 ```
 
 The repository root `run-reset-to-menu.command` uses the existing
-`run-wii-probe.command` runner. It supplies host 10.0.0.139 and Wii 10.0.0.242.
+`run-wii-probe.command` runner. Its stored addresses are obsolete. Verify the host and Wii settings
+against the workspace DEVELOPER.md before use.
 It disables the optional recovery reset and return-to-HBC options because this
 DOL performs its own explicit System Menu reset. Launch the command through
 the signed-in Terminal app, as the existing hardware workflow requires.
@@ -47,8 +48,8 @@ network report was not validated in that run.
 The real-Wii attempt used run ID `1792331594-309782000`. Its report listener
 opened on the Mac, but the Wii refused TCP port 4299 throughout the five-second
 readiness wait. No data was uploaded; DOL entry and reset were not tested on
-the Wii. The result is saved at:
-`target/wii-runs/1792331594-309782000-10.0.0.242/result.json`.
+the Wii. The report has
+run ID `1792331594-309782000`.
 
 The source audit passes. The completeness audit still stops at the existing
 stale `src/lib.rs:840 mp3player-sys::init` implementation evidence.
@@ -56,7 +57,7 @@ stale `src/lib.rs:840 mp3player-sys::init` implementation evidence.
 ### Reference Wiiload retry through Terminal
 
 The probe was retried through the devkitPro reference sender after launching the
-`.command` file in signed-in Terminal. The command used `WIILOAD=tcp:10.0.0.242`
+`.command` file in signed-in Terminal. The command used the obsolete destination `WIILOAD=tcp:10.0.0.242`
 and `target/xtask/probes-agent/reset_to_menu_probe.dol` (SHA-256
 `cc314d089a038baf16ffbca388b1098be7a0062ea3a06b9d3c3316eb7c0a4d09`).
 Reference Wiiload returned status 1 with `Connection refused` on TCP 4299.
