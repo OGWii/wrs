@@ -33,7 +33,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
         super::LAYOUT_US_DVORAK | super::LAYOUT_UK | super::LAYOUT_CF | super::LAYOUT_CF_NODEAD => {
             0
         }
-        super::LAYOUT_PT | super::LAYOUT_PT_APPLE | super::LAYOUT_LA => 0,
+        super::LAYOUT_PT | super::LAYOUT_PT_APPLE | super::LAYOUT_LA | super::LAYOUT_BR => 0,
         layout if nordic_parent(layout).is_some() || is_swiss_layout(layout) => 0,
         _ => layout,
     }
@@ -353,6 +353,31 @@ fn swiss_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Brazilian wscons rows: pinned libogc 635e9e02, libwiikeyboard/ukbdmap.c:820–840.
+fn brazilian_symbols(key: u8) -> Option<[u16; 4]> {
+    Some(match key {
+        30 => [0x0031, 0x0021, 0x00b9, 0x00b9],
+        31 => [0x0032, 0x0040, 0x00b2, 0x00b2],
+        32 => [0x0033, 0x0023, 0x00b3, 0x00b3],
+        33 => [0x0034, 0x0024, 0x00a3, 0x00a3],
+        34 => [0x0035, 0x0025, 0x00a2, 0x00a2],
+        35 => [0x0036, 0x0308, 0x00ac, 0x00ac],
+        46 => [0x003d, 0x002b, 0x00a7, 0x00a7],
+        47 => [0x0301, 0x0300, 0x0301, 0x0300],
+        48 => [0x005b, 0x007b, 0x00aa, 0x00aa],
+        49 => [0x005d, 0x007d, 0x00ba, 0x00ba],
+        50 => [0x005d, 0x007d, 0x00ba, 0x00ba],
+        51 => [0x00e7, 0x00c7, 0x00e7, 0x00c7],
+        52 => [0x0303, 0x0302, 0x0303, 0x0302],
+        53 => [0x0027, 0x0022, 0x0027, 0x0022],
+        56 => [0x003b, 0x003a, 0x003b, 0x003a],
+        99 => [0xf29f, 0xf22e, 0xf29f, 0xf22e],
+        100 => [0x005c, 0x007c, 0x005c, 0x007c],
+        136 => [0x002f, 0x003f, 0x00b0, 0x00b0],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -374,6 +399,11 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some(groups);
     }
     if let Some(groups) = swiss_symbols(layout, key) {
+        return Some(groups);
+    }
+    if layout == super::LAYOUT_BR
+        && let Some(groups) = brazilian_symbols(key)
+    {
         return Some(groups);
     }
     let logical = modifier_keycode(layout, key);

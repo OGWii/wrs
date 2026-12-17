@@ -161,6 +161,7 @@ const LAYOUT_SG: u8 = 26;
 const LAYOUT_SG_NODEAD: u8 = 27;
 const LAYOUT_SF: u8 = 28;
 const LAYOUT_SF_NODEAD: u8 = 29;
+const LAYOUT_BR: u8 = 30;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -545,7 +546,7 @@ fn mode_shift(modifiers: u16) -> bool {
         && modifiers & (MOD_CONTROL_L | MOD_CONTROL_R) == 0
 }
 
-fn keypad_symbol(key: u8, modifiers: u16) -> Option<u16> {
+fn keypad_symbol(layout: u8, key: u8, modifiers: u16) -> Option<u16> {
     const OPERATORS: [u16; 5] = [0xf22f, 0xf22a, 0xf22d, 0xf22b, 0xf20d];
     const NAVIGATION: [u16; 11] = [
         0xf29c, 0xf299, 0xf29b, 0xf296, 0xf29d, 0xf298, 0xf295, 0xf297, 0xf29a, 0xf29e, 0xf29f,
@@ -560,7 +561,9 @@ fn keypad_symbol(key: u8, modifiers: u16) -> Option<u16> {
         Some(match offset {
             0..=8 => 0xf231 + u16::from(offset),
             9 => 0xf230,
-            _ => 0xf29f,
+            // The keypad decimal key may have an explicit layout row.
+            // Its navigation plane and unmapped layouts keep Delete.
+            _ => symbol_tables::extended(layout, key).map_or(nav, |groups| groups[1]),
         })
     } else {
         Some(nav)
@@ -582,10 +585,10 @@ fn is_dead_symbol(symbol: u16) -> bool {
 }
 
 fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
-    if let Some(symbol) = keypad_symbol(key_code, modifiers) {
+    let layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    if let Some(symbol) = keypad_symbol(layout, key_code, modifiers) {
         return symbol;
     }
-    let layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
     let shift = (modifiers & (MOD_SHIFT_L | MOD_SHIFT_R | MOD_SHIFTLOCK)) != 0;
     let caps = (modifiers & MOD_CAPSLOCK) != 0;
     if let Some(groups) = symbol_tables::extended(layout, key_code) {
@@ -794,6 +797,7 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"sg-nodead" => Some(LAYOUT_SG_NODEAD),
         b"sf" => Some(LAYOUT_SF),
         b"sf-nodead" => Some(LAYOUT_SF_NODEAD),
+        b"br" => Some(LAYOUT_BR),
         _ => None,
     }
 }
