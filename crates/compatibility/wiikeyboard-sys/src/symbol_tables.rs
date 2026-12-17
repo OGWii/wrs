@@ -1,10 +1,24 @@
 // Derived from NetBSD wscons tables in libogc 635e9e02.
 // License and copyright notices: see ../LICENSE-NetBSD.
 
+const fn swap_ctrl_caps_parent(layout: u8) -> Option<u8> {
+    Some(match layout {
+        super::LAYOUT_US_DVORAK_SWAPCTRLCAPS => super::LAYOUT_US_DVORAK,
+        super::LAYOUT_US_SWAPCTRLCAPS => 0,
+        super::LAYOUT_FR_SWAPCTRLCAPS => 2,
+        super::LAYOUT_JP_SWAPCTRLCAPS => 6,
+        _ => return None,
+    })
+}
+
 pub(super) const fn base_layout(layout: u8) -> u8 {
+    let layout = match swap_ctrl_caps_parent(layout) {
+        Some(parent) => parent,
+        None => layout,
+    };
     match layout {
         super::LAYOUT_DE_NODEAD => 1,
-        super::LAYOUT_US_DVORAK | super::LAYOUT_US_DVORAK_SWAPCTRLCAPS => 0,
+        super::LAYOUT_US_DVORAK => 0,
         _ => layout,
     }
 }
@@ -56,10 +70,14 @@ fn us_dvorak_pair(key: u8) -> Option<[u16; 2]> {
 }
 
 pub(super) const fn modifier_keycode(layout: u8, key: u8) -> u8 {
-    match (layout, key) {
-        (super::LAYOUT_US_DVORAK_SWAPCTRLCAPS, 57) => 224,
-        (super::LAYOUT_US_DVORAK_SWAPCTRLCAPS, 224) => 57,
-        _ => key,
+    if swap_ctrl_caps_parent(layout).is_some() {
+        match key {
+            57 => 224,
+            224 => 57,
+            _ => key,
+        }
+    } else {
+        key
     }
 }
 
@@ -75,6 +93,7 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         };
         return Some([symbol; 4]);
     }
+    let layout = swap_ctrl_caps_parent(layout).unwrap_or(layout);
     if layout == super::LAYOUT_DE_NODEAD {
         // NetBSD wscons de-nodead overrides only these three HID usages.
         let overlay = match key {
@@ -87,10 +106,8 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
             return overlay;
         }
     }
-    if matches!(
-        layout,
-        super::LAYOUT_US_DVORAK | super::LAYOUT_US_DVORAK_SWAPCTRLCAPS
-    ) && let Some([plain, shifted]) = us_dvorak_pair(key)
+    if layout == super::LAYOUT_US_DVORAK
+        && let Some([plain, shifted]) = us_dvorak_pair(key)
     {
         // C leaves both AltGr columns equal to the normal columns.
         return Some([plain, shifted, plain, shifted]);

@@ -141,6 +141,9 @@ static CALLBACK_PRESENT: AtomicBool = AtomicBool::new(false);
 const LAYOUT_DE_NODEAD: u8 = 7;
 const LAYOUT_US_DVORAK: u8 = 8;
 const LAYOUT_US_DVORAK_SWAPCTRLCAPS: u8 = 9;
+const LAYOUT_US_SWAPCTRLCAPS: u8 = 10;
+const LAYOUT_FR_SWAPCTRLCAPS: u8 = 11;
+const LAYOUT_JP_SWAPCTRLCAPS: u8 = 12;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -745,15 +748,18 @@ fn layout_symbol(layout: u8, key: u8, shifted: bool) -> Option<u16> {
 fn layout_from_name(name: &[u8]) -> Option<u8> {
     match name {
         b"us" => Some(0),
+        b"us-swapctrlcaps" => Some(LAYOUT_US_SWAPCTRLCAPS),
         b"us-dvorak" => Some(LAYOUT_US_DVORAK),
         b"us-swapctrlcaps-dvorak" => Some(LAYOUT_US_DVORAK_SWAPCTRLCAPS),
         b"de" | b"de-de" => Some(1),
         b"de-nodead" | b"de-de-nodead" => Some(LAYOUT_DE_NODEAD),
         b"fr" | b"fr-fr" | b"fr-azerty" => Some(2),
+        b"fr-swapctrlcaps" => Some(LAYOUT_FR_SWAPCTRLCAPS),
         b"es" | b"es-es" => Some(3),
         b"it" | b"it-it" => Some(4),
         b"nl" | b"nl-nl" => Some(5),
         b"jp" | b"jp-jp" => Some(6),
+        b"jp-swapctrlcaps" => Some(LAYOUT_JP_SWAPCTRLCAPS),
         _ => None,
     }
 }
@@ -2920,5 +2926,114 @@ pub unsafe fn dolphin_dvorak_swapctrlcaps_probe() -> (bool, bool, bool, bool, bo
         control_to_caps,
         inherited,
         dvorak_control && us_control,
+    )
+}
+
+/// Compare each named Control/Caps variant with the pinned C overlay.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_parent_swapctrlcaps_probe() -> (u8, u8, u8, u8, bool) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (0, 0, 0, 0, false);
+    }
+    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let reset = |layout: Option<u8>| {
+        KEYBOARD_LAYOUT.store(layout.unwrap_or(0), Ordering::Release);
+        reset_scan_state();
+        queue_flush();
+    };
+    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
+    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
+    let event = |kind, key, symbol, modifiers| {
+        queue_pop().is_some_and(|e| {
+            e.type_ == kind && e.keycode == key && e.symbol == symbol && e.modifiers == modifiers
+        })
+    };
+    let pair = |key, symbol, modifiers| {
+        press(key);
+        let down = event(KEYBOARD_PRESSED, key, symbol, modifiers);
+        release(key);
+        event(KEYBOARD_RELEASED, key, symbol, modifiers) && down
+    };
+    let variants: [(&[u8], &[u8], u8, u16, u16); 3] = [
+        (b"us-swapctrlcaps\n", b"us", 5, 0x0062, 0x0042),
+        (b"fr-swapctrlcaps\n", b"fr", 20, 0x0061, 0x0041),
+        (b"jp-swapctrlcaps\n", b"jp", 5, 0x0062, 0x0042),
+    ];
+    let (mut selected, mut momentary, mut toggled, mut inherited) = (0, 0, 0, 0);
+    for (case, (name, base, letter, lower, upper)) in variants.into_iter().enumerate() {
+        let parent = layout_from_name(base);
+        let variant = layout_from_map_contents(name);
+        let bit = 1 << case;
+        if variant.is_some() && variant != parent {
+            selected |= bit;
+        }
+        let variant = variant.or(parent);
+
+        reset(variant);
+        press(57);
+        let mut control = event(KEYBOARD_PRESSED, 57, 0xf103, MOD_CONTROL_L);
+        control &= pair(letter, lower, MOD_CONTROL_L);
+        release(57);
+        control &= event(KEYBOARD_RELEASED, 57, 0xf103, 0);
+        control &= pair(letter, lower, 0);
+        if control {
+            momentary |= bit;
+        }
+
+        reset(variant);
+        let mut caps = pair(224, 0xf105, MOD_CAPSLOCK);
+        caps &= pair(letter, upper, MOD_CAPSLOCK);
+        press(57);
+        caps &= event(KEYBOARD_PRESSED, 57, 0xf103, MOD_CAPSLOCK | MOD_CONTROL_L);
+        caps &= pair(letter, upper, MOD_CAPSLOCK | MOD_CONTROL_L);
+        release(57);
+        caps &= event(KEYBOARD_RELEASED, 57, 0xf103, MOD_CAPSLOCK);
+        caps &= pair(224, 0xf105, 0);
+        caps &= pair(letter, lower, 0);
+        if caps {
+            toggled |= bit;
+        }
+
+        reset(variant);
+        let same_parent = match case {
+            0 => {
+                let base = pair(20, 0x0071, 0);
+                press(225);
+                queue_flush();
+                pair(31, 0x0040, MOD_SHIFT_L) && base
+            }
+            1 => {
+                let azerty = pair(20, 0x0061, 0) && pair(4, 0x0071, 0);
+                press(230);
+                queue_flush();
+                pair(32, 0x0023, MOD_MODESHIFT) && azerty
+            }
+            2 => {
+                let jis = pair(47, 0x0040, 0);
+                press(225);
+                queue_flush();
+                pair(47, 0x0060, MOD_SHIFT_L) && pair(35, 0x0026, MOD_SHIFT_L) && jis
+            }
+            _ => false,
+        };
+        if same_parent {
+            inherited |= bit;
+        }
+    }
+
+    reset(Some(original_layout));
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    // SAFETY: same exclusive access; our state and initialization are reset.
+    let (name, control, caps, map, ordinary) = unsafe { dolphin_dvorak_swapctrlcaps_probe() };
+    (
+        selected,
+        momentary,
+        toggled,
+        inherited,
+        name && control && caps && map && ordinary,
     )
 }
