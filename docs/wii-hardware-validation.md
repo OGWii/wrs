@@ -86,47 +86,19 @@ the read path, not a change to protection state or an IOS reload.
 
 ## Capture the physical Wii video output
 
-Build the EasyCap Studio checkout and add its `target/release` directory to
-`PATH`. Use the `easycap-studio` CLI to capture the physical Wii output during
-a hardware debug run. The device uses direct USB access; it is not a generic
-macOS camera.
+Follow “Reuse an active EasyCap session” in the workspace `DEVELOPER.md`
+and `Tools/EasyCap/docs/CLI_CAPTURE.md`
+to check for a capture device and keep one USB owner. Reuse an active preview
+when possible. Do not start another process that claims the same device.
 
-Check for the capture card before a run:
+Use the shared guide's short-clip procedure for sound or motion. If there
+is no active preview, prepare a task-owned directory under
+`/Volumes/SSD/WiiDev/tmp` and follow the standalone capture instructions in
+the CLI guide. Do not stop an active session to obtain a clip.
 
-```sh
-easycap-studio list
-```
-
-The supported USB IDs are `1c88:003c` for capture and `1c88:0007` for the
-bootloader. No listed device means capture is unavailable. The CLI capture
-commands do not load firmware. If the device needs firmware, use the
-separate EasyCap Studio firmware workflow. Do not add an automatic firmware
-upload to a Wii debug run. Only one application can claim the USB interface;
-stop GUI capture before using the CLI.
-
-Create an evidence directory, then save a screen image or a raw frame:
-
-```sh
-mkdir -p target/wii-runs/capture
-easycap-studio snapshot \
-  --output target/wii-runs/capture/screen.png --timeout 15
-easycap-studio raw-frame \
-  --output target/wii-runs/capture/screen.uyvy --timeout 15
-```
-
-For a startup failure or a freeze, start a bounded recording in a separate
-Terminal before the existing Wiiload launcher:
-
-```sh
-easycap-studio record \
-  --output target/wii-runs/capture/video.mkv --seconds 60 --no-audio
-```
-
-The examples use the default composite input. Use `--input s-video` only
-when the physical connection uses S-Video; that input remains experimental.
-Capture is native NTSC at 720x480. The recording time limit includes device
-setup. Omit `--no-audio` when audio evidence is required, but treat audio
-synchronization as unverified until a physical synchronization test passes.
+Use composite input for this workspace unless the Wii is connected by
+S-Video. Capture is native NTSC at 720 × 480. Treat audio synchronization
+as unverified until a physical synchronization test passes.
 
 Retain capture logs and review the saved files. Place the evidence in the
 matching Wiiload run directory and record the run ID, DOL SHA-256, capture
@@ -220,7 +192,7 @@ USB input is not yet verified.
 
 ## Reset to Homebrew Channel
 
-On 2026-09-29, repeated runs of `video_probe.dol` on the Wii at `10.0.0.242`
+On 2026-09-29, repeated physical runs of `video_probe.dol`
 ended with the Wii back at the Homebrew Channel. The probe run used
 `SYS_RESTART` through `ogc_system::reset_system`; the host recorded
 `recovery_boot_status: returned_to_hbc` for runs `1790704947-634616000` and
@@ -278,8 +250,7 @@ callback order, active buffer pointer, and VI register readback.
 
 Hardware run `1790714280-559707000` tested DOL SHA-256
 `36e4c8784c68a94f417cea5e6837b2acfcc07c73d40548c7060952e22506494e`.
-Its result is in
-`target/wii-runs/1790714280-559707000-10.0.0.242/result.json`.
+The original run ID was `1790714280-559707000`.
 
 | Measurement | Result |
 | --- | --- |
@@ -347,7 +318,7 @@ progressive output have not been checked on a display.
 Run `1790719069-587573000` tested an experimental TCP close-acknowledgment
 step. The host saved the WIP1 startup record, but it did not receive the final
 WIR2 report. The host timed out after accepting one Wii connection. A later
-readiness check could not reach the Wii at `10.0.0.242:4299`.
+readiness check could not reach the Wii upload service on TCP port 4299.
 
 The current code removes the blocking acknowledgment read and keeps the Wii
 network stack active between the progress connection and final report. The
