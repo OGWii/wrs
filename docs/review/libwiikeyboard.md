@@ -306,3 +306,18 @@ and inherited US controls. This is not a complete test of every inherited
 key or modifier, including Caps+Shift. No physical keyboard, file loading,
 or USB/LED transport was tested. The registered keyboard DOL compiled
 and linked; only the focused DOL ran.
+
+## 2026-12-17 inherited Caps+Shift selection
+
+Pinned C `libwiikeyboard/keyboard.c:283-289` uppercases the base
+column for Caps Lock alone, but uses the shifted column if Shift is
+held. Rust no longer cancels Shift on inherited ASCII letters when
+Caps Lock is active. The extended layout path is unchanged.
+
+A synthetic Wii Dolphin production-event probe reproduced the old
+US and French selections, then verified the fix. Dvorak already
+passed; ordinary Caps, Shift and punctuation remained unchanged.
+The exact build atop the Nordic update also passed the same controls
+(DOL SHA-256
+`a9fac93c745c9e99ffb04923fe609f92bbc22fcfedbfc1052e3ed114114a999f`).
+No physical keyboard or live USB path was exercised.
