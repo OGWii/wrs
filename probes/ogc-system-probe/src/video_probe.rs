@@ -92,6 +92,7 @@ pub fn run(logger: &mut ProbeLogger) {
         return;
     }
 
+    probe_preferred_mode_storage(logger);
     probe_raw_video(logger, rmode);
     probe_gx_canvas_dimensions(logger, rmode);
 
@@ -7105,6 +7106,38 @@ fn check_selected_mode_retrace(logger: &mut ProbeLogger, mode: u32) {
         video::ticks_to_microseconds(average_ticks, clock_hz),
     );
     logger.record("VI wait matches selected mode timing", within_tolerance);
+}
+
+fn probe_preferred_mode_storage(logger: &mut ProbeLogger) {
+    let irq_state = ogc_irq::irq_disable();
+    // SAFETY: The probe serializes preferred mode access and holds no
+    // references to library-owned storage. It restores the mode before use.
+    let preserved = unsafe {
+        let preferred = video::get_preferred_mode(null_mut());
+        if preferred.is_null() {
+            false
+        } else {
+            let original = (*preferred).vi_x_origin;
+            let marker = original ^ 1;
+            let mut copy = preferred.read();
+            (*preferred).vi_x_origin = marker;
+            let copied = video::get_preferred_mode(&mut copy);
+            let same = video::get_preferred_mode(null_mut());
+            let aliased = video::get_preferred_mode(preferred);
+            let preserved = core::ptr::eq(copied, &copy)
+                && copy.vi_x_origin == marker
+                && same == preferred
+                && aliased == preferred
+                && (*preferred).vi_x_origin == marker;
+            (*preferred).vi_x_origin = original;
+            preserved
+        }
+    };
+    ogc_irq::irq_restore(irq_state);
+    logger.record(
+        "VI preferred mode preserves caller edits and copies",
+        preserved,
+    );
 }
 
 fn init_display(logger: &mut ProbeLogger) -> *mut video::GxrModeObj {
