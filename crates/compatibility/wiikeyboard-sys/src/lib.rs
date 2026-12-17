@@ -595,7 +595,7 @@ fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
     let layout = symbol_tables::base_layout(layout);
     let is_letter = ((4..=29).contains(&key_code) && !(layout == 2 && key_code == 16))
         || (matches!(layout, 2 | 3) && key_code == 51);
-    let use_shifted = if is_letter { shift ^ caps } else { shift };
+    let use_shifted = shift || (caps && is_letter);
     if let Some(symbol) = layout_symbol(layout, key_code, use_shifted) {
         return symbol;
     }
@@ -3177,4 +3177,76 @@ pub unsafe fn dolphin_nordic_probe() -> (u8, u16, u16, u8, u8, u8) {
     KEYBOARD_LAYOUT.store(original, Ordering::Release);
     KEYBOARD_INITIALIZED.store(false, Ordering::Release);
     (selected, cells, total, modes, caps, inherited)
+}
+
+/// Synthetic Caps and Shift controls through the production Wii keyboard FIFO.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_caps_shift_probe() -> (u8, u8, u8) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (0, 0, 0);
+    }
+    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let reset = |layout| {
+        KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+        reset_scan_state();
+        queue_flush();
+    };
+    let pair = |key, symbol, modifiers| {
+        submit_usb_event(USBKEYBOARD_PRESSED, key);
+        let down = queue_pop().is_some_and(|e| {
+            e.type_ == KEYBOARD_PRESSED
+                && e.keycode == key
+                && e.symbol == symbol
+                && e.modifiers == modifiers
+        });
+        submit_usb_event(USBKEYBOARD_RELEASED, key);
+        let up = queue_pop().is_some_and(|e| {
+            e.type_ == KEYBOARD_RELEASED
+                && e.keycode == key
+                && e.symbol == symbol
+                && e.modifiers == modifiers
+        });
+        down && up
+    };
+    let cases: [(&[u8], u8, u16, u16, u8, u16, u16); 3] = [
+        (b"us", 4, 0x61, 0x41, 30, 0x31, 0x21),
+        (b"fr", 20, 0x61, 0x41, 16, 0x2c, 0x3f),
+        (b"us-dvorak", 5, 0x78, 0x58, 20, 0x27, 0x22),
+    ];
+    let (mut selected, mut caps_shift, mut controls) = (0, 0, 0);
+    for (case, (name, letter, lower, upper, punct, plain, shifted)) in cases.into_iter().enumerate() {
+        let Some(layout) = layout_from_name(name) else {
+            continue;
+        };
+        let bit = 1 << case;
+        selected |= bit;
+        reset(layout);
+        let normal = pair(letter, lower, 0) && pair(punct, plain, 0);
+        submit_usb_event(USBKEYBOARD_PRESSED, 225);
+        queue_flush();
+        let shift = pair(letter, upper, MOD_SHIFT_L) && pair(punct, shifted, MOD_SHIFT_L);
+        submit_usb_event(USBKEYBOARD_RELEASED, 225);
+        queue_flush();
+        let caps_modifier = pair(57, 0xf105, MOD_CAPSLOCK);
+        let caps = pair(letter, upper, MOD_CAPSLOCK) && pair(punct, plain, MOD_CAPSLOCK);
+        submit_usb_event(USBKEYBOARD_PRESSED, 225);
+        queue_flush();
+        let both = MOD_CAPSLOCK | MOD_SHIFT_L;
+        if pair(letter, upper, both) {
+            caps_shift |= bit;
+        }
+        let both_punct = pair(punct, shifted, both);
+        submit_usb_event(USBKEYBOARD_RELEASED, 225);
+        queue_flush();
+        if normal && shift && caps_modifier && caps && both_punct && pair(letter, upper, MOD_CAPSLOCK) {
+            controls |= bit;
+        }
+    }
+    reset(original_layout);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (selected, caps_shift, controls)
 }
