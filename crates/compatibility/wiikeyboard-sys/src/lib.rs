@@ -504,6 +504,16 @@ const US_LAYOUT: &[(u8, u16, u16)] = &[
     (54, b',' as u16, b'<' as u16),
     (55, b'.' as u16, b'>' as u16),
     (56, b'/' as u16, b'?' as u16),
+    (73, 0xf389, 0xf389), // Insert
+    (74, 0xf381, 0xf381), // Home
+    (75, 0xf382, 0xf382), // Page Up
+    (76, 0x007f, 0x007f), // Delete
+    (77, 0xf388, 0xf388), // End
+    (78, 0xf383, 0xf383), // Page Down
+    (79, 0xf387, 0xf387), // Right
+    (80, 0xf386, 0xf386), // Left
+    (81, 0xf385, 0xf385), // Down
+    (82, 0xf384, 0xf384), // Up
 ];
 
 fn function_key_symbol(key_code: u8, modifiers: u16) -> Option<u16> {
