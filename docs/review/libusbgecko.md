@@ -234,3 +234,13 @@ The HID descriptor DOL now also checks that conversion leaves an incomplete trai
 ## 2026-10-05 completion review
 
 `ogc-usbgecko` is now `reviewed`. The current source and recorded Dolphin regression reconcile the transfer command sequence, callback-backed EXI wait/wakeup/retry path, receive destination behavior, `flush` signature, range checks, and C delays. Real EXI contention and scheduling on Wii hardware remain runtime validation; they are not an unnamed source mismatch.
+
+## 2026-12-17: Bounded console transport
+
+The console-only path does not wait for the EXI lock or retry FIFO
+backpressure. It uses bounded immediate register transactions without
+passing a caller pointer to EXI state. Other public Gecko transport
+APIs retain their prior blocking and retry contracts. The focused
+Gecko console probe passed against Dolphin's emulated slot B, including
+busy EXI rejection. See the [console review](libvideo.md). Timeouts
+on physical EXI hardware remain untested.

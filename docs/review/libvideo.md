@@ -144,3 +144,28 @@ caller buffer. A separate C fixture confirmed the expected behavior. The
 in-tree video probe retains the check, including a caller buffer that is
 itself the selected pointer. This is a storage and copy contract, not a
 physical video test.
+
+## 2026-12-17: Optional USB Gecko console
+
+The pinned C console routes stdout and stderr through its Gecko writer,
+before checking whether a framebuffer console exists
+(`libogc/console.c:898–920,1139–1155` at `635e9e02`). Rust now exposes
+`ogc_system::console_enable_gecko(channel, safe)`, with no startup change.
+Both redirected streams mirror to the Gecko and still render on an
+initialized framebuffer. Without a framebuffer the result reports accepted
+Gecko bytes rather than a screen error. Passing -1 disables the mirror and
+restores only the stream routes that the mirror still owns.
+
+The bounded transport identifies both slots before use, even slot A
+(which the C enabling function does not check). No diagnostic bytes go
+to a replacement device without a new positive identity check. Safe
+mode checks FIFO space and a full FIFO ends the write without a retry
+wait. The transport does not sleep for a locked bus. Value-only immediate
+EXI exchanges retain no caller pointer, and have both time and read
+limits. Pure console rendering runs after release of the EXI bus.
+
+The baseline has no enabling API or Gecko console route. The focused
+Wii-mode PowerPC DOL uses Dolphin's emulated Gecko in slot B. It verifies
+both streams and both safe options, including exact local capture bytes,
+screen mirroring, busy bus, invalid channel, disable and preservation of
+a newer UART route. No physical Gecko or fault-case recovery test was run.
