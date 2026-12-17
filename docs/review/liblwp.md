@@ -498,3 +498,30 @@ The matched Dolphin control corrected a 100 ms GameCube wait from
 disabled, zero-timeout, and mutex reacquisition controls passed.
 These were focused emulated tests, not malformed-timespec, physical
 hardware, timebase-write, or scheduler-wide parity claims.
+
+## 2026-12-17 Ordinary legacy create/resume ordering
+
+The legacy LWP facade now runs a newly ready, strictly higher-priority thread
+before ordinary create or final eligible resume returns. Create publishes the
+handle and initializes the thread context before switching. Equal and lower
+priority, a partial nested resume, and already-eligible non-transitions do not
+request an immediate switch. IRQ and exception dispatch do not use this
+ordinary-thread switch path. Native Tuxedo and Rust std thread creation are
+unchanged.
+
+A focused probe used the public legacy calls with caller interrupts masked to
+separate synchronous dispatch from timer preemption. Both actual Wii and
+GameCube Dolphin modes reproduced the three missing higher-priority dispatches
+and passed after the fix. Joins, worker identity, and existing priority
+promotion controls remained valid. Independent source review verified the
+handle-before-switch order and the separate IRQ path. These results cover
+the named ordinary legacy path, not physical hardware or all scheduler paths.
+
+The old registered stress test created both workers above the owner. Under
+the corrected policy, each completed before its peer existed. The stress
+test now confirms both equal-priority workers are ready below the owner
+before the owner joins them. It retains its minimum of 20,000 measured
+switches and both workers' full loop and return-value checks. The corrected
+registered Wii Dolphin run passed 301/301 with 40,004 context switches.
+The exact original base and unchanged fixture passed 300/300 with 40,020
+switches.
