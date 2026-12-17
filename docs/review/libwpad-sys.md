@@ -1022,3 +1022,26 @@ It checks two interleaved slots, sign changes, null output, flush, malformed
 input and reuse of a slot. The extracted pinned C dynamics functions match
 the fixture angles, including 13.5, 22.95 and -45 degrees. No adapter or
 physical Wii was used. Independent review is separate.
+
+## 2026-12-17: Wii Remote inactivity timeout policy
+
+**Open implementation difference (source-confirmed).** The pinned C
+policy starts at 300 seconds; its periodic handler increments the
+connected Remote's idle count and disconnects when the count reaches
+the configured value. Setting the value to zero therefore expires a
+connected Remote on the next active handler visit
+(`635e9e02`, `wiiuse/wpad.c:89,177–195,1791–1797`).
+
+Rust implements live per-slot inactivity timers: activity restarts the
+timer, expiry records a pending disconnect, and the Bluetooth poll
+dispatches it. But the initial timeout is zero, and zero disables the
+timer (`6a17c60f`, `crates/services/wpad-sys/src/lib.rs:1668–1677`,
+`crates/services/wpad-sys/src/powerpc_backend.rs:300,798–838,1356–1364,2747–2755`).
+This is a default and zero-value policy difference, not missing live
+inactivity support or missing activity thresholds.
+
+Next: reconcile the default and explicitly decide whether to preserve
+Rust's zero-disable behavior as a documented policy difference. Verify
+default arming, explicit zero and positive settings with synthetic
+time and per-slot disconnect observation. No runtime or hardware
+verification was performed in this audit.
