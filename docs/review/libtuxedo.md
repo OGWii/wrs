@@ -285,3 +285,32 @@ DOL bytes. Independent source review approved this specific change.
 See probes/tuxedo-cond-order and the workspace verification archive
 sdk-native-cond-order-20261217. Physical hardware, timer-slot exhaustion,
 and broader native synchronization parity remain unverified.
+
+## 2026-12-17 direct token-queue return ordering
+
+Pinned C libogc `635e9e02` updates all matching queue entries first, then
+nominates the first unsuspended waiter. It switches before returning only
+for a strictly higher-priority nominee (`tuxedo/thread.c:260–334`,
+`tuxedo/thread_priv.h:120–126`). Direct Rust value/mask one/all and
+cancel now preserve that ordinary-context ordering. The driver validates
+that the nominated thread is still ready and strictly higher priority;
+it does not use a generic yield or choose an unrelated ready thread.
+Condition operations retain their separate deferred policy. Mutex and
+mailbox policies did not change.
+
+Identical focused Wii and GameCube probes improved from 6/11 to 11/11
+in private headless Dolphin. They cover higher-priority unblock/cancel
+before return, equal/lower non-preemption, suspended unblock/cancel,
+zero/nonmatching and wrong-queue controls, FIFO nomination after all
+matches are unlinked, and a higher-priority unrelated ready peer.
+The real decrementer-callback control checks that ordinary cooperative
+switch is not attempted in an exception and that the waiter still
+later runs. It does not establish C exception-return nomination parity.
+The existing condition-order witness also passed in both Dolphin modes.
+The stock registered Wii-mode LWP probe passed all 301 checks.
+
+
+No physical hardware was used. The doc-hidden driver critical-exit
+helper requires the caller's live scheduler critical section and
+consumes its saved IRQ state exactly once. This helper is exercised
+through the direct queue calls, not verified as a standalone API.
