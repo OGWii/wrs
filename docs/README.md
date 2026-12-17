@@ -27,6 +27,7 @@ The installed-channel acceptance run needs a separately supplied fixture.
 - [Loader port foundations](loader-port-foundations.md) covers Nintendont handoff
   bytes, read-only game images, and the reusable Starlet replay probe.
 - [Original Joy-Con pairing](joycon-classic-pairing.md) covers SDK ownership, grip selection, and the opt-in reconnect probe.
+- [Shared Mii SDK](mii-sdk.md) covers records, rendering, and evidence limits.
 - [Read-only exFAT](exfat.md) describes the API for sector-zero volumes and
   primary MBR partitions.
 - [License and source notices](source-licenses.md) identify the known upstream

@@ -1,0 +1,19 @@
+{
+  "run_id": "ohbc-fat-lock-20261216",
+  "dol_sha256": "1f466bae42fcc498bc45e0a3f054cac6bc15d30f3c47ed9df55e1462f15b1c51",
+  "wad_sha256": "4d7bc4f398aa322a6772ce62e15884782a040799cb0a6ecef6f2463c41bb4ecf",
+  "target": "Physical Wii front SD FAT mount in OHBC",
+  "actual": {
+    "status": -30,
+    "error": "EROFS",
+    "application_level_rejection": true,
+    "front_sd_raw_write_not_attempted": true,
+    "target_absent_before_and_after": true,
+    "temporary_absent_before_and_after": true,
+    "root_and_apps_listings_unchanged": true,
+    "write_attempts": 1,
+    "payload_bytes": 17,
+    "app_count": 1
+  },
+  "limits": "Application-level rejection on the tested OHBC WAD; no raw write was issued. The combined release has been ported separately and is not the same binary."
+}

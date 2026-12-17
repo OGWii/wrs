@@ -2634,3 +2634,15 @@ ogc-usbstorage-sys with nightly-2026-10-05. The role check covered 106
 packages. The regenerated inventory passed with 3869 entries. Moved line
 references retain their previous evidence scope. No guest or hardware
 checks ran in this follow-up. Independent review remains open.
+
+### 2026-12-16: Shared Mii SDK and front SD write protection
+
+The local SDK Mii host and C differential checks passed; the revised
+Dolphin probe passed 24 checks and five focused HBC scenarios passed in
+Dolphin. The front SD lock guard passed the host status tests and Wii
+target checks. In the tested OHBC WAD, a locked FAT card stayed readable
+and rejected a disposable file write. The exFAT install stopped before
+making changes on the locked card; the specific cause and the previously
+failed update remain open. The signed app ZIP transactions are not
+included in this integration. See [Mii SDK](docs/mii-sdk.md) and the
+[hardware register](docs/hardware-api-validation.csv).

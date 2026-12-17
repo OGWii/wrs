@@ -233,3 +233,14 @@ read-only mount. These checks do not verify physical Wii media behavior.
 Dolphin 2609b passed all 14 checks on the marked image and refused the
 unmarked image without changing a byte on its private copy. The marked
 source image also stayed unchanged. Physical Wii checks remain pending.
+
+## Front SD write protection
+
+A reader-reported lock blocks front SD writes while the filesystem stays
+readable. An unavailable lock-status query does not permit a write. A real
+Wii running the SD-lock OHBC candidate returned the read-only error for a
+FAT file write and left the card listing unchanged. On exFAT, a signed test
+install was refused before confirmation on the locked card. The generic
+storage error does not isolate the reader lock from other checks. The
+unlocked comparison, signed app update, and rollback are pending and are
+not part of this release.
