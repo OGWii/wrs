@@ -895,9 +895,13 @@ pub unsafe fn reset_system(reset: i32, reset_code: u32, force_menu: i32) {
     }
 }
 
+/// Register a reset entry for the next pass.
+///
 /// # Safety
 ///
-/// `info` must remain valid while registered with libogc.
+/// A non-null entry must stay live and unmodified by the caller while registered.
+/// The callback and the state it uses must remain valid until dispatch finishes,
+/// even if the entry is unregistered while that callback is in flight.
 pub unsafe fn register_reset_func(info: *mut SysResetInfo) {
     unsafe {
         let _ = info;
@@ -907,7 +911,8 @@ pub unsafe fn register_reset_func(info: *mut SysResetInfo) {
 
 /// # Safety
 ///
-/// `info` must be a reset function record currently registered with libogc.
+/// `info` must be null or point to a valid reset entry. Node storage can be
+/// released after unregistering, but an already selected callback can still run.
 pub unsafe fn unregister_reset_func(info: *mut SysResetInfo) {
     unsafe {
         let _ = info;

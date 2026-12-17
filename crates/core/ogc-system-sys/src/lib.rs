@@ -230,6 +230,9 @@ static SYS_RESET_UNREGISTER_CALLED: AtomicBool = AtomicBool::new(false);
 static SYS_RESET_REGISTER_PTR: AtomicUsize = AtomicUsize::new(0);
 static SYS_RESET_UNREGISTER_PTR: AtomicUsize = AtomicUsize::new(0);
 static SYS_RESET_QUEUE_HEAD: AtomicUsize = AtomicUsize::new(0);
+static SYS_RESET_QUEUE_DEFERRED: AtomicUsize = AtomicUsize::new(0);
+static SYS_RESET_QUEUE_CURSOR: AtomicUsize = AtomicUsize::new(0);
+static SYS_RESET_QUEUE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SYS_RESET_QUEUE_LOCK: AtomicBool = AtomicBool::new(false);
 static SYS_RESET_DEBUG_HOOK: AtomicUsize = AtomicUsize::new(0);
 static SYS_RUNTIME_INIT_CALLED: AtomicBool = AtomicBool::new(false);
@@ -331,17 +334,25 @@ pub const SYS_RESET_TRACE_RESET_BEGIN: u32 = 26;
 pub const SYS_RESET_TRACE_CALLBACKS_BEGIN: u32 = 27;
 pub const SYS_RESET_TRACE_CALLBACKS_END: u32 = 28;
 
-struct ResetQueueGuard;
+struct ResetQueueGuard {
+    #[cfg(target_arch = "powerpc")]
+    _interrupts: ogc_sys::InterruptGuard,
+}
 
 impl ResetQueueGuard {
     fn acquire() -> Self {
+        #[cfg(target_arch = "powerpc")]
+        let interrupts = ogc_sys::InterruptGuard::new();
         while SYS_RESET_QUEUE_LOCK
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
             core::hint::spin_loop();
         }
-        Self
+        Self {
+            #[cfg(target_arch = "powerpc")]
+            _interrupts: interrupts,
+        }
     }
 }
 
@@ -1679,8 +1690,7 @@ unsafe fn sys_init_once() -> bool {
                             workspace_ready
                         }
                         startup_plan::StartupStep::ResetQueue => {
-                            let _guard = ResetQueueGuard::acquire();
-                            SYS_RESET_QUEUE_HEAD.store(0, Ordering::Release);
+                            clear_idle_reset_queue();
                             true
                         }
                         startup_plan::StartupStep::Exi => {
@@ -4015,105 +4025,234 @@ unsafe fn sys_set_gbs_mode_with_writer(mode: u16, write_sram: unsafe fn() -> boo
     };
 }
 
-/// # Safety
-///
-/// Matches the reset-callback ABI. The unreachable non-PowerPC fallback records no state.
-pub unsafe fn sys_register_reset_func(info: *mut SysResetInfo) {
-    SYS_RESET_REGISTER_CALLED.store(true, Ordering::Release);
-    SYS_RESET_REGISTER_PTR.store(info as usize, Ordering::Release);
-    if info.is_null() {
-        return;
-    }
+fn clear_idle_reset_queue() {
     let _guard = ResetQueueGuard::acquire();
+    // A diagnostic pass can already be traversing caller-owned entries.
+    if !SYS_RESET_QUEUE_ACTIVE.load(Ordering::Relaxed) {
+        SYS_RESET_QUEUE_HEAD.store(0, Ordering::Relaxed);
+    }
+}
+
+// All registered node links and queue state are accessed under ResetQueueGuard.
+unsafe fn reset_queue_contains(head: &AtomicUsize, info: *mut SysResetInfo) -> bool {
     unsafe {
-        let mut registered = SYS_RESET_QUEUE_HEAD.load(Ordering::Acquire) as *mut SysResetInfo;
-        while !registered.is_null() {
-            if registered == info {
-                return;
+        let mut current = head.load(Ordering::Relaxed) as *mut SysResetInfo;
+        while !current.is_null() {
+            if current == info {
+                return true;
             }
-            registered = (*registered).node.next.cast::<SysResetInfo>();
+            current = (*current).node.next.cast::<SysResetInfo>();
         }
-        (*info).node.next = null_mut();
-        (*info).node.prev = null_mut();
+        false
+    }
+}
+
+unsafe fn insert_reset_node(head: &AtomicUsize, info: *mut SysResetInfo) -> u32 {
+    unsafe {
+        let priority = (*info).prio;
         let mut previous: *mut SysResetInfo = null_mut();
-        let mut current = SYS_RESET_QUEUE_HEAD.load(Ordering::Acquire) as *mut SysResetInfo;
-        while !current.is_null() && (*current).prio <= (*info).prio {
+        let mut current = head.load(Ordering::Relaxed) as *mut SysResetInfo;
+        while !current.is_null() && (*current).prio <= priority {
             previous = current;
             current = (*current).node.next.cast::<SysResetInfo>();
         }
-
         (*info).node.prev = previous.cast::<LwpNode>();
         (*info).node.next = current.cast::<LwpNode>();
         if previous.is_null() {
-            SYS_RESET_QUEUE_HEAD.store(info as usize, Ordering::Release);
+            head.store(info as usize, Ordering::Relaxed);
         } else {
             (*previous).node.next = info.cast::<LwpNode>();
         }
         if !current.is_null() {
             (*current).node.prev = info.cast::<LwpNode>();
         }
-        reset_debug(SYS_RESET_TRACE_REGISTER, (*info).prio, 1);
+        priority
     }
 }
 
-/// # Safety
-///
-/// Matches the reset-callback ABI. The unreachable non-PowerPC fallback records no state.
-pub unsafe fn sys_unregister_reset_func(info: *mut SysResetInfo) {
-    SYS_RESET_UNREGISTER_CALLED.store(true, Ordering::Release);
-    SYS_RESET_UNREGISTER_PTR.store(info as usize, Ordering::Release);
-    if info.is_null() {
-        return;
-    }
-    let _guard = ResetQueueGuard::acquire();
+unsafe fn unlink_reset_node(head: &AtomicUsize, info: *mut SysResetInfo) -> u32 {
     unsafe {
-        let mut current = SYS_RESET_QUEUE_HEAD.load(Ordering::Acquire) as *mut SysResetInfo;
-        while !current.is_null() && current != info {
-            current = (*current).node.next.cast::<SysResetInfo>();
+        let previous = (*info).node.prev.cast::<SysResetInfo>();
+        let next = (*info).node.next.cast::<SysResetInfo>();
+        if SYS_RESET_QUEUE_CURSOR.load(Ordering::Relaxed) == info as usize {
+            SYS_RESET_QUEUE_CURSOR.store(next as usize, Ordering::Relaxed);
         }
-        if current.is_null() {
-            return;
-        }
-        let previous = (*current).node.prev.cast::<SysResetInfo>();
-        let next = (*current).node.next.cast::<SysResetInfo>();
         if previous.is_null() {
-            SYS_RESET_QUEUE_HEAD.store(next as usize, Ordering::Release);
+            head.store(next as usize, Ordering::Relaxed);
         } else {
             (*previous).node.next = next.cast::<LwpNode>();
         }
         if !next.is_null() {
             (*next).node.prev = previous.cast::<LwpNode>();
         }
-        (*current).node.next = null_mut();
-        (*current).node.prev = null_mut();
-        reset_debug(SYS_RESET_TRACE_UNREGISTER, (*current).prio, 1);
+        (*info).node.next = null_mut();
+        (*info).node.prev = null_mut();
+        (*info).prio
     }
+}
+
+// Stable merge: registered entries precede deferred entries of equal priority.
+unsafe fn merge_reset_nodes(
+    mut existing: *mut SysResetInfo,
+    mut deferred: *mut SysResetInfo,
+) -> *mut SysResetInfo {
+    unsafe {
+        let mut head: *mut SysResetInfo = null_mut();
+        let mut tail: *mut SysResetInfo = null_mut();
+        while !existing.is_null() && !deferred.is_null() {
+            let list = if (*existing).prio <= (*deferred).prio {
+                &mut existing
+            } else {
+                &mut deferred
+            };
+            let node = *list;
+            *list = (*node).node.next.cast::<SysResetInfo>();
+            (*node).node.prev = tail.cast::<LwpNode>();
+            if tail.is_null() {
+                head = node;
+            } else {
+                (*tail).node.next = node.cast::<LwpNode>();
+            }
+            tail = node;
+        }
+        let remainder = if existing.is_null() {
+            deferred
+        } else {
+            existing
+        };
+        if tail.is_null() {
+            remainder
+        } else {
+            (*tail).node.next = remainder.cast::<LwpNode>();
+            if !remainder.is_null() {
+                (*remainder).node.prev = tail.cast::<LwpNode>();
+            }
+            head
+        }
+    }
+}
+
+struct ResetQueuePass;
+
+impl ResetQueuePass {
+    fn begin() -> Option<Self> {
+        let _guard = ResetQueueGuard::acquire();
+        if SYS_RESET_QUEUE_ACTIVE.load(Ordering::Relaxed) {
+            return None;
+        }
+        SYS_RESET_QUEUE_ACTIVE.store(true, Ordering::Relaxed);
+        let head = SYS_RESET_QUEUE_HEAD.load(Ordering::Relaxed);
+        SYS_RESET_QUEUE_CURSOR.store(head, Ordering::Relaxed);
+        Some(Self)
+    }
+
+    fn next(&self) -> Option<(u32, ResetFunction)> {
+        let _guard = ResetQueueGuard::acquire();
+        let node = SYS_RESET_QUEUE_CURSOR.load(Ordering::Relaxed) as *mut SysResetInfo;
+        if node.is_null() {
+            return None;
+        }
+        // Advance while protected. No caller-owned node pointer escapes; an
+        // unregister can immediately release its storage after unlinking.
+        unsafe {
+            SYS_RESET_QUEUE_CURSOR.store((*node).node.next as usize, Ordering::Relaxed);
+            Some(((*node).prio, (*node).func))
+        }
+    }
+}
+
+impl Drop for ResetQueuePass {
+    fn drop(&mut self) {
+        let _guard = ResetQueueGuard::acquire();
+        let deferred = SYS_RESET_QUEUE_DEFERRED.swap(0, Ordering::Relaxed) as *mut SysResetInfo;
+        if !deferred.is_null() {
+            let existing = SYS_RESET_QUEUE_HEAD.load(Ordering::Relaxed) as *mut SysResetInfo;
+            let head = unsafe { merge_reset_nodes(existing, deferred) };
+            SYS_RESET_QUEUE_HEAD.store(head as usize, Ordering::Relaxed);
+        }
+        SYS_RESET_QUEUE_CURSOR.store(0, Ordering::Relaxed);
+        SYS_RESET_QUEUE_ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Register a reset entry. Registrations during a pass are visible on the next pass.
+///
+/// # Safety
+///
+/// A non-null entry must remain live, exclusively registry-owned and unchanged
+/// until unregistered. Its callback and any state it accesses must remain
+/// valid until in-flight dispatches have finished, even after unregistering
+/// the entry itself.
+pub unsafe fn sys_register_reset_func(info: *mut SysResetInfo) {
+    SYS_RESET_REGISTER_CALLED.store(true, Ordering::Release);
+    SYS_RESET_REGISTER_PTR.store(info as usize, Ordering::Release);
+    if info.is_null() {
+        return;
+    }
+    let priority = {
+        let _guard = ResetQueueGuard::acquire();
+        // SAFETY: Registered links and the incoming entry are protected by the
+        // guard and the caller's registration contract.
+        unsafe {
+            if reset_queue_contains(&SYS_RESET_QUEUE_HEAD, info)
+                || reset_queue_contains(&SYS_RESET_QUEUE_DEFERRED, info)
+            {
+                return;
+            }
+            let head = if SYS_RESET_QUEUE_ACTIVE.load(Ordering::Relaxed) {
+                &SYS_RESET_QUEUE_DEFERRED
+            } else {
+                &SYS_RESET_QUEUE_HEAD
+            };
+            insert_reset_node(head, info)
+        }
+    };
+    reset_debug(SYS_RESET_TRACE_REGISTER, priority, 1);
+}
+
+/// Remove a reset entry from either the live or deferred registry.
+///
+/// # Safety
+///
+/// The pointer must be null or point to a valid entry. After unlink, the
+/// entry's storage may be released; a callback value already selected for
+/// dispatch can still execute. See `sys_register_reset_func`.
+pub unsafe fn sys_unregister_reset_func(info: *mut SysResetInfo) {
+    SYS_RESET_UNREGISTER_CALLED.store(true, Ordering::Release);
+    SYS_RESET_UNREGISTER_PTR.store(info as usize, Ordering::Release);
+    if info.is_null() {
+        return;
+    }
+    let priority = {
+        let _guard = ResetQueueGuard::acquire();
+        unsafe {
+            let head = if reset_queue_contains(&SYS_RESET_QUEUE_HEAD, info) {
+                &SYS_RESET_QUEUE_HEAD
+            } else if reset_queue_contains(&SYS_RESET_QUEUE_DEFERRED, info) {
+                &SYS_RESET_QUEUE_DEFERRED
+            } else {
+                return;
+            };
+            unlink_reset_node(head, info)
+        }
+    };
+    reset_debug(SYS_RESET_TRACE_UNREGISTER, priority, 1);
 }
 
 /// Runs one pass of the registered production reset-function queue.
 ///
-/// This is also the diagnostic entry point used by the reset probe. A zero
-/// return means that at least one callback or SRAM write is not ready.
+/// A zero means a callback or SRAM is not ready, or another pass is active.
+/// New registrations are deferred until the next pass; unregistered pending
+/// entries are skipped. Callback and diagnostic hooks run outside the queue
+/// guard and must not invoke a system reset.
 pub fn sys_run_reset_functions(final_: i32) -> u32 {
+    let Some(pass) = ResetQueuePass::begin() else {
+        return 0;
+    };
     let mut ready = true;
-    const RESET_SNAPSHOT_CAPACITY: usize = 64;
-    let mut callbacks = [(0u32, None); RESET_SNAPSHOT_CAPACITY];
-    let mut count = 0usize;
-    {
-        let _guard = ResetQueueGuard::acquire();
-        let mut current = SYS_RESET_QUEUE_HEAD.load(Ordering::Acquire) as *mut SysResetInfo;
-        while !current.is_null() && count < callbacks.len() {
-            callbacks[count] = unsafe { ((*current).prio, (*current).func) };
-            count += 1;
-            current = unsafe { (*current).node.next.cast::<SysResetInfo>() };
-        }
-        if !current.is_null() {
-            ready = false;
-        }
-    }
     #[cfg(target_arch = "powerpc")]
     let mut wpad_reset_callback_ran = false;
-    for &(priority, function) in &callbacks[..count] {
+    while let Some((priority, function)) = pass.next() {
         #[cfg(target_arch = "powerpc")]
         if final_ == 0 && !wpad_reset_callback_ran && priority > WPAD_RESET_PRIORITY {
             if wpad::get_status() != wpad::WPAD_STATE_DISABLED {
