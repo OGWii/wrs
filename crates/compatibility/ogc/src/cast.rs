@@ -1,4 +1,4 @@
-use core::arch::global_asm;
+use core::{arch::global_asm, ptr};
 
 pub const GQR2: u32 = 914;
 pub const GQR3: u32 = 915;
@@ -94,6 +94,12 @@ __ogc_cast_f32_s16:
 "#
 );
 
+// One paired-single element can occupy up to four bytes. Keep every
+// quantized memory operand inside initialized, naturally aligned storage;
+// the current GQR selects how many of these bytes the CPU accesses.
+#[repr(C, align(4))]
+struct QuantizedSlot([u8; 4]);
+
 unsafe extern "C" {
     fn __ogc_cast_set_gqr2(value: u32);
     fn __ogc_cast_set_gqr3(value: u32);
@@ -101,14 +107,14 @@ unsafe extern "C" {
     fn __ogc_cast_set_gqr5(value: u32);
     fn __ogc_cast_set_gqr6(value: u32);
     fn __ogc_cast_set_gqr7(value: u32);
-    fn __ogc_cast_u8_f32(input: *const u8, output: *mut f32);
-    fn __ogc_cast_u16_f32(input: *const u16, output: *mut f32);
-    fn __ogc_cast_s8_f32(input: *const i8, output: *mut f32);
-    fn __ogc_cast_s16_f32(input: *const i16, output: *mut f32);
-    fn __ogc_cast_f32_u8(input: *const f32, output: *mut u8);
-    fn __ogc_cast_f32_u16(input: *const f32, output: *mut u16);
-    fn __ogc_cast_f32_s8(input: *const f32, output: *mut i8);
-    fn __ogc_cast_f32_s16(input: *const f32, output: *mut i16);
+    fn __ogc_cast_u8_f32(input: *const QuantizedSlot, output: *mut f32);
+    fn __ogc_cast_u16_f32(input: *const QuantizedSlot, output: *mut f32);
+    fn __ogc_cast_s8_f32(input: *const QuantizedSlot, output: *mut f32);
+    fn __ogc_cast_s16_f32(input: *const QuantizedSlot, output: *mut f32);
+    fn __ogc_cast_f32_u8(input: *const f32, output: *mut QuantizedSlot);
+    fn __ogc_cast_f32_u16(input: *const f32, output: *mut QuantizedSlot);
+    fn __ogc_cast_f32_s8(input: *const f32, output: *mut QuantizedSlot);
+    fn __ogc_cast_f32_s16(input: *const f32, output: *mut QuantizedSlot);
 }
 
 const fn gqr_value(type_: u32, scale: i32) -> u32 {
@@ -138,21 +144,42 @@ gqr_setter!(set_gqr5, __ogc_cast_set_gqr5);
 gqr_setter!(set_gqr6, __ogc_cast_set_gqr6);
 gqr_setter!(set_gqr7, __ogc_cast_set_gqr7);
 
-macro_rules! cast_pair {
-    ($name:ident, $input:ty, $output:ty, $raw:ident) => {
+macro_rules! cast_to_float {
+    ($name:ident, $input:ty, $raw:ident) => {
         /// # Safety
-        /// `input` and `output` must be valid for one value of their respective types.
-        pub unsafe fn $name(input: *const $input, output: *mut $output) {
-            unsafe { $raw(input, output) };
+        /// Both pointers must be aligned and valid for one value of their
+        /// respective types. Use the matching GQR type for numeric conversion.
+        pub unsafe fn $name(input: *const $input, output: *mut f32) {
+            let mut quantized = QuantizedSlot([0; 4]);
+            let bytes = unsafe { input.read() }.to_ne_bytes();
+            quantized.0[..bytes.len()].copy_from_slice(&bytes);
+            let mut result = 0.0;
+            unsafe { $raw(&quantized, &mut result) };
+            unsafe { ptr::write_volatile(output, result) };
         }
     };
 }
 
-cast_pair!(castu8f32, u8, f32, __ogc_cast_u8_f32);
-cast_pair!(castu16f32, u16, f32, __ogc_cast_u16_f32);
-cast_pair!(casts8f32, i8, f32, __ogc_cast_s8_f32);
-cast_pair!(casts16f32, i16, f32, __ogc_cast_s16_f32);
-cast_pair!(castf32u8, f32, u8, __ogc_cast_f32_u8);
-cast_pair!(castf32u16, f32, u16, __ogc_cast_f32_u16);
-cast_pair!(castf32s8, f32, i8, __ogc_cast_f32_s8);
-cast_pair!(castf32s16, f32, i16, __ogc_cast_f32_s16);
+macro_rules! cast_from_float {
+    ($name:ident, $output:ty, $raw:ident) => {
+        /// # Safety
+        /// Both pointers must be aligned and valid for one value of their
+        /// respective types. Use the matching GQR type for numeric conversion.
+        pub unsafe fn $name(input: *const f32, output: *mut $output) {
+            let mut quantized = QuantizedSlot([0; 4]);
+            unsafe { $raw(input, &mut quantized) };
+            // The C helpers read the typed leading bytes from a local slot.
+            let bytes = core::array::from_fn(|index| quantized.0[index]);
+            unsafe { ptr::write_volatile(output, <$output>::from_ne_bytes(bytes)) };
+        }
+    };
+}
+
+cast_to_float!(castu8f32, u8, __ogc_cast_u8_f32);
+cast_to_float!(castu16f32, u16, __ogc_cast_u16_f32);
+cast_to_float!(casts8f32, i8, __ogc_cast_s8_f32);
+cast_to_float!(casts16f32, i16, __ogc_cast_s16_f32);
+cast_from_float!(castf32u8, u8, __ogc_cast_f32_u8);
+cast_from_float!(castf32u16, u16, __ogc_cast_f32_u16);
+cast_from_float!(castf32s8, i8, __ogc_cast_f32_s8);
+cast_from_float!(castf32s16, i16, __ogc_cast_f32_s16);
