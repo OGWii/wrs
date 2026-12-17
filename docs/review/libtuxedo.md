@@ -198,15 +198,23 @@ these contracts was found. No runtime or hardware result is claimed.
   private workspace storage (`crates/core/ogc-lwp-driver/src/runtime.rs:3292`).
   Next: expose the caller-storage contract and compare full/empty, FIFO
   wraparound, and blocked receiver wakeup with C.
-- **Open implementation: replacement-capable thread-switch callback.**
-  C `KThreadSetSwitchCallback` (`gc/tuxedo/thread.h:33,92–95`) registers a
-  callback whose return value becomes the selected context
-  (`tuxedo/interrupt_asm.S:71–81`). The Rust Tuxedo facade has no
-  counterpart; the scheduler's diagnostic hook
-  (`crates/core/ogc-lwp-driver/src/runtime.rs:4131`) reports events but
-  cannot select a replacement. Next: define the target validity and
-  execution-context rules, then verify registration, clearing and a
-  real replacement through the switch path.
+- **Implemented: replacement-capable thread-switch callback.**
+  C `KThreadSetSwitchCallback` (`gc/tuxedo/thread.h:33,92–95`) selects a
+  saved context during an interrupt-return switch or `__PPCContextJump`
+  (`tuxedo/interrupt_asm.S:71–81,165–167`). Rust exposes the native hook as
+  `k_thread_set_switch_callback` and uses it in both scheduler paths.
+  The return value is compared to live native registrations without
+  dereferencing it. A null, foreign, suspended, or already joined result
+  is ignored. The actual choice advances the cursor for its priority.
+  Rust does not call this hook for non-native LWP destinations, and the
+  cooperative path calls the hook before saving the outgoing context.
+  Native object storage must remain live; raw pointer identity does not
+  prevent a stale pointer from aliasing a subsequently reused address.
+  The callback runs with interrupts masked and must not block, invoke
+  scheduling, enable interrupts, or unwind.
+  The in-tree LWP probe covers registration, replacement on both paths,
+  refused targets, clearing, and reuse of joined storage. Physical Wii
+  verification remains open.
 
 ### Caller-backed mailbox implementation
 
