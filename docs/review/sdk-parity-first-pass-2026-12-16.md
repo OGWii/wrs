@@ -44,3 +44,15 @@ of eight alarms under allocation pressure. It passed its PowerPC build check.
 An independent source review compared the scheduler paths with C. Real Wii
 verification of this change remains open. Invalid and stale handles are
 rejected rather than dereferenced.
+
+## Follow-up: WPAD event buffer registration
+
+C `WPAD_SetEventBufs` resets queue state and saves the caller pointer
+and capacity. It does not write to the buffer during registration.
+Rust now has the same behavior for a valid buffer. Its existing guards
+for null pointers and zero capacity remain in place.
+
+In a private Dolphin profile, the baseline overwrote a sentinel before
+any controller event arrived. The candidate kept the sentinel, reported
+an empty queue, then put a synthetic A-button event in the registered
+slot and returned it on read. No physical Wii Remote was tested.
