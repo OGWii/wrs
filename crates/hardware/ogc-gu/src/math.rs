@@ -404,9 +404,9 @@ pub unsafe fn vec_multiply_sr(mt: *const Mtx, src: *const GuVector, dst: *mut Gu
         let mt = &*mt;
         let src = *src;
         let dst = &mut *dst;
-        dst.x = mt[0][0] * src.x + mt[0][1] * src.y + mt[0][2] * src.z;
-        dst.y = mt[1][0] * src.x + mt[1][1] * src.y + mt[1][2] * src.z;
-        dst.z = mt[2][0] * src.x + mt[2][1] * src.y + mt[2][2] * src.z;
+        dst.x = fma(mt[0][2], src.z, mt[0][0] * src.x + mt[0][1] * src.y);
+        dst.y = fma(mt[1][2], src.z, mt[1][0] * src.x + mt[1][1] * src.y);
+        dst.z = fma(mt[2][2], src.z, mt[2][0] * src.x + mt[2][1] * src.y);
     }
 }
 

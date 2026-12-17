@@ -371,3 +371,35 @@ fn affine_point_transform_keeps_stock_paired_precision() {
     unsafe { vec_multiply(&mat, &near, &mut out) };
     assert_eq!(out.y.to_bits(), 0xa880_0000);
 }
+
+#[test]
+fn sr_vector_transform_keeps_stock_z_fusion() {
+    let mut matrix = [
+        [4096., f32::from_bits(0x3980_0000), -4096., 7.],
+        [-1., 0., f32::from_bits(0x3f80_0001), -8.],
+        [2., 3., 4., 9.],
+    ];
+    let mut out = GuVector::default();
+    let unit = GuVector {
+        x: 1.,
+        y: 1.,
+        z: 1.,
+    };
+    unsafe { vec_multiply_sr(&matrix, &unit, &mut out) };
+    assert_eq!(out.x.to_bits(), 0);
+    assert_eq!(out.z.to_bits(), 9.0_f32.to_bits());
+
+    let mut near = GuVector {
+        x: 1.,
+        y: 1.,
+        z: f32::from_bits(0x3f7f_fffe),
+    };
+    unsafe { vec_multiply_sr(&matrix, &near, &mut out) };
+    assert_eq!(out.y.to_bits(), 0xa880_0000);
+    for row in &mut matrix {
+        row[3] = 0.0;
+    }
+    let ptr = &mut near as *mut GuVector;
+    unsafe { vec_multiply_sr(&matrix, ptr.cast_const(), ptr) };
+    assert_eq!(near, out);
+}
