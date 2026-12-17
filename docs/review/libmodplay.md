@@ -101,3 +101,22 @@ I inspected the complete production and test diff. No checks or tests were run d
 ## 2026-10-05 completion review
 
 The current ModPlay source scope is closed as `reviewed` for both `modplay` and `modplay-capi`. The later worker implementation resolves the earlier callback-context, silent-buffer, fixed-transfer-length, and shutdown/join findings. Current parser/effect/ownership and public C API/ABI coverage has no confirmed non-safety mismatch. Rust-only mixing/request timing diagnostics are not C public API. Wii hardware playback remains a validation task, not a source-parity blocker.
+
+## 2026-12-17 direct signed-16 mixer entry points
+
+Pinned C `635e9e02878dbdc11a5077089e973df33a93fea5` exposes its mono and
+stereo mixers independently of the song sequencer. Rust now exposes
+`modplay_capi::mix_mono_16bit` and `mix_stereo_16bit`. They accept typed
+PCM storage, check frame/word counts before writes, and call the existing
+native mixers without starting a player worker. The raw MOD state still
+requires an explicitly unsafe initialized and exclusive caller contract;
+this does not expose new C ABI symbols or an owning player abstraction.
+
+The pinned C Wii oracle passed six result checks. The exact integrated Rust
+DOLs passed four checks on Wii and GameCube in Dolphin, covering rejection
+and zero length, loop state, stereo routing, and non-loop termination.
+Host module suites passed 44 tests. In valid non-looping remainder cases,
+C can mix the last sample twice. Rust retains its existing stop-once
+behavior rather than reproducing that C audio artifact. Scope is direct
+software mixing with initialized synthetic data, not physical audio DMA,
+worker or real-device playback qualification.
