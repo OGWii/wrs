@@ -1053,17 +1053,18 @@ pub unsafe fn k_mutex_unlock(m: *mut KMutex) {
     if m.is_null() {
         return;
     }
-    let irq = lwp::critical_enter();
-    let current = unsafe { current_object() };
-    if current.is_null() || unsafe { (*m).owner != current } {
-        // Safety divergence: C spins forever on invalid ownership. Returning
-        // avoids turning a misuse into an unrecoverable scheduler deadlock.
-        lwp::critical_exit(irq);
-        return;
+    // SAFETY: Deferred priority changes and the token wake only publish
+    // scheduler state; the publisher does not switch or enable IRQs.
+    unsafe {
+        lwp::publish_then_dispatch_on_self_demotion(|| {
+            let current = current_object();
+            if current.is_null() || (*m).owner != current {
+                // Unlike C, return instead of spinning on invalid ownership.
+                return;
+            }
+            release_mutex_locked(m, current, PriorityDispatch::Deferred);
+        });
     }
-
-    unsafe { release_mutex_locked(m, current, PriorityDispatch::Immediate) };
-    lwp::critical_exit(irq);
 }
 
 unsafe fn release_mutex_locked(

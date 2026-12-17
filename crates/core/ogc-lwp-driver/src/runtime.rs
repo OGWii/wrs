@@ -1696,6 +1696,25 @@ unsafe fn has_higher_priority_ready_locked(current_priority: u8) -> bool {
     }
 }
 
+// True means the cooperative switch consumed/restored irq.
+unsafe fn dispatch_after_self_demotion_locked(old_priority: u8, irq: u32) -> bool {
+    unsafe {
+        let current = CURRENT;
+        let running = THREADS[current].effective_priority;
+        if arch::in_exception()
+            || ogc_sys::in_irq_dispatch()
+            || THREADS[current].state != ThreadState::Running
+            || running >= old_priority
+            || !has_higher_priority_ready_locked(running)
+        {
+            return false;
+        }
+        THREADS[current].state = ThreadState::Ready;
+        switch_locked(current, irq);
+        true
+    }
+}
+
 #[cfg(test)]
 unsafe fn has_higher_priority_ready(threads: *const Thread, current_priority: u8) -> bool {
     (0..THREAD_PAGE_SLOTS).any(|index| {
@@ -1890,6 +1909,25 @@ pub unsafe fn critical_exit_to_higher_nominee(state: u32, nominee: Option<LwpThr
         }
     }
     critical_exit(state);
+}
+
+/// Publish a handoff atomically, then allow ordinary scheduling if publishing
+/// lowered the current thread's effective priority.
+///
+/// # Safety
+/// `publish` must complete on the same thread without cooperatively switching
+/// or enabling external interrupts. Nested operations may restore their own
+/// saved disabled state. The callback must not unwind.
+#[doc(hidden)]
+pub unsafe fn publish_then_dispatch_on_self_demotion(publish: impl FnOnce()) {
+    ensure_initialized();
+    let irq = critical_enter();
+    let old_priority = unsafe { THREADS[CURRENT].effective_priority };
+    publish();
+    // The publisher returned with this critical section still held.
+    if !unsafe { dispatch_after_self_demotion_locked(old_priority, irq) } {
+        critical_exit(irq);
+    }
 }
 
 /// Creates a thread using caller-provided output and optional stack storage.
@@ -2805,9 +2843,7 @@ fn set_thread_priority_inner(thread: LwpThread, priority: u32, dispatch: bool) {
             let running = THREADS[current].effective_priority;
             if index == current {
                 // KThreadSetPrio only searches the run queue on self-demotion.
-                if running < old_priority && has_higher_priority_ready_locked(running) {
-                    THREADS[current].state = ThreadState::Ready;
-                    switch_locked(current, irq);
+                if dispatch_after_self_demotion_locked(old_priority, irq) {
                     return;
                 }
             } else if THREADS[index].state == ThreadState::Ready

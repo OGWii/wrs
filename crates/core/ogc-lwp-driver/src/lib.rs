@@ -73,7 +73,10 @@ pub use runtime::{
     GAMECUBE_TICKS_PER_SECOND, NOMINAL_TIMEBASE_HZ, create_legacy_thread, resume_legacy_thread,
 };
 #[doc(hidden)]
-pub use runtime::{alarm_arm, alarm_create, alarm_disarm, critical_exit_to_higher_nominee};
+pub use runtime::{
+    alarm_arm, alarm_create, alarm_disarm, critical_exit_to_higher_nominee,
+    publish_then_dispatch_on_self_demotion,
+};
 
 #[doc(hidden)]
 pub use runtime::{
