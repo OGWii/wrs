@@ -965,3 +965,36 @@ and direct Wiiuse IR findings. No new runtime or hardware result is claimed.
   deliver one callback for the correct channel, and verify unified
   precedence, both legacy routes, and no legacy callback for unrelated
   reasons while preserving existing queue retirement.
+
+## 2026-12-17: Wii Remote status and disconnect callbacks
+
+C schedules a status command with a completion callback
+(`wiiuse/wpad.c:2031–2048` at C reference `635e9e02`). The PowerPC Rust
+backend tags public status requests. A valid status response completes the
+active request before notification. Unsolicited status, internal requests
+and rejected sends do not notify the public callback. The PowerPC
+connection-state update no longer serves as a status notification.
+
+For a Wii Remote disconnect, C sends the real reason to the modern
+callback or selects the matching legacy battery or power callback
+(`wiiuse/wpad.c:807–834`). Rust now does this after retiring the controller
+slot and releasing its borrow. A late ACL reason after both HID channels
+close still notifies once. Slot reuse clears that pending state.
+The system startup code installs its normal power dispatcher for the
+default power-off callback. Test code replaces it with a counter.
+
+The focused Dolphin DOL failed both checks before the fixes. After the
+fixes it passed both. The final guest checks rejected status submission,
+internal and malformed status, a valid reply and a duplicate, modern
+callback precedence, battery and power fallbacks, and a late disconnect
+reason with a duplicate. It uses synthetic events, not a Bluetooth
+adapter. Green DOL SHA-256:
+`2b0d3927ee1f7410604a658cd6ab4a06c4a8be3e51a545b0cef15ee1453e97e3`.
+No controller or console was used. Independent review remains open.
+
+C calls the disconnect callback before clearing the used-slot bit. Rust
+clears the slot first so callbacks can safely re-register input state.
+The status duplicate control runs with no next request in flight:
+the protocol does not distinguish a stale reply from the next active
+request of the same type. The guest seeds the tagged command queue and
+never starts Bluetooth transport.
