@@ -10,6 +10,7 @@ compile_error!(
 mod copy_scale;
 mod draw_fence;
 mod fifo_rules;
+mod light_math;
 mod register_state;
 use copy_scale::{copy_y_scale, fits_framebuffer, num_xfb_lines, scale_enable_bit, y_scale_factor};
 use fifo_rules::fifo_pointers;
@@ -8174,7 +8175,7 @@ pub unsafe fn init_light_spot(lit_obj: *mut GxLightObj, cut_off: f32, mut spot_f
         spot_fn = GX_SP_OFF;
     }
 
-    let radians = cut_off * core::f32::consts::PI / 180.0;
+    let radians = light_math::spot_cutoff_radians(cut_off);
     let cr = libm::cosf(radians);
     let one_minus = 1.0 - cr;
     let (a0, a1, a2) = match spot_fn {

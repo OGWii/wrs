@@ -1,14 +1,26 @@
-//! Host tests for the GX copy-scale engine used by production.
+//! Host tests for GX helpers used by production.
 #[cfg(test)]
 #[path = "../../../crates/hardware/ogc-gx/src/copy_scale.rs"]
 mod copy_scale;
 #[cfg(test)]
 #[path = "../../../crates/hardware/ogc-gx/src/fifo_rules.rs"]
 mod fifo_rules;
+#[cfg(test)]
+#[path = "../../../crates/hardware/ogc-gx/src/light_math.rs"]
+mod light_math;
 
 #[cfg(test)]
 mod tests {
     use super::copy_scale::{copy_y_scale, fits_framebuffer, num_xfb_lines, y_scale_factor};
+
+    #[test]
+    fn spot_cutoff_rounds_once_like_libogc() {
+        // GX_InitLightSpot: 88 degrees, rounded to f32 before cosf.
+        assert_eq!(
+            super::light_math::spot_cutoff_radians(88.0).to_bits(),
+            0x3fc4_9809
+        );
+    }
 
     #[test]
     fn impossible_scale_returns_without_looping() {
