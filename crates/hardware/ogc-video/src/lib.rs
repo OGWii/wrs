@@ -526,9 +526,14 @@ pub fn have_component_cable() -> u32 {
     }
 }
 
+/// Copies or returns the preferred video mode.
+///
 /// # Safety
 ///
-/// `mode` may be null or must point to writable render mode storage.
+/// `mode` may be null or must point to writable, aligned render mode storage.
+/// Serialize calls and accesses to the library-owned mutable storage returned
+/// for a null argument, including from interrupt callbacks. Do not keep Rust
+/// references to that storage across calls or raw writes.
 pub unsafe fn get_preferred_mode(mode: *mut GxrModeObj) -> *mut GxrModeObj {
     unsafe {
         #[cfg(target_arch = "powerpc")]

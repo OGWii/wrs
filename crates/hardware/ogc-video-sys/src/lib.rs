@@ -190,7 +190,38 @@ pub const TV_NTSC_480_INT_DF: GxrModeObj = GxrModeObj {
 };
 
 static mut DEFAULT_MODE: GxrModeObj = TV_NTSC_480_INT_DF;
-static mut PREFERRED_MODE: GxrModeObj = PREFERRED_NTSC_INTERLACED;
+// Preserve a distinct mutable address for each canonical render mode.
+#[repr(usize)]
+#[derive(Clone, Copy)]
+enum PreferredMode {
+    NtscInterlaced,
+    NtscProgressive,
+    PalInterlaced,
+    PalProgressive,
+    MpalInterlaced,
+    MpalProgressive,
+    Eurgb60Interlaced,
+    Eurgb60Progressive,
+}
+
+static mut PREFERRED_MODES: [GxrModeObj; 8] = [
+    PREFERRED_NTSC_INTERLACED,
+    PREFERRED_NTSC_PROGRESSIVE,
+    PREFERRED_PAL_INTERLACED,
+    PREFERRED_PAL_PROGRESSIVE,
+    PREFERRED_MPAL_INTERLACED,
+    PREFERRED_MPAL_PROGRESSIVE,
+    PREFERRED_EURGB60_INTERLACED,
+    PREFERRED_EURGB60_PROGRESSIVE,
+];
+
+impl PreferredMode {
+    fn canonical_slot(self) -> *mut GxrModeObj {
+        core::ptr::addr_of_mut!(PREFERRED_MODES)
+            .cast::<GxrModeObj>()
+            .wrapping_add(self as usize)
+    }
+}
 
 const fn preferred_mode(
     tv_mode: u32,
@@ -1188,17 +1219,17 @@ pub fn have_component_cable() -> u32 {
     LAST_HAVE_COMPONENT_CABLE.load(Ordering::Acquire)
 }
 
-fn gamecube_preferred_mode(tv_mode: u32, progressive: bool) -> GxrModeObj {
+fn gamecube_preferred_mode(tv_mode: u32, progressive: bool) -> PreferredMode {
     match (tv_mode, progressive) {
-        (0, true) => PREFERRED_NTSC_PROGRESSIVE,
-        (1, true) => PREFERRED_PAL_PROGRESSIVE,
-        (2, true) => PREFERRED_MPAL_PROGRESSIVE,
-        (5, true) => PREFERRED_EURGB60_PROGRESSIVE,
-        (0, false) => PREFERRED_NTSC_INTERLACED,
-        (1, false) => PREFERRED_PAL_INTERLACED,
-        (2, false) => PREFERRED_MPAL_INTERLACED,
-        (5, false) => PREFERRED_EURGB60_INTERLACED,
-        _ => PREFERRED_NTSC_INTERLACED,
+        (0, true) => PreferredMode::NtscProgressive,
+        (1, true) => PreferredMode::PalProgressive,
+        (2, true) => PreferredMode::MpalProgressive,
+        (5, true) => PreferredMode::Eurgb60Progressive,
+        (0, false) => PreferredMode::NtscInterlaced,
+        (1, false) => PreferredMode::PalInterlaced,
+        (2, false) => PreferredMode::MpalInterlaced,
+        (5, false) => PreferredMode::Eurgb60Interlaced,
+        _ => PreferredMode::NtscInterlaced,
     }
 }
 
@@ -1206,7 +1237,9 @@ fn gamecube_preferred_mode(tv_mode: u32, progressive: bool) -> GxrModeObj {
 ///
 /// # Safety
 /// `mode` must be null or point to writable, properly aligned storage for one
-/// [`GxrModeObj`]. A null argument returns library-owned mutable state.
+/// [`GxrModeObj`]. Serialize calls and accesses to the mutable library-owned
+/// storage returned for a null argument, including from interrupt callbacks.
+/// Do not keep Rust references to that storage across calls or raw writes.
 pub unsafe fn get_preferred_mode(mode: *mut GxrModeObj) -> *mut GxrModeObj {
     unsafe {
         let selected = if ogc_core::powerpc::hollywood_revision() == 0 {
@@ -1220,34 +1253,35 @@ pub unsafe fn get_preferred_mode(mode: *mut GxrModeObj) -> *mut GxrModeObj {
             if progressive {
                 if video == ogc_conf::CONF_VIDEO_PAL as i32 {
                     if eu_rgb60 {
-                        PREFERRED_EURGB60_PROGRESSIVE
+                        PreferredMode::Eurgb60Progressive
                     } else {
-                        PREFERRED_PAL_PROGRESSIVE
+                        PreferredMode::PalProgressive
                     }
                 } else if video == ogc_conf::CONF_VIDEO_MPAL as i32 {
-                    PREFERRED_MPAL_PROGRESSIVE
+                    PreferredMode::MpalProgressive
                 } else {
-                    PREFERRED_NTSC_PROGRESSIVE
+                    PreferredMode::NtscProgressive
                 }
             } else {
                 if video == ogc_conf::CONF_VIDEO_PAL as i32 {
                     if eu_rgb60 {
-                        PREFERRED_EURGB60_INTERLACED
+                        PreferredMode::Eurgb60Interlaced
                     } else {
-                        PREFERRED_PAL_INTERLACED
+                        PreferredMode::PalInterlaced
                     }
                 } else if video == ogc_conf::CONF_VIDEO_MPAL as i32 {
-                    PREFERRED_MPAL_INTERLACED
+                    PreferredMode::MpalInterlaced
                 } else {
-                    PREFERRED_NTSC_INTERLACED
+                    PreferredMode::NtscInterlaced
                 }
             }
         };
+        let canonical = selected.canonical_slot();
         if mode.is_null() {
-            PREFERRED_MODE = selected;
-            core::ptr::addr_of_mut!(PREFERRED_MODE)
+            canonical
         } else {
-            *mode = selected;
+            // Read first so the output may itself be the canonical pointer.
+            mode.write(canonical.read());
             mode
         }
     }
@@ -1387,21 +1421,39 @@ mod tests {
     #[test]
     fn gamecube_preferred_mode_uses_active_standard_and_component_cable() {
         assert_eq!(
-            gamecube_preferred_mode(0, true).vi_tv_mode,
-            PREFERRED_NTSC_PROGRESSIVE.vi_tv_mode
+            gamecube_preferred_mode(0, true).canonical_slot(),
+            PreferredMode::NtscProgressive.canonical_slot()
         );
         assert_eq!(
-            gamecube_preferred_mode(1, true).vi_tv_mode,
-            PREFERRED_PAL_PROGRESSIVE.vi_tv_mode
+            gamecube_preferred_mode(1, true).canonical_slot(),
+            PreferredMode::PalProgressive.canonical_slot()
         );
         assert_eq!(
-            gamecube_preferred_mode(5, true).vi_tv_mode,
-            PREFERRED_EURGB60_PROGRESSIVE.vi_tv_mode
+            gamecube_preferred_mode(5, true).canonical_slot(),
+            PreferredMode::Eurgb60Progressive.canonical_slot()
         );
         assert_eq!(
-            gamecube_preferred_mode(2, false).vi_tv_mode,
-            PREFERRED_MPAL_INTERLACED.vi_tv_mode
+            gamecube_preferred_mode(2, false).canonical_slot(),
+            PreferredMode::MpalInterlaced.canonical_slot()
         );
+    }
+
+    #[test]
+    fn each_preferred_mode_has_distinct_storage() {
+        let slots = [
+            PreferredMode::NtscInterlaced,
+            PreferredMode::NtscProgressive,
+            PreferredMode::PalInterlaced,
+            PreferredMode::PalProgressive,
+            PreferredMode::MpalInterlaced,
+            PreferredMode::MpalProgressive,
+            PreferredMode::Eurgb60Interlaced,
+            PreferredMode::Eurgb60Progressive,
+        ]
+        .map(PreferredMode::canonical_slot);
+        for (index, slot) in slots.iter().enumerate() {
+            assert!(!slots[..index].contains(slot));
+        }
     }
 
     #[test]
