@@ -998,3 +998,27 @@ The status duplicate control runs with no next request in flight:
 the protocol does not distinguish a stale reply from the next active
 request of the same type. The guest seeds the tagged command queue and
 never starts Bluetooth transport.
+
+## 2026-12-17: Default Wii Remote orientation smoothing
+
+For Wii, the pinned C producer decodes acceleration without filtering
+(`wiiuse/events.c:257–318`, under GEKKO). The data-bearing
+`WPAD_ReadEvent` call applies its default filter after removing a report
+(`wiiuse/wpad.c:475–499,1336–1385`). Null output and flush consume data
+without advancing the angles. The per-Remote calibration owns both
+filter accumulators (`wiiuse/dynamics.c:189–222`).
+
+Rust now applies that filter to base Remote roll and pitch when the caller
+reads the event. The raw angles remain available separately. The filter
+keeps the preceding consumed angle if acceleration is too high for a
+new measurement, uses alpha 0.3 by default, and snaps on a sign change.
+A new slot starts with independent filter history. This fix does not change
+IR tracking or the expansion path. Optical yaw still comes from the
+existing IR decoder; this does not validate IR/smoothed-angle composition
+or Nunchuk smoothing.
+
+The focused Dolphin DOL failed before this change and passed after it.
+It checks two interleaved slots, sign changes, null output, flush, malformed
+input and reuse of a slot. The extracted pinned C dynamics functions match
+the fixture angles, including 13.5, 22.95 and -45 degrees. No adapter or
+physical Wii was used. Independent review is separate.
