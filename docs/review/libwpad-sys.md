@@ -1101,3 +1101,21 @@ The pinned C Wiiuse setter stores inclusive coordinate maxima
 (`width - 1`, `height - 1`); Rust currently stores the requested
 dimensions. This change does not settle that representation or scale
 difference. A sensor-bar and Remote hardware test was not run.
+
+### WPAD rumble: disabled single-channel admission
+
+Pinned C `635e9e02` (`wiiuse/wpad.c:1805–1830`) rejects an invalid
+channel before checking disabled state, then returns not-ready before
+calling the Wiiuse motor routine. The Rust PowerPC single-channel wrapper
+now checks disabled state in the same order and returns without entering
+its device/output path. ALL and initialized-empty calls retain their
+existing behavior; no concurrency guarantee or motor response is added.
+
+The exact pinned-C host oracle fails on the baseline (`4c24e3c8`) and
+passes on the scoped candidate. The safe focused Wii Dolphin probe uses
+synthetic empty controller slots without starting the WPAD adapter. The baseline failed only the three disabled single-channel cases
+and the candidate passed all eight checks. Disabled ALL, invalid-channel
+priority, initialized empty channels, and unchanged output flags also passed.
+Connected-controller communication, physical hardware behavior and concurrent
+adapter shutdown were not tested. The registered full WPAD probe was not run
+for this change.
