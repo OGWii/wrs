@@ -1240,7 +1240,7 @@ unsafe fn handle_escape_byte(byte: u8) {
             b'A' => move_cursor_y(-escape_default_arg()),
             b'B' => move_cursor_y(escape_default_arg()),
             b'C' => move_cursor_x(escape_default_arg()),
-            b'D' => move_cursor_x(-escape_default_arg()),
+            b'D' => move_cursor_left(escape_default_arg()),
             b'H' | b'f' => {
                 let row = ESCAPE_SEQ.args[0];
                 let col = ESCAPE_SEQ.args[1];
@@ -1295,6 +1295,14 @@ unsafe fn move_cursor_x(delta: i32) {
         (*CURRENT_CONSOLE_PTR).cursor_x =
             ((*CURRENT_CONSOLE_PTR).cursor_x + delta).clamp(1, (*CURRENT_CONSOLE_PTR).window_width);
         ESCAPE_SEQ.state = EscapeState::None;
+    }
+}
+
+unsafe fn move_cursor_left(count: i32) {
+    unsafe {
+        let cursor = &mut (*CURRENT_CONSOLE_PTR).cursor_x;
+        // Only clamp the left edge, preserving the pending-wrap column for zero moves.
+        *cursor = (*cursor - count).max(1);
     }
 }
 
