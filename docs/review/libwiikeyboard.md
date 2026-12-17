@@ -321,3 +321,22 @@ The exact build atop the Nordic update also passed the same controls
 (DOL SHA-256
 `a9fac93c745c9e99ffb04923fe609f92bbc22fcfedbfc1052e3ed114114a999f`).
 No physical keyboard or live USB path was exercised.
+
+## 2026-12-17 canonical UK symbol map
+
+The canonical C name `uk` applies the 17 rows from
+`libwiikeyboard/ukbdmap.c:433-452` at pinned libogc
+`635e9e02878dbdc11a5077089e973df33a93fea5` and inherits the US map
+for all other usages. Right Alt keeps the existing US symbol and
+modifier behavior; it does not activate the UK alternate columns.
+
+The independent C fixture checked the four columns for each row
+through the production event queue. Matched Wii Dolphin runs went
+from 24/68 to 68/68 passing. Name parsing, ordinary Alt, inherited
+Shift+Right Alt Compose, Caps, and the Nordic and Dvorak controls
+also passed on the candidate. Group 2 was selected synthetically to
+test the table, not through a physical UK AltGr action. Exact green
+DOL SHA-256:
+`38ae76446bc12657e7f20c2e8bb0835bc03e73556a3820f5c6656d66fa4a7e5b`.
+No physical USB keyboard, configuration file I/O, or USB report and
+LED transport was tested.
