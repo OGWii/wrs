@@ -1133,6 +1133,25 @@ unsafe fn switch_to_locked(previous: usize, next: usize, irq: u32) {
     }
 }
 
+// The caller holds the scheduler lock. A true result means that the switch
+// path restored its IRQ state. On false, the caller still owns that state.
+unsafe fn dispatch_higher_peer_locked(index: usize, irq: u32) -> bool {
+    unsafe {
+        let current = CURRENT;
+        if arch::in_exception()
+            || ogc_sys::in_irq_dispatch()
+            || THREADS[current].state != ThreadState::Running
+            || !higher_ready_nominee(index, THREADS[current].effective_priority)
+        {
+            return false;
+        }
+        THREADS[current].state = ThreadState::Ready;
+        validate_stack_guard_locked(current);
+        switch_to_locked(current, index, irq);
+        true
+    }
+}
+
 unsafe fn wake_index_locked(index: usize, result: WaitResult, token: u32) {
     unsafe {
         let t = &mut THREADS[index];
@@ -1869,7 +1888,49 @@ pub unsafe fn create_thread(
     priority: u8,
 ) -> i32 {
     // SAFETY: The public caller supplies the stack and argument contract.
-    unsafe { create_thread_inner(thread, entry, arg, stackbase, stack_size, priority, false) }
+    unsafe {
+        create_thread_inner(
+            thread,
+            entry,
+            arg,
+            stackbase,
+            stack_size,
+            priority,
+            ThreadCreation::Deferred,
+        )
+    }
+}
+
+/// Creates a legacy LWP and dispatches it before returning if it has higher priority.
+///
+/// # Safety
+/// The pointer, entry, and stack requirements are the same as for [`create_thread`].
+pub unsafe fn create_legacy_thread(
+    thread: *mut LwpThread,
+    entry: ThreadEntry,
+    arg: *mut c_void,
+    stackbase: *mut c_void,
+    stack_size: u32,
+    priority: u8,
+) -> i32 {
+    unsafe {
+        create_thread_inner(
+            thread,
+            entry,
+            arg,
+            stackbase,
+            stack_size,
+            priority,
+            ThreadCreation::Legacy,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ThreadCreation {
+    Deferred,
+    Legacy,
+    StdOwned,
 }
 
 unsafe fn create_thread_inner(
@@ -1879,7 +1940,7 @@ unsafe fn create_thread_inner(
     stackbase: *mut c_void,
     stack_size: u32,
     priority: u8,
-    std_owned: bool,
+    creation: ThreadCreation,
 ) -> i32 {
     if thread.is_null() || entry.is_none() {
         return LWP_CLOSED;
@@ -1941,7 +2002,8 @@ unsafe fn create_thread_inner(
         THREADS[index].owned_stack = owned_stack;
         THREADS[index].owned_stack_bytes = owned_stack_bytes;
         THREADS[index].stack_bytes = size;
-        THREADS[index].lifecycle = ThreadLifecycle::with_owner(std_owned);
+        THREADS[index].lifecycle =
+            ThreadLifecycle::with_owner(matches!(creation, ThreadCreation::StdOwned));
         initialize_reent(&mut THREADS[index].reent);
         install_stack_guard(index, base);
         setup_context(index, top);
@@ -1953,6 +2015,9 @@ unsafe fn create_thread_inner(
             priority as u32,
             size as u32,
         );
+        if matches!(creation, ThreadCreation::Legacy) && dispatch_higher_peer_locked(index, irq) {
+            return LWP_SUCCESSFUL;
+        }
     }
     arch::restore_interrupts(irq);
     LWP_SUCCESSFUL
@@ -2038,8 +2103,17 @@ pub unsafe fn spawn_thread(
     let mut worker = LWP_THREAD_NULL;
     // SAFETY: The caller supplies the entry/argument lifetime. The existing
     // creation engine owns and reclaims the dynamic stack and reserved slot.
-    let result =
-        unsafe { create_thread_inner(&mut worker, entry, arg, ptr::null_mut(), bytes, 64, true) };
+    let result = unsafe {
+        create_thread_inner(
+            &mut worker,
+            entry,
+            arg,
+            ptr::null_mut(),
+            bytes,
+            64,
+            ThreadCreation::StdOwned,
+        )
+    };
     if result != LWP_SUCCESSFUL {
         return Err(ThreadError::ResourceExhausted);
     }
@@ -2618,6 +2692,15 @@ pub fn suspend_thread(thread: LwpThread) -> i32 {
 }
 
 pub fn resume_thread(thread: LwpThread) -> i32 {
+    resume_thread_inner(thread, false)
+}
+
+/// Resumes a legacy LWP and dispatches it when it first becomes ready at higher priority.
+pub fn resume_legacy_thread(thread: LwpThread) -> i32 {
+    resume_thread_inner(thread, true)
+}
+
+fn resume_thread_inner(thread: LwpThread, dispatch: bool) -> i32 {
     ensure_initialized();
     let Some(index) = thread_index(thread) else {
         return LWP_CLOSED;
@@ -2631,6 +2714,9 @@ pub fn resume_thread(thread: LwpThread) -> i32 {
         THREADS[index].suspend_count -= 1;
         if THREADS[index].suspend_count == 0 && THREADS[index].state == ThreadState::Suspended {
             THREADS[index].state = ThreadState::Ready;
+            if dispatch && dispatch_higher_peer_locked(index, irq) {
+                return LWP_SUCCESSFUL;
+            }
         }
     }
     arch::restore_interrupts(irq);

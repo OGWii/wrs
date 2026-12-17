@@ -103,7 +103,7 @@ pub unsafe fn create_thread(
     stack_size: u32,
     prio: u8,
 ) -> i32 {
-    unsafe { ogc_lwp_driver::create_thread(thread, entry, arg, stackbase, stack_size, prio) }
+    unsafe { ogc_lwp_driver::create_legacy_thread(thread, entry, arg, stackbase, stack_size, prio) }
 }
 
 pub fn suspend_thread(thread: LwpThread) -> i32 {
@@ -111,7 +111,7 @@ pub fn suspend_thread(thread: LwpThread) -> i32 {
 }
 
 pub fn resume_thread(thread: LwpThread) -> i32 {
-    ogc_lwp_driver::resume_thread(thread)
+    ogc_lwp_driver::resume_legacy_thread(thread)
 }
 
 pub fn detach_thread(thread: LwpThread) -> i32 {

@@ -1258,7 +1258,12 @@ mod wii {
 
     fn run_switch_and_join(logger: &mut ProbeLogger) {
         logger.section("LWP SWITCH/JOIN STRESS");
-        let before = lwp::debug_counters();
+        // Stage both workers before either can run. A higher-priority
+        // legacy creation can dispatch before returning, which would let
+        // the first worker complete before the second is available.
+        const CALLER_PRIORITY: u32 = 64;
+        const WORKER_PRIORITY: u8 = 0x80 | 32;
+        lwp::set_thread_priority(lwp::LWP_THREAD_NULL, CALLER_PRIORITY);
         let mut a = lwp::LWP_THREAD_NULL;
         let mut b = lwp::LWP_THREAD_NULL;
         let a_rc = create_with_stack(
@@ -1266,18 +1271,27 @@ mod wii {
             Some(switch_worker),
             ptr::null_mut(),
             core::ptr::addr_of_mut!(STACK_A),
-            80,
+            WORKER_PRIORITY,
         );
         let b_rc = create_with_stack(
             &mut b,
             Some(switch_worker),
             core::ptr::dangling_mut::<c_void>(),
             core::ptr::addr_of_mut!(STACK_B),
-            80,
+            WORKER_PRIORITY,
         );
-        logger.record("created two equal-priority workers", a_rc == 0 && b_rc == 0);
+        let created = a_rc == 0 && b_rc == 0;
+        let staged = created
+            && lwp::thread_is_suspended(a) == 0
+            && lwp::thread_is_suspended(b) == 0
+            && SWITCH_A.load(Ordering::Acquire) == 0
+            && SWITCH_B.load(Ordering::Acquire) == 0;
+        let before = lwp::debug_counters();
         let a_result = join(a);
         let b_result = join(b);
+        let after = lwp::debug_counters();
+        logger.record("created two equal-priority workers", created);
+        logger.record("both lower-priority peers are ready before join", staged);
         logger.record("worker A joined with return value", a_result == Ok(0x100));
         logger.record("worker B joined with return value", b_result == Ok(0x101));
         logger.record(
@@ -1288,7 +1302,6 @@ mod wii {
             "worker B completed all switches",
             SWITCH_B.load(Ordering::Acquire) == SWITCH_ITERATIONS,
         );
-        let after = lwp::debug_counters();
         logger.note_u64(
             "context switches delta",
             after
