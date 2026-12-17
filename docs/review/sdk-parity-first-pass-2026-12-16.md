@@ -56,3 +56,13 @@ In a private Dolphin profile, the baseline overwrote a sentinel before
 any controller event arrived. The candidate kept the sentinel, reported
 an empty queue, then put a synthetic A-button event in the registered
 slot and returned it on read. No physical Wii Remote was tested.
+
+## Follow-up: GX medium distance attenuation
+
+C `GX_InitLightDistAttn` calculates the medium-mode numerator and
+denominators independently before division. Rust now keeps the same
+single-precision operation order. At distance 3.0 and brightness 0.1,
+the old PowerPC DOL differed from the C fixture in two coefficient bits.
+The fixed DOL matched all three C-derived values in Dolphin:
+`3f800000 3fbfffff 3effffff`. The in-tree video probe retains this
+test vector. Real Wii graphics remain unverified by this test.
