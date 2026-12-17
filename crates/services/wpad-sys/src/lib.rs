@@ -1051,14 +1051,19 @@ pub unsafe fn read_event(chan: i32, data: *mut WpadData) -> i32 {
         if powerpc_backend::native_handshake_pending(chan) {
             return WPAD_ERR_NOT_READY as i32;
         }
-        unsafe {
-            let Some(entry) = pop_event(chan) else {
-                return WPAD_ERR_QUEUE_EMPTY as i32;
-            };
-            WPAD_DATA_STATE[chan] = entry;
-            if !data.is_null() {
-                *data = entry;
-            }
+        let irq = ogc_lwp_driver::critical_enter();
+        let result = unsafe { pop_event(chan) };
+        let Some(mut entry) = result else {
+            ogc_lwp_driver::critical_exit(irq);
+            return WPAD_ERR_QUEUE_EMPTY as i32;
+        };
+        if !data.is_null() {
+            powerpc_backend::finish_event_orientation(chan, &mut entry);
+        }
+        unsafe { WPAD_DATA_STATE[chan] = entry };
+        ogc_lwp_driver::critical_exit(irq);
+        if !data.is_null() {
+            unsafe { *data = entry };
         }
         return WPAD_ERR_NONE as i32;
     }
@@ -2186,6 +2191,12 @@ pub fn is_battery_critical(chan: i32) -> bool {
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
 pub fn dolphin_live_callback_probe() -> (bool, bool) {
     powerpc_backend::dolphin_live_callback_probe()
+}
+
+/// Tests Wii Remote orientation smoothing through the PowerPC event queue.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+pub fn dolphin_orientation_smoothing_probe() -> bool {
+    powerpc_backend::dolphin_orientation_smoothing_probe()
 }
 
 #[cfg(all(test, target_arch = "powerpc"))]

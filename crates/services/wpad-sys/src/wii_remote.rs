@@ -184,12 +184,7 @@ fn ir_convert_to_vres(x: &mut f32, y: &mut f32, aspect: i32, vx: u32, vy: u32) {
     *y = (*y / ys) * vy as f32;
 }
 
-pub(crate) fn calculate_orientation(
-    accel_calib: &Accel,
-    accel: &Vec3w,
-    orient: &mut Orient,
-    smooth: bool,
-) {
+pub(crate) fn calculate_orientation(accel_calib: &Accel, accel: &Vec3w, orient: &mut Orient) {
     let xg = if accel_calib.cal_g.x == 0 {
         1.0
     } else {
@@ -230,11 +225,6 @@ pub(crate) fn calculate_orientation(
             orient.pitch = pitch;
             orient.a_pitch = pitch;
         }
-    }
-
-    if smooth {
-        apply_smoothing(accel_calib, orient, 1);
-        apply_smoothing(accel_calib, orient, 2);
     }
 }
 
@@ -279,35 +269,60 @@ pub(crate) fn calc_joystick_state(js: &mut Joystick, x: f32, y: f32) {
     js.mag = hypotf(rx, ry);
 }
 
-pub(crate) fn apply_smoothing(accel_calib: &Accel, orient: &mut Orient, kind: i32) {
-    let alpha = accel_calib.st_alpha;
-    match kind {
-        1 => {
-            if orient.roll.is_nan() || orient.roll.is_infinite() {
-                orient.roll = 0.0;
-            }
-            if (orient.roll < 0.0 && orient.a_roll > 0.0)
-                || (orient.roll > 0.0 && orient.a_roll < 0.0)
-            {
-                orient.roll = orient.a_roll;
-            } else {
-                orient.roll = orient.roll + (alpha * (orient.a_roll - orient.roll));
-            }
+/// Wiiuse's per-axis filter. The calibration owns the persistent angle;
+/// the report keeps its unsmoothed angle for callers.
+fn smooth_axis(state: &mut f32, angle: f32, raw: f32, alpha: f32) -> f32 {
+    let previous = if state.is_finite() { *state } else { 0.0 };
+    let next = if (previous < 0.0 && angle > 0.0) || (previous > 0.0 && angle < 0.0) {
+        angle
+    } else {
+        previous + (alpha * (raw - previous))
+    };
+    *state = next;
+    next
+}
+
+pub(crate) fn smooth_remote_orientation(
+    calibration: &mut Accel,
+    previous: &mut Orient,
+    event: &mut WpadData,
+) {
+    let mut orientation = *previous;
+    if event.data_present & WPAD_DATA_ACCEL != 0 {
+        // The producer computed the raw angles. C keeps the last delivered
+        // angle when acceleration exceeds the one-g validity bound.
+        if (i32::from(event.accel.x) - i32::from(calibration.cal_zero.x)).abs()
+            <= i32::from(calibration.cal_g.x) + 10
+        {
+            orientation.roll = event.orient.a_roll;
+            orientation.a_roll = event.orient.a_roll;
         }
-        2 => {
-            if orient.pitch.is_nan() || orient.pitch.is_infinite() {
-                orient.pitch = 0.0;
-            }
-            if (orient.pitch < 0.0 && orient.a_pitch > 0.0)
-                || (orient.pitch > 0.0 && orient.a_pitch < 0.0)
-            {
-                orient.pitch = orient.a_pitch;
-            } else {
-                orient.pitch = orient.pitch + (alpha * (orient.a_pitch - orient.pitch));
-            }
+        if (i32::from(event.accel.y) - i32::from(calibration.cal_zero.y)).abs()
+            <= i32::from(calibration.cal_g.y) + 10
+        {
+            orientation.pitch = event.orient.a_pitch;
+            orientation.a_pitch = event.orient.a_pitch;
         }
-        _ => {}
+        orientation.roll = smooth_axis(
+            &mut calibration.st_roll,
+            orientation.roll,
+            orientation.a_roll,
+            calibration.st_alpha,
+        );
+        orientation.pitch = smooth_axis(
+            &mut calibration.st_pitch,
+            orientation.pitch,
+            orientation.a_pitch,
+            calibration.st_alpha,
+        );
+        orientation.yaw = 0.0;
     }
+    // Keep the existing IR decoder as the sole owner of optical yaw.
+    if event.data_present & WPAD_DATA_IR != 0 {
+        orientation.yaw = event.orient.yaw;
+    }
+    event.orient = orientation;
+    *previous = orientation;
 }
 
 fn decode_ir_dot_basic(data: &[u8], idx: usize) -> IrDot {
@@ -628,12 +643,7 @@ fn update_nunchuk_state(prev: &WpadData, current: &mut WpadData, report: &[u8]) 
         nunchuk.accel.x = report.accel_x;
         nunchuk.accel.y = report.accel_y;
         nunchuk.accel.z = report.accel_z;
-        calculate_orientation(
-            &nunchuk.accel_calib,
-            &nunchuk.accel,
-            &mut nunchuk.orient,
-            false,
-        );
+        calculate_orientation(&nunchuk.accel_calib, &nunchuk.accel, &mut nunchuk.orient);
         calculate_gforce(&nunchuk.accel_calib, &nunchuk.accel, &mut nunchuk.gforce);
         current.exp.type_ = WPAD_EXP_NUNCHUK as i32;
         u32::from(buttons) << 16
@@ -826,7 +836,7 @@ pub(crate) fn shape_wiimote_input_report(
                 return false;
             }
             current.accel = decode_accel(report);
-            calculate_orientation(accel_calib, &current.accel, &mut current.orient, false);
+            calculate_orientation(accel_calib, &current.accel, &mut current.orient);
             calculate_gforce(accel_calib, &current.accel, &mut current.gforce);
             current.data_present |= WPAD_DATA_BUTTONS | WPAD_DATA_ACCEL;
         }
@@ -835,7 +845,7 @@ pub(crate) fn shape_wiimote_input_report(
                 return false;
             }
             current.accel = decode_accel(report);
-            calculate_orientation(accel_calib, &current.accel, &mut current.orient, false);
+            calculate_orientation(accel_calib, &current.accel, &mut current.orient);
             calculate_gforce(accel_calib, &current.accel, &mut current.gforce);
             current.ir.dot = [
                 decode_ir_dot_extended(&report[6..], 0),
@@ -859,7 +869,7 @@ pub(crate) fn shape_wiimote_input_report(
                 return false;
             }
             current.accel = decode_accel(report);
-            calculate_orientation(accel_calib, &current.accel, &mut current.orient, false);
+            calculate_orientation(accel_calib, &current.accel, &mut current.orient);
             calculate_gforce(accel_calib, &current.accel, &mut current.gforce);
             let Some(expansion_report) = expansion_report_payload(report, 6, current) else {
                 return false;
@@ -891,7 +901,7 @@ pub(crate) fn shape_wiimote_input_report(
                 return false;
             }
             current.accel = decode_accel(report);
-            calculate_orientation(accel_calib, &current.accel, &mut current.orient, false);
+            calculate_orientation(accel_calib, &current.accel, &mut current.orient);
             calculate_gforce(accel_calib, &current.accel, &mut current.gforce);
             current.ir.dot = [
                 decode_ir_dot_basic(&report[6..], 0),
@@ -1315,7 +1325,7 @@ mod tests {
             y: 600,
             z: 500,
         };
-        calculate_orientation(&accel_calib, &accel, &mut orient, false);
+        calculate_orientation(&accel_calib, &accel, &mut orient);
         calculate_gforce(&accel_calib, &accel, &mut gforce);
         assert!(orient.pitch.is_finite());
         assert!(gforce.y > 0.9);

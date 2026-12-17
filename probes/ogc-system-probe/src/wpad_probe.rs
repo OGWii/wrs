@@ -23,6 +23,10 @@ pub fn run(logger: &mut ProbeLogger) {
     logger.section("WPAD LIFECYCLE PROBE");
     #[cfg(feature = "dolphin-automation")]
     {
+        logger.record(
+            "WPAD Remote smoothing advances when orientation is read",
+            wpad::dolphin_orientation_smoothing_probe(),
+        );
         let (status, disconnect) = wpad::dolphin_live_callback_probe();
         logger.record(
             "WPAD public status callback completes once per valid reply",

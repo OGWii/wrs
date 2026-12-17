@@ -354,6 +354,7 @@ struct ControllerSlot {
     search_disconnect_pending: bool,
     kind: ControllerKind,
     accel_calib: Accel,
+    read_orientation: crate::Orient,
     read: ReadAssembly,
     pending_read: PendingReadKind,
     command_queue: WiiCommandQueue,
@@ -420,6 +421,13 @@ impl ControllerSlot {
                 st_roll: 0.0,
                 st_pitch: 0.0,
                 st_alpha: 0.3,
+            },
+            read_orientation: crate::Orient {
+                roll: 0.0,
+                pitch: 0.0,
+                yaw: 0.0,
+                a_roll: 0.0,
+                a_pitch: 0.0,
             },
             read: ReadAssembly::new(0, 0),
             pending_read: PendingReadKind::None,
@@ -2466,6 +2474,21 @@ fn wii_handshake_complete(chan: usize) -> bool {
     with_slot(chan, |slot| slot.initial_handshake.is_complete()).unwrap_or(false)
 }
 
+pub(super) fn finish_event_orientation(chan: usize, event: &mut WpadData) {
+    if event.err != WPAD_ERR_NONE {
+        return;
+    }
+    let _ = with_slot_mut(chan, |slot| {
+        if slot.is_wii_remote() {
+            crate::wii_remote::smooth_remote_orientation(
+                &mut slot.accel_calib,
+                &mut slot.read_orientation,
+                event,
+            );
+        }
+    });
+}
+
 pub(super) fn native_handshake_pending(chan: usize) -> bool {
     with_slot(chan, |slot| {
         slot.is_wii_remote() && !slot.initial_handshake.is_complete()
@@ -3380,4 +3403,79 @@ pub(crate) fn dolphin_live_callback_probe() -> (bool, bool) {
     crate::set_power_button_callback(saved.3);
     WPAD_GLOBAL_STATUS.store(saved_global, Ordering::Release);
     (status_ok, modern_ok && legacy_ok && default_ok)
+}
+
+#[cfg(feature = "dolphin-probe-hooks")]
+pub(crate) fn dolphin_orientation_smoothing_probe() -> bool {
+    if BT_HOST_READY.load(Ordering::Acquire) {
+        return false;
+    }
+    let initialized = crate::WPAD_INITED.swap(true, Ordering::AcqRel);
+    let status = WPAD_GLOBAL_STATUS.swap(WPAD_STATE_ENABLED, Ordering::AcqRel);
+    let prepare = |chan| {
+        clear_slot(chan);
+        let ok = with_slot_mut(chan, |slot| {
+            slot.active = true;
+            slot.kind = ControllerKind::WiiRemote;
+            slot.wii_initialized = true;
+            slot.accel_calib.cal_zero = Vec3w {
+                x: 512,
+                y: 512,
+                z: 512,
+            };
+            slot.accel_calib.cal_g = Vec3w {
+                x: 256,
+                y: 256,
+                z: 256,
+            };
+            slot.initial_handshake.status_report(false).is_ok()
+                && slot.initial_handshake.calibration_complete().is_ok()
+        })
+        .unwrap_or(false);
+        set_connected(chan, ok);
+        ok
+    };
+    let add =
+        |chan, xyz: [u8; 3]| handle_wii_remote_report(chan, &[0x31, 0, 0, xyz[0], xyz[1], xyz[2]]);
+    let read = |chan: usize| {
+        let mut event = crate::EMPTY_WPAD_DATA;
+        (unsafe { crate::read_event(chan as i32, &mut event) } == WPAD_ERR_NONE as i32)
+            .then_some(event.orient)
+    };
+    let at = |chan, roll: f32, pitch: f32| {
+        read(chan).is_some_and(|o| {
+            (o.roll - roll).abs() < 0.001
+                && (o.pitch - pitch).abs() < 0.001
+                && (o.a_roll.abs() - 45.0).abs() < 0.001
+                && (o.a_pitch - 45.0).abs() < 0.001
+        })
+    };
+    let positive = [160, 160, 160];
+    let negative_roll = [96, 160, 160];
+    let result = prepare(0)
+        && prepare(1)
+        && add(0, positive)
+        && add(0, positive)
+        && at(0, 13.5, 13.5)
+        && add(1, positive)
+        && at(1, 13.5, 13.5)
+        && at(0, 22.95, 22.95)
+        && add(0, positive)
+        && unsafe { crate::read_event(0, core::ptr::null_mut()) } == 0
+        && add(0, positive)
+        && crate::flush(0) == 1
+        && {
+            let _ = handle_wii_remote_report(0, &[0x31, 0]);
+            read(0).is_none()
+        }
+        && add(0, negative_roll)
+        && at(0, -45.0, 29.565)
+        && prepare(0)
+        && add(0, positive)
+        && at(0, 13.5, 13.5);
+    clear_slot(0);
+    clear_slot(1);
+    crate::WPAD_INITED.store(initialized, Ordering::Release);
+    WPAD_GLOBAL_STATUS.store(status, Ordering::Release);
+    result
 }
