@@ -110,3 +110,23 @@ matching C `VIDEO_WaitVSync`. The previous note's claim that the C API was not
 reviewed is stale. Shared-engine tests pass. This is a static/source review;
 no Wii run was performed by the reviewer. Keep physical startup validation in
 the hardware register, not as an open source re-review.
+
+## 2026-12-16: Preferred render mode storage
+
+C `VIDEO_GetPreferredMode(NULL)` returns the selected mutable library mode
+object. With a caller buffer, C copies the current contents of that
+object. Rust previously replaced one shared slot on each null request and
+copied the unmodified template into caller buffers. Caller overrides were
+lost, and different choices shared the same address.
+
+Rust now selects one stable slot per mode. It returns that slot for a null
+request and reads it before writing a caller buffer. This retains the
+existing mode selection. Calls and access to preferred mode pointers must
+be serialized. The test restores its temporary field change.
+
+The focused PowerPC Dolphin DOL reproduced the lost override, then showed
+the override persisted through another null request and was visible in a
+caller buffer. A separate C fixture confirmed the expected behavior. The
+in-tree video probe retains the check, including a caller buffer that is
+itself the selected pointer. This is a storage and copy contract, not a
+physical video test.
