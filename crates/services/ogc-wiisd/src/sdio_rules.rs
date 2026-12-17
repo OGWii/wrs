@@ -17,6 +17,26 @@ pub(super) fn inserted_status(status: i32) -> Result<bool, i32> {
     }
 }
 
+// The Wii IOS /dev/sdio/slot0 GETSTATUS flag for the reader's lock sensor.
+const SDIO_STATUS_CARD_LOCKED: i32 = 0x4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum WritePermissionError {
+    Status(i32),
+    NotPresent,
+    Locked,
+}
+
+pub(super) fn write_permission(status: i32) -> Result<(), WritePermissionError> {
+    if !inserted_status(status).map_err(WritePermissionError::Status)? {
+        return Err(WritePermissionError::NotPresent);
+    }
+    if status & SDIO_STATUS_CARD_LOCKED != 0 {
+        return Err(WritePermissionError::Locked);
+    }
+    Ok(())
+}
+
 /// Failure to acquire a usable SD card.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartupError {
@@ -354,5 +374,20 @@ mod tests {
             assert!(read_range_valid(cmd_type, 0, 8192));
             assert!(read_range_valid(cmd_type, 0x8000_0fe0, 64));
         }
+    }
+}
+
+#[cfg(test)]
+mod write_protect_tests {
+    use super::*;
+
+    #[test]
+    fn write_requires_a_present_unlocked_card() {
+        assert_eq!(write_permission(0x110001), Ok(()));
+        assert_eq!(write_permission(0x110005), Err(WritePermissionError::Locked));
+        assert_eq!(write_permission(0x110000), Err(WritePermissionError::NotPresent));
+        assert_eq!(write_permission(0x4), Err(WritePermissionError::NotPresent));
+        assert_eq!(write_permission(-39), Err(WritePermissionError::Status(-39)));
+        assert_eq!(inserted_status(0x110005), Ok(true), "locked cards remain readable");
     }
 }

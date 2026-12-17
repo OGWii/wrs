@@ -201,9 +201,20 @@ fn next_generation() -> u32 {
 fn sd_transfer_error(sector: u32, writing: bool, error: ogc_wiisd::TransferFailure) -> ExfatError {
     let (command, status) = match error {
         ogc_wiisd::TransferFailure::Rejected(status) => (None, status),
+        ogc_wiisd::TransferFailure::WriteProtected => return ExfatError::ReadOnly,
         ogc_wiisd::TransferFailure::Command { command, status } => (Some(command), status),
     };
     ExfatError::SdSector { sector, writing, command, status }
+}
+
+// All callers own the started front SD interface under MOUNT.
+fn require_sd_write_permission() -> Result<(), Error> {
+    // SAFETY: MOUNT serializes the initialized front SD interface.
+    unsafe { ogc_wiisd::check_write_permission() }.map_err(|error| match error {
+        ogc_wiisd::TransferFailure::WriteProtected => Error::Exfat(ExfatError::ReadOnly),
+        ogc_wiisd::TransferFailure::Rejected(status) => Error::CardStatus(status),
+        command => Error::Exfat(sd_transfer_error(0, false, command)),
+    })
 }
 
 fn stop_started_device(disc: &DiscInterface, started: bool) -> Result<(), Error> {
@@ -285,7 +296,14 @@ pub fn exfat_is_writable() -> Result<bool, Error> {
     let mut slot = MOUNT.lock();
     let mount = slot.as_mut().ok_or(Error::NotMounted)?;
     ensure_online(mount)?;
-    Ok(!mount.read_only)
+    if mount.read_only {
+        return Ok(false);
+    }
+    match require_sd_write_permission() {
+        Ok(()) => Ok(true),
+        Err(Error::Exfat(ExfatError::ReadOnly)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn mount_sd_with_policy(
@@ -353,6 +371,7 @@ fn mount_sd_with_policy(
                         .map(Some)
                         .map_err(Error::Exfat)
                 } else {
+                    require_sd_write_permission()?;
                     let count = capacity.ok_or(Error::InvalidGeometry)?;
                     Volume::mount_writable_with_io(
                         count, 512,

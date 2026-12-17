@@ -17,6 +17,8 @@ pub const DEVICE_TYPE_WII_SD: u32 =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransferFailure {
     Rejected(i32),
+    /// The front SD reader reports write protection.
+    WriteProtected,
     Command { command: u32, status: i32 },
 }
 
@@ -24,6 +26,7 @@ impl TransferFailure {
     fn status(self) -> i32 {
         match self {
             Self::Rejected(status) | Self::Command { status, .. } => status,
+            Self::WriteProtected => -30, // Local read-only result, not an IOS command status.
         }
     }
 }
@@ -422,6 +425,15 @@ mod imp {
             IoctlBuffers::from_slices(None, Some(unsafe { bytes_of_mut(&mut status.0) })),
         );
         if rc < 0 { rc } else { status.0[0] as i32 }
+    }
+
+    pub fn check_write_permission() -> Result<(), TransferFailure> {
+        use sdio_rules::WritePermissionError;
+        sdio_rules::write_permission(get_status()).map_err(|error| match error {
+            WritePermissionError::Status(status) => TransferFailure::Rejected(status),
+            WritePermissionError::NotPresent => TransferFailure::Rejected(ogc_ipc::IPC_ENOENT),
+            WritePermissionError::Locked => TransferFailure::WriteProtected,
+        })
     }
 
     fn reset_card() -> i32 {
@@ -943,6 +955,7 @@ mod imp {
         if !transfer_request_valid(INITIALIZED.load(Ordering::Acquire), buffer, num_sectors) {
             return Err(TransferFailure::Rejected(ogc_ipc::IPC_EINVAL));
         }
+        check_write_permission()?;
         select_card_checked()?;
 
         let mut ret = Ok(0);
@@ -986,6 +999,10 @@ mod imp {
                     break;
                 };
                 sector = next_sector;
+                if let Err(error) = check_write_permission() {
+                    ret = Err(error);
+                    break;
+                }
             }
         } else {
             let Some(block_offset) = block_offset(sector, SDHC.load(Ordering::Acquire)) else {
@@ -1085,6 +1102,16 @@ unsafe extern "C" fn read_sectors(_sector: u32, _num_sectors: u32, _buffer: *mut
 #[cfg(target_arch = "powerpc")]
 unsafe extern "C" fn write_sectors(sector: u32, num_sectors: u32, buffer: *const c_void) -> bool {
     imp::write_sectors_checked(sector, num_sectors, buffer).is_ok()
+}
+
+/// Read the current front-SD reader status and reject writes if locked,
+/// absent, or unreadable. This does not send a write command.
+///
+/// # Safety
+/// The caller must own the initialized front-SD interface exclusively.
+#[cfg(target_arch = "powerpc")]
+pub unsafe fn check_write_permission() -> Result<(), TransferFailure> {
+    imp::check_write_permission()
 }
 
 /// Write one front-SD sector and return its synchronous IOS status.
