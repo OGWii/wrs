@@ -1456,27 +1456,25 @@ pub fn is_speaker_enabled(chan: i32) -> i32 {
 /// `stop_stream_data` returns, or WPAD shuts down. The Wii backend reads each 20-byte chunk from this buffer
 /// on a timer. Null buffers and zero lengths are rejected before any read.
 pub unsafe fn send_stream_data(chan: i32, buf: *mut c_void, len: u32) -> i32 {
-    if cfg!(target_arch = "powerpc") {
-        let Some(chan) = valid_chan(chan) else {
-            return WPAD_ERR_BAD_CHANNEL as i32;
-        };
-        if buf.is_null() || len == 0 {
-            return WPAD_ERR_BADVALUE as i32;
-        }
-        let data = unsafe { core::slice::from_raw_parts(buf.cast::<u8>(), len as usize) };
-        return powerpc_backend::send_stream_data(chan, data);
-    }
-    if !wpad_host_compatibility_enabled() {
-        return WPAD_ERR_NOT_READY as i32;
-    }
     let Some(chan) = valid_chan(chan) else {
         return WPAD_ERR_BAD_CHANNEL as i32;
     };
     if buf.is_null() || len == 0 {
         return WPAD_ERR_BADVALUE as i32;
     }
-    if !WPAD_SPEAKER[chan].load(Ordering::Acquire) {
+    if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED {
         return WPAD_ERR_NOT_READY as i32;
+    }
+    if cfg!(target_arch = "powerpc") {
+        let data = unsafe { core::slice::from_raw_parts(buf.cast::<u8>(), len as usize) };
+        return powerpc_backend::send_stream_data(chan, data);
+    }
+    if !wpad_host_compatibility_enabled() {
+        return WPAD_ERR_NOT_READY as i32;
+    }
+    if !WPAD_CONNECTED[chan].load(Ordering::Acquire) || !WPAD_SPEAKER[chan].load(Ordering::Acquire)
+    {
+        return WPAD_ERR_NONE as i32;
     }
     WPAD_STREAM_LEN[chan].store(len, Ordering::Release);
     WPAD_ERR_NONE as i32
@@ -2614,6 +2612,7 @@ mod tests {
         unsafe { ir(WPAD_CHAN_0, &mut ir_state) };
         assert_eq!(ir_state.num_dots, 2);
         assert_eq!(ir_state.valid, 1);
+        set_connected(WPAD_CHAN_0 as usize, true);
         let payload = [1_u8, 2, 3, 4];
         assert_eq!(
             unsafe {
@@ -2623,7 +2622,7 @@ mod tests {
                     payload.len() as u32,
                 )
             },
-            WPAD_ERR_NOT_READY as i32
+            WPAD_ERR_NONE as i32
         );
         assert_eq!(control_speaker(WPAD_CHAN_0, 1), 0);
         assert_eq!(

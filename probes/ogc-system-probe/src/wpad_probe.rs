@@ -62,6 +62,7 @@ pub fn run(logger: &mut ProbeLogger) {
         disabled_dropped == wpad::WPAD_ERR_NOT_READY as i32,
     );
 
+    probe_disabled_stream(logger, "WPAD speaker stream needs initialization");
     wpad::set_bluetooth_poll_hook(Some(count_bluetooth_poll_mark));
     let init = wpad::init();
     logger.note_i32("WPAD init result", init);
@@ -154,6 +155,10 @@ pub fn run(logger: &mut ProbeLogger) {
     logger.record(
         "WPAD reports disabled after shutdown",
         wpad::get_status() == wpad::WPAD_STATE_DISABLED,
+    );
+    probe_disabled_stream(
+        logger,
+        "WPAD speaker stream needs reinitialization after shutdown",
     );
     logger.record(
         "WPAD disabled adapter rejects data format",
@@ -709,6 +714,19 @@ fn probe_empty_channel_commands(logger: &mut ProbeLogger) {
         "WPAD invalid channel disconnect is rejected",
         wpad::disconnect(invalid) == bad_channel,
     );
+}
+
+fn probe_disabled_stream(logger: &mut ProbeLogger, label: &str) {
+    static PAYLOAD: [u8; 20] = [0; 20];
+    // SAFETY: The backend only reads the payload, which lives for the whole probe.
+    let result = unsafe {
+        wpad::send_stream_data(
+            wpad::WPAD_CHAN_0,
+            PAYLOAD.as_ptr().cast_mut().cast(),
+            PAYLOAD.len() as u32,
+        )
+    };
+    logger.record(label, result == wpad::WPAD_ERR_NOT_READY as i32);
 }
 
 fn probe_empty_channel_stream(logger: &mut ProbeLogger) {
