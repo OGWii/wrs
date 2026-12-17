@@ -218,3 +218,21 @@ disconnect/reset and the AltGr alternate-symbol override during pending
 Compose. This evidence does not establish behavior on a physical keyboard.
 Additional layout variants, including Dvorak and German nodead, remain open;
 this change does not add them.
+
+## 2026-12-17 German no-dead-key layout
+
+Pinned C `635e9e02878dbdc11a5077089e973df33a93fea5` applies a three-key
+overlay to the ordinary German map (`libwiikeyboard/ukbdmap.c:201-206`
+and `:1075-1079`). Rust now distinguishes the no-dead-key selection and
+inherits all other German cells, modifier behavior, and release semantics.
+
+On baseline `f00797f6`, three focused Wii-mode Dolphin check groups failed;
+after the change all four passed. These groups cover name selection, all
+12 override columns with press/release, inherited QWERTZ/AltGr and literal
+apostrophe, and unchanged ordinary German acute composition. The frozen
+green DOL SHA-256 is
+`2c7f2402d21ba648125903f24d5366f3b4dc0018578e2701a6b002c2f545ee96`.
+Independent source review matched the exact tested patch. The registered
+keyboard DOL compiled and linked but did not run. The focused run did not
+open a real map file or keyboard, exercise CRLF input, or verify Dvorak or
+other maps. Physical Wii verification remains open.

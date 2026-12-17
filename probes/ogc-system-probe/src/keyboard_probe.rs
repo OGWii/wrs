@@ -22,6 +22,14 @@ pub fn run(logger: &mut ProbeLogger) {
     logger.record("AltGr and matched releases", altgr);
     logger.record("NumLock and Shift keypad selection", keypad);
 
+    // SAFETY: no USB keyboard worker or device has been opened by this probe.
+    let (selected, overrides, inherited, de_compose) =
+        unsafe { keyboard::dolphin_de_nodead_probe() };
+    logger.record("German no-dead layout selection", selected);
+    logger.record("German no-dead symbol groups and releases", overrides);
+    logger.record("German inherited keys and literal apostrophe", inherited);
+    logger.record("normal German acute composition", de_compose);
+
     probe_usb_hid(logger);
 
     logger.record("usb keyboard init", keyboard::initialize() == 0);
