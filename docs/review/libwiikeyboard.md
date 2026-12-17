@@ -340,3 +340,16 @@ DOL SHA-256:
 `38ae76446bc12657e7f20c2e8bb0835bc03e73556a3820f5c6656d66fa4a7e5b`.
 No physical USB keyboard, configuration file I/O, or USB report and
 LED transport was tested.
+
+## Canonical Dutch nodead selection
+
+Compared with pinned libogc `635e9e02`, `libwiikeyboard/ukbdmap.c:1065–1070,1126–1127`.
+Rust now accepts `nl-nodead` and replaces three Dutch HID usages. All other
+usages keep Dutch inheritance. A synthetic Wii Dolphin fixture used the
+production event FIFO. The baseline rejected the name and passed 1/12
+cells via Dutch fallback. The candidate selected the name and passed 12/12
+press/release cells; Right Alt, both Ctrl keys, Caps, base Dutch acute-compose,
+and UK/Nordic/Dvorak controls passed. A clean rebuild matched the green DOL.
+
+Independent source review is pending. The test did not access a map file,
+a USB keyboard, or a physical Wii. This result covers one layout variant.

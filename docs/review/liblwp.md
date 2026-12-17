@@ -484,3 +484,17 @@ Green focused SHA-256:
 `8ea39b98c8809b344938af264f39d7e23a94d9d8c9c1c3b0369c88ec4fca512c`.
 The registered `lwp_probe` retains the interrupt ordering regression.
 No physical Wii or external IRQ-specific runtime result is claimed.
+
+## 2026-12-17 GameCube legacy duration conversion
+
+The legacy relative `LWP_CondTimedWait` conversion and inactive
+`SYS_SetTimeslice(1)` default now use 40.5 MHz on GameCube, rather
+than 60.75 MHz. Wii retains 60.75 MHz. Raw explicit ticks and the
+active interval retain policy are unchanged.
+
+The matched Dolphin control corrected a 100 ms GameCube wait from
+6,075,970 to 4,050,928 observed ticks, and the default timeslice from
+607,982 to 405,482. The observed Wii values did not change. Raw,
+disabled, zero-timeout, and mutex reacquisition controls passed.
+These were focused emulated tests, not malformed-timespec, physical
+hardware, timebase-write, or scheduler-wide parity claims.
