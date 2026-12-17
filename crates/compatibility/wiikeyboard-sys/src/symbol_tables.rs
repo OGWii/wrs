@@ -7,6 +7,7 @@ const fn swap_ctrl_caps_parent(layout: u8) -> Option<u8> {
         super::LAYOUT_US_SWAPCTRLCAPS => 0,
         super::LAYOUT_FR_SWAPCTRLCAPS => 2,
         super::LAYOUT_JP_SWAPCTRLCAPS => 6,
+        super::LAYOUT_BE_SWAPCTRLCAPS => super::LAYOUT_BE,
         _ => return None,
     })
 }
@@ -33,7 +34,11 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
         super::LAYOUT_US_DVORAK | super::LAYOUT_UK | super::LAYOUT_CF | super::LAYOUT_CF_NODEAD => {
             0
         }
-        super::LAYOUT_PT | super::LAYOUT_PT_APPLE | super::LAYOUT_LA | super::LAYOUT_BR => 0,
+        super::LAYOUT_PT
+        | super::LAYOUT_PT_APPLE
+        | super::LAYOUT_LA
+        | super::LAYOUT_BR
+        | super::LAYOUT_BE => 0,
         layout if nordic_parent(layout).is_some() || is_swiss_layout(layout) => 0,
         _ => layout,
     }
@@ -378,6 +383,42 @@ fn brazilian_symbols(key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Belgian wscons rows: pinned libogc 635e9e02, libwiikeyboard/ukbdmap.c:538–569.
+fn belgian_symbols(key: u8) -> Option<[u16; 4]> {
+    Some(match key {
+        4 => [0x0071, 0x0051, 0x0071, 0x0051],
+        16 => [0x002c, 0x003f, 0x002c, 0x003f],
+        20 => [0x0061, 0x0041, 0x0061, 0x0041],
+        26 => [0x007a, 0x005a, 0x007a, 0x005a],
+        29 => [0x0077, 0x0057, 0x0077, 0x0057],
+        30 => [0x0026, 0x0031, 0x007c, 0x007c],
+        31 => [0x00e9, 0x0032, 0x0040, 0x0040],
+        32 => [0x0022, 0x0033, 0x0023, 0x0023],
+        33 => [0x0027, 0x0034, 0x0027, 0x0034],
+        34 => [0x0028, 0x0035, 0x0028, 0x0035],
+        35 => [0x00a7, 0x0036, 0x005e, 0x005e],
+        36 => [0x00e8, 0x0037, 0x00e8, 0x0037],
+        37 => [0x0021, 0x0038, 0x0021, 0x0038],
+        38 => [0x00e7, 0x0039, 0x007b, 0x007b],
+        39 => [0x00e0, 0x0030, 0x007d, 0x007d],
+        45 => [0x0029, 0x00b0, 0x0029, 0x00b0],
+        46 => [0x002d, 0x005f, 0x002d, 0x005f],
+        47 => [0x0302, 0x0308, 0x005b, 0x005b],
+        48 => [0x0024, 0x002a, 0x005d, 0x005d],
+        49 => [0x00b5, 0x00a3, 0x0060, 0x0060],
+        50 => [0x00b5, 0x00a3, 0x0060, 0x0060],
+        51 => [0x006d, 0x004d, 0x006d, 0x004d],
+        52 => [0x00f9, 0x0025, 0x00b4, 0x00b4],
+        53 => [0x00b2, 0x00b3, 0x00b2, 0x00b3],
+        54 => [0x003b, 0x002e, 0x003b, 0x002e],
+        55 => [0x003a, 0x002f, 0x003a, 0x002f],
+        56 => [0x003d, 0x002b, 0x007e, 0x007e],
+        100 => [0x003c, 0x003e, 0x005c, 0x005c],
+        230 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -418,6 +459,11 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some([symbol; 4]);
     }
     let layout = swap_ctrl_caps_parent(layout).unwrap_or(layout);
+    if layout == super::LAYOUT_BE
+        && let Some(groups) = belgian_symbols(key)
+    {
+        return Some(groups);
+    }
     // These wscons child layouts replace three usages each and otherwise
     // inherit their parent's ordinary and AltGr columns.
     let nodead = match (layout, key) {

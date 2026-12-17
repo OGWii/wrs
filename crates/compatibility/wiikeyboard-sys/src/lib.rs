@@ -162,6 +162,8 @@ const LAYOUT_SG_NODEAD: u8 = 27;
 const LAYOUT_SF: u8 = 28;
 const LAYOUT_SF_NODEAD: u8 = 29;
 const LAYOUT_BR: u8 = 30;
+const LAYOUT_BE: u8 = 31;
+const LAYOUT_BE_SWAPCTRLCAPS: u8 = 32;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -798,6 +800,8 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"sf" => Some(LAYOUT_SF),
         b"sf-nodead" => Some(LAYOUT_SF_NODEAD),
         b"br" => Some(LAYOUT_BR),
+        b"be" => Some(LAYOUT_BE),
+        b"be-swapctrlcaps" => Some(LAYOUT_BE_SWAPCTRLCAPS),
         _ => None,
     }
 }
