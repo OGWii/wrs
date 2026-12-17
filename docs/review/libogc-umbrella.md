@@ -127,3 +127,14 @@ The facade also exposes extra modules (`bt_sync`, `di`, `gcsd`, `network`, `wd`,
 ### Validation
 
 I ran the nightly GameCube target compile command with the checked-in target JSON and build-std settings. Compilation still fails in the unconditional `ogc-ipc` dependency because it uses the Wii-only `irq::IRQ_PI_ACR` and `irq::IM_PI_ACR`, which `ogc-irq` gates out for `cfg(gamecube)` (`crates/core/ogc-ipc/src/lib.rs:1124-1134`; `crates/core/ogc-irq/src/lib.rs:17-20`). This reproduces the existing open finding in the preceding re-review; it is not an additional inventory mismatch. The source inventory was inspected statically. No tests were run, and no hardware verification was performed.
+
+## 2026-12-17 typed CAST operand bounds
+
+PowerPC CAST now uses local aligned storage for quantized memory operands
+and writes one typed result. The public signatures and hardware conversion
+instructions are unchanged. Independent review compared the supported
+typed operations with pinned C `635e9e02878dbdc11a5077089e973df33a93fea5`
+and checked the exact source and two integrated Dolphin runs. Wii and
+GameCube each passed 16 ordinary type, scale, arithmetic and storage-guard
+checks. This evidence does not cover reserved settings, arbitrary
+configurations, or physical hardware.
