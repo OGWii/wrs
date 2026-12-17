@@ -460,3 +460,27 @@ This compares C source with Rust execution, not a C binary run. Rust leaves
 exception scheduling to interrupt return. Exact exception target ordering,
 multiple higher-priority candidates, independent re-review, and physical
 Wii behavior remain open.
+
+## Priority nomination for another ready thread in an exception (2026-12-16)
+
+Pinned C `635e9e02878dbdc11a5077089e973df33a93fea5`:
+`tuxedo/thread.c::KThreadSetPrio` nominates the changed runnable thread.
+`KThreadSwitchTo` in an exception records a candidate and replaces it only
+for a strictly higher effective priority. Execution waits for exception return.
+
+Rust previously lost the ordering between explicit nominations and used
+ordinary ready-queue rotation alone. It now remembers the nominee until
+interrupt return, keeps the first on equality, and validates readiness
+and strict priority before selecting it. A simultaneous expired timeslice
+still uses the existing scheduler path. This change does not add exact C
+nomination for self-demotion, other wakeups, or concurrent IRQ/timer causes.
+
+A focused fresh Dolphin NoGUI profile ran a decrementer callback that
+nominated two initially lower-priority workers. The callback observed masked
+external interrupts and did not execute either worker before returning.
+Two equal and two strictly higher second nominations ran in orders
+`12,12,21,12` before and `12,21,21,12` after the fix. All workers joined.
+Green focused SHA-256:
+`8ea39b98c8809b344938af264f39d7e23a94d9d8c9c1c3b0369c88ec4fca512c`.
+The registered `lwp_probe` retains the interrupt ordering regression.
+No physical Wii or external IRQ-specific runtime result is claimed.

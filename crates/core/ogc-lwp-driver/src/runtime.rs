@@ -567,6 +567,8 @@ static mut INITIALIZED: bool = false;
 static mut CURRENT: usize = MAIN_THREAD;
 static mut NEXT_WAIT_ORDER: u64 = 1;
 static mut NEXT_TIMER_ORDER: u64 = 1;
+// Highest explicit priority nominee from the active interrupt.
+static mut IRQ_PRIORITY_NOMINEE: usize = NO_THREAD;
 static mut LAST_SELECTED_BY_PRIORITY: [usize; 128] = [THREAD_PAGE_SLOTS - 1; 128];
 static mut THREADS: ThreadTable = ThreadTable::new();
 static mut STACKS: [Stack; THREAD_PAGE_SLOTS] =
@@ -1591,6 +1593,8 @@ unsafe extern "C" fn interrupt_return(frame: *const u32) -> *const u32 {
             );
         }
 
+        let nominee = IRQ_PRIORITY_NOMINEE;
+        IRQ_PRIORITY_NOMINEE = NO_THREAD;
         let timeslice_expired = TIMESLICE_EXPIRED.swap(false, Ordering::AcqRel);
         if timeslice_expired && THREADS[current].state == ThreadState::Running {
             rotate_priority_locked(THREADS[current].effective_priority);
@@ -1603,7 +1607,13 @@ unsafe extern "C" fn interrupt_return(frame: *const u32) -> *const u32 {
             if THREADS[current].state == ThreadState::Running {
                 THREADS[current].state = ThreadState::Ready;
             }
-            select_next_locked()
+            let priority = THREADS[current].effective_priority;
+            if !timeslice_expired && higher_ready_nominee(nominee, priority) {
+                LAST_SELECTED_BY_PRIORITY[THREADS[nominee].effective_priority as usize] = nominee;
+                nominee
+            } else {
+                select_next_locked()
+            }
         } else {
             current
         };
@@ -1629,6 +1639,14 @@ unsafe extern "C" fn interrupt_return(frame: *const u32) -> *const u32 {
         let restore = { context_for_restore_locked(next) };
         arch::restore_interrupts(irq);
         restore.cast::<u32>()
+    }
+}
+
+unsafe fn higher_ready_nominee(index: usize, priority: u8) -> bool {
+    unsafe {
+        index < thread_capacity()
+            && THREADS[index].state == ThreadState::Ready
+            && THREADS[index].effective_priority > priority
     }
 }
 
@@ -2604,12 +2622,19 @@ pub fn set_thread_priority(thread: LwpThread, priority: u32) {
         THREADS[index].base_priority = decode_priority(priority);
         recompute_priority_chain_locked(index);
 
-        // Never save an exception stack as a cooperative thread context.
-        // Interrupt return checks the updated effective priorities.
-        if THREADS[current].state == ThreadState::Running
-            && !arch::in_exception()
-            && !ogc_sys::in_irq_dispatch()
-        {
+        if arch::in_exception() || ogc_sys::in_irq_dispatch() {
+            // KThreadSwitchTo keeps the first nominee on equal priority.
+            // Do not save the exception stack as a cooperative context.
+            let running = THREADS[current].effective_priority;
+            if index != current && higher_ready_nominee(index, running) {
+                let nominee = IRQ_PRIORITY_NOMINEE;
+                if !higher_ready_nominee(nominee, running)
+                    || higher_ready_nominee(index, THREADS[nominee].effective_priority)
+                {
+                    IRQ_PRIORITY_NOMINEE = index;
+                }
+            }
+        } else if THREADS[current].state == ThreadState::Running {
             let running = THREADS[current].effective_priority;
             if index == current {
                 // KThreadSetPrio only searches the run queue on self-demotion.

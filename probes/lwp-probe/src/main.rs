@@ -1052,6 +1052,113 @@ mod wii {
         }
     }
 
+    #[repr(align(32))]
+    struct IrqPriorityStack([u8; 8192]);
+    static mut IRQ_PRIORITY_A: IrqPriorityStack = IrqPriorityStack([0; 8192]);
+    static mut IRQ_PRIORITY_B: IrqPriorityStack = IrqPriorityStack([0; 8192]);
+    static IRQ_PRIORITY_FIRST: AtomicU32 = AtomicU32::new(0);
+    static IRQ_PRIORITY_SECOND: AtomicU32 = AtomicU32::new(0);
+    static IRQ_PRIORITY_SECOND_PRIO: AtomicU32 = AtomicU32::new(0);
+    static IRQ_PRIORITY_ORDER: AtomicU32 = AtomicU32::new(0);
+    static IRQ_PRIORITY_CALLBACK: AtomicU32 = AtomicU32::new(0);
+    const IRQ_PRIORITY_TIMER: usize = 0x4c575049;
+    unsafe extern "C" fn irq_priority_worker(arg: *mut c_void) -> *mut c_void {
+        IRQ_PRIORITY_ORDER
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |old| {
+                Some((old << 4) | arg as u32)
+            })
+            .unwrap();
+        arg
+    }
+    unsafe fn irq_priority_callback(_: *mut c_void) {
+        let msr: u32;
+        unsafe { core::arch::asm!("mfmsr {v}", v = out(reg) msr, options(nomem, nostack)) };
+        let clean = IRQ_PRIORITY_ORDER.load(Ordering::SeqCst) == 0;
+        lwp::set_thread_priority(IRQ_PRIORITY_FIRST.load(Ordering::SeqCst), 96);
+        lwp::set_thread_priority(
+            IRQ_PRIORITY_SECOND.load(Ordering::SeqCst),
+            IRQ_PRIORITY_SECOND_PRIO.load(Ordering::SeqCst),
+        );
+        IRQ_PRIORITY_CALLBACK.store(
+            if clean && msr & 0x8002 == 0 && IRQ_PRIORITY_ORDER.load(Ordering::SeqCst) == 0 {
+                1
+            } else {
+                2
+            },
+            Ordering::SeqCst,
+        );
+    }
+    fn irq_priority_trial(reverse: bool, second_prio: u32) -> (bool, bool, u32) {
+        IRQ_PRIORITY_ORDER.store(0, Ordering::SeqCst);
+        IRQ_PRIORITY_CALLBACK.store(0, Ordering::SeqCst);
+        let (mut a, mut b) = (lwp::LWP_THREAD_NULL, lwp::LWP_THREAD_NULL);
+        let rc = unsafe {
+            lwp::create_thread(
+                &mut a,
+                Some(irq_priority_worker),
+                1usize as *mut c_void,
+                ptr::addr_of_mut!(IRQ_PRIORITY_A.0).cast(),
+                8192,
+                0xa0,
+            ) == 0
+                && lwp::create_thread(
+                    &mut b,
+                    Some(irq_priority_worker),
+                    2usize as *mut c_void,
+                    ptr::addr_of_mut!(IRQ_PRIORITY_B.0).cast(),
+                    8192,
+                    0xa0,
+                ) == 0
+        };
+        if !rc {
+            return (false, false, 0);
+        }
+        IRQ_PRIORITY_FIRST.store(if reverse { b } else { a }, Ordering::SeqCst);
+        IRQ_PRIORITY_SECOND.store(if reverse { a } else { b }, Ordering::SeqCst);
+        IRQ_PRIORITY_SECOND_PRIO.store(second_prio, Ordering::SeqCst);
+        let submitted = unsafe {
+            driver::timer_start(
+                IRQ_PRIORITY_TIMER,
+                Some(irq_priority_callback),
+                ptr::null_mut(),
+                driver::TICKS_PER_SECOND / 100,
+                0,
+            )
+        } == 0;
+        let start = driver::now_ticks();
+        while IRQ_PRIORITY_CALLBACK.load(Ordering::SeqCst) == 0
+            && driver::now_ticks().wrapping_sub(start) < driver::TICKS_PER_SECOND
+        {
+            core::hint::spin_loop();
+        }
+        let order = IRQ_PRIORITY_ORDER.load(Ordering::SeqCst);
+        driver::timer_cancel(IRQ_PRIORITY_TIMER);
+        let (mut a_ret, mut b_ret) = (ptr::null_mut(), ptr::null_mut());
+        let a_rc = unsafe { lwp::join_thread(a, &mut a_ret) };
+        let b_rc = unsafe { lwp::join_thread(b, &mut b_ret) };
+        (
+            submitted && IRQ_PRIORITY_CALLBACK.load(Ordering::SeqCst) == 1,
+            a_rc == 0 && b_rc == 0 && a_ret as usize == 1 && b_ret as usize == 2,
+            order,
+        )
+    }
+    fn probe_irq_priority_nomination(logger: &mut ProbeLogger) {
+        ogc_system::set_timeslice(0);
+        for (label, reverse, priority, expected) in [
+            ("LWP IRQ equal nomination keeps first A", false, 96, 0x12),
+            ("LWP IRQ equal nomination keeps first B", true, 96, 0x21),
+            ("LWP IRQ strictly higher nomination wins B", false, 97, 0x21),
+            ("LWP IRQ strictly higher nomination wins A", true, 97, 0x12),
+        ] {
+            let (setup, cleanup, order) = irq_priority_trial(reverse, priority);
+            logger.record(label, setup && cleanup && order == expected);
+            if !cleanup {
+                break;
+            }
+        }
+        ogc_system::set_timeslice(1);
+    }
+
     fn probe_priority_preemption(logger: &mut ProbeLogger) {
         for (label, initial, priority, change_self, expected) in [
             ("Equal priority does not preempt", 32, 64, false, 0),
@@ -2513,6 +2620,7 @@ mod wii {
         run_switch_and_join(&mut logger);
         probe_priority_order(&mut logger);
         probe_priority_preemption(&mut logger);
+        probe_irq_priority_nomination(&mut logger);
         probe_reschedule_rotation(&mut logger);
         probe_scheduler_critical_sections(&mut logger);
         probe_reentrancy_storage(&mut logger);
