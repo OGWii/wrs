@@ -652,6 +652,8 @@ pub fn run(logger: &mut ProbeLogger) {
     probe_ui_adapters(logger);
     probe_system(logger);
     #[cfg(feature = "dolphin-automation")]
+    probe_alarm_workspace_pressure(logger);
+    #[cfg(feature = "dolphin-automation")]
     probe_system_alarms(logger);
     #[cfg(feature = "dolphin-automation")]
     probe_raw_system_alarms(logger);
@@ -14267,6 +14269,68 @@ fn probe_system_alarms(logger: &mut ProbeLogger) {
     logger.record(
         "System alarm removal succeeds",
         system::remove_alarm(alarm) == 0,
+    );
+}
+
+#[cfg(feature = "dolphin-automation")]
+fn probe_alarm_workspace_pressure(logger: &mut ProbeLogger) {
+    use ogc_lwp_driver as driver;
+
+    logger.report_step("Raw system alarms under workspace allocation pressure");
+    let irq = ogc_irq::irq_disable();
+    // SAFETY: No other thread or callback can run while the hooks are swapped.
+    let (alloc, free) = unsafe { driver::swap_workspace_allocator_for_probe(None, None) };
+    unsafe { driver::swap_workspace_allocator_for_probe(alloc, free) };
+    let mut alarms = [0; 8];
+    let mut created = alloc.is_some() && free.is_some();
+    if created {
+        for alarm in &mut alarms {
+            // SAFETY: Each output points at writable and aligned local storage.
+            created &= unsafe { raw_system::sys_create_alarm(alarm) } == 0 && *alarm != 0;
+        }
+    }
+    let delay = raw_system::TimeSpec {
+        tv_sec: 20,
+        tv_nsec: 0,
+    };
+    let arg = core::ptr::null_mut();
+    // Disable allocation only; removal below can still free an already-live alarm.
+    unsafe { driver::swap_workspace_allocator_for_probe(None, free) };
+    let mut arm_without_alloc = created;
+    let mut cancel_rearm_without_alloc = created;
+    for alarm in alarms.into_iter().filter(|alarm| *alarm != 0) {
+        // SAFETY: This alarm is live, the timespec remains valid, and the callback
+        // treats arg as opaque. IRQ lock prevents execution during the test.
+        let armed =
+            unsafe { raw_system::sys_set_alarm(alarm, &delay, Some(probe_alarm_callback), arg) };
+        arm_without_alloc &= armed == 0;
+    }
+    for alarm in alarms.into_iter().filter(|alarm| *alarm != 0) {
+        // SAFETY: Each live alarm is cancelled, rearmed, cancelled, and removed once.
+        let cancelled = unsafe { raw_system::sys_cancel_alarm(alarm) };
+        let inactive_cancel = unsafe { raw_system::sys_cancel_alarm(alarm) };
+        let rearmed = unsafe {
+            raw_system::sys_set_periodic_alarm(
+                alarm,
+                &delay,
+                &delay,
+                Some(probe_alarm_callback),
+                arg,
+            )
+        };
+        let removed = unsafe { raw_system::sys_remove_alarm(alarm) };
+        cancel_rearm_without_alloc &=
+            cancelled == 0 && inactive_cancel == 0 && rearmed == 0 && removed == 0;
+    }
+    unsafe { driver::swap_workspace_allocator_for_probe(alloc, free) };
+    ogc_irq::irq_restore(irq);
+    logger.record(
+        "Raw system alarms reserve storage before first arm",
+        arm_without_alloc,
+    );
+    logger.record(
+        "Raw system alarms cancel and rearm without allocating",
+        cancel_rearm_without_alloc,
     );
 }
 
