@@ -1025,23 +1025,30 @@ physical Wii was used. Independent review is separate.
 
 ## 2026-12-17: Wii Remote inactivity timeout policy
 
-**Open implementation difference (source-confirmed).** The pinned C
-policy starts at 300 seconds; its periodic handler increments the
-connected Remote's idle count and disconnects when the count reaches
-the configured value. Setting the value to zero therefore expires a
-connected Remote on the next active handler visit
-(`635e9e02`, `wiiuse/wpad.c:89,177–195,1791–1797`).
+The pinned C initializes the default to 300 seconds. Its one-second callback
+counts connected Wii Remotes and compares their ages with the current
+threshold. A positive threshold change does not restart elapsed time
+(`635e9e02`, `wiiuse/wpad.c:89,177–195,1318,1791–1797`).
 
-Rust implements live per-slot inactivity timers: activity restarts the
-timer, expiry records a pending disconnect, and the Bluetooth poll
-dispatches it. But the initial timeout is zero, and zero disables the
-timer (`6a17c60f`, `crates/services/wpad-sys/src/lib.rs:1668–1677`,
-`crates/services/wpad-sys/src/powerpc_backend.rs:300,798–838,1356–1364,2747–2755`).
-This is a default and zero-value policy difference, not missing live
-inactivity support or missing activity thresholds.
+Rust now uses the same 300-second default and a guarded periodic count for
+ready Wii Remotes. Positive changes preserve age. Expiry queues only one
+request per connection; the worker still owns transport and queue-full
+retry. Slot retirement clears the pending request and shutdown prevents
+polling from rearming the timeout.
 
-Next: reconcile the default and explicitly decide whether to preserve
-Rust's zero-disable behavior as a documented policy difference. Verify
-default arming, explicit zero and positive settings with synthetic
-time and per-slot disconnect observation. No runtime or hardware
-verification was performed in this audit.
+**Compatibility exception:** Setting the Rust API to zero still means Off.
+Pinned C expires on its next eligible tick instead. Rust HBC's Wireless
+HOME row calls `step_idle` (`src/main.rs:4050`) and passes the selection
+through `set_remote_idle_seconds` to the SDK setter
+(`src/platform/input.rs:402–404`). The shared SDK menu includes 0 in
+`ogc-home-overlay/src/wireless_settings.rs:49`. Keeping zero as Off avoids
+disconnecting remotes when the user selects Off. Changing Off to a
+positive value starts a fresh interval. HBC already defaults to 300.
+
+The isolated Wii-mode Dolphin probe uses the production PowerPC timer and
+disconnect-request paths with synthetic eligible slots. The baseline
+failed the default, re-enable/one-request, and positive-change controls;
+both runs passed Off and independent age controls. The fixed probe passed
+all five. Host policy tests also cover the 300th tick, zero disable,
+activity resets, and once-only expiry. No controller, radio, or
+physical Wii was tested.
