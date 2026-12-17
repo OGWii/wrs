@@ -30,7 +30,9 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
     match layout {
         super::LAYOUT_DE_NODEAD => 1,
         super::LAYOUT_NL_NODEAD => 5,
-        super::LAYOUT_US_DVORAK | super::LAYOUT_UK => 0,
+        super::LAYOUT_US_DVORAK | super::LAYOUT_UK | super::LAYOUT_CF | super::LAYOUT_CF_NODEAD => {
+            0
+        }
         layout if nordic_parent(layout).is_some() => 0,
         _ => layout,
     }
@@ -171,6 +173,54 @@ fn uk_symbols(key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Canadian French wscons rows: pinned libogc 635e9e02
+// libwiikeyboard/ukbdmap.c:975–1012. Unlisted keys inherit their parent.
+fn canadian_french_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
+    if layout == super::LAYOUT_CF_NODEAD {
+        let child = match key {
+            47 => [0x005e, 0x005e, 0x005b, 0x005b],
+            48 => [0x00b8, 0x00a8, 0x005d, 0x005d],
+            52 => [0x0060, 0x0060, 0x007b, 0x007b],
+            56 => [0x00e9, 0x00c9, 0x00b4, 0x00b4],
+            _ => return canadian_french_symbols(super::LAYOUT_CF, key),
+        };
+        return Some(child);
+    }
+    if layout != super::LAYOUT_CF {
+        return None;
+    }
+    Some(match key {
+        16 => [0x006d, 0x004d, 0x00b5, 0x00b5],
+        18 => [0x006f, 0x004f, 0x00a7, 0x00a7],
+        19 => [0x0070, 0x0050, 0x00b6, 0x00b6],
+        30 => [0x0031, 0x0021, 0x00b1, 0x00b1],
+        31 => [0x0032, 0x0022, 0x0040, 0x0040],
+        32 => [0x0033, 0x002f, 0x00a3, 0x00a3],
+        33 => [0x0034, 0x0024, 0x00a2, 0x00a2],
+        34 => [0x0035, 0x0025, 0x00a8, 0x00a8],
+        35 => [0x0036, 0x003f, 0x00af, 0x00af],
+        36 => [0x0037, 0x0026, 0x00a6, 0x00a6],
+        37 => [0x0038, 0x002a, 0x00b2, 0x00b2],
+        38 => [0x0039, 0x0028, 0x00b3, 0x00b3],
+        39 => [0x0030, 0x0029, 0x00bc, 0x00bc],
+        45 => [0x002d, 0x005f, 0x00bd, 0x00bd],
+        46 => [0x003d, 0x002b, 0x00be, 0x00be],
+        47 => [0x0302, 0x0302, 0x005b, 0x005b],
+        48 => [0x0327, 0x0308, 0x005d, 0x005d],
+        49 => [0x003c, 0x003e, 0x007d, 0x007d],
+        50 => [0x003c, 0x003e, 0x007d, 0x007d],
+        51 => [0x003b, 0x003a, 0x007e, 0x007e],
+        52 => [0x0300, 0x0300, 0x007b, 0x007b],
+        53 => [0x0023, 0x007c, 0x005c, 0x005c],
+        54 => [0x002c, 0x0027, 0x00ad, 0x00ad],
+        55 => [0x002e, 0x002e, 0x002e, 0x002e],
+        56 => [0x00e9, 0x00c9, 0x0301, 0x0301],
+        100 => [0x00ab, 0x00bb, 0x00b0, 0x00b0],
+        230 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -178,6 +228,9 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some(groups);
     }
     if let Some(groups) = nordic_symbols(layout, key) {
+        return Some(groups);
+    }
+    if let Some(groups) = canadian_french_symbols(layout, key) {
         return Some(groups);
     }
     let logical = modifier_keycode(layout, key);
