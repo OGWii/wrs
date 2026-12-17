@@ -204,3 +204,23 @@ host case after the change (the original Rust replay differed).
 
 Independent source review is pending. No physical Wii, scanout quality,
 Gecko routing, or unrelated palette behavior was tested.
+
+## 2026-12-17 VI flush and SI sampling
+
+Pinned libogc `635e9e02` refreshes SI when `__VISetRegs()` accepts the
+pending transaction (`libogc/video.c:2359–2378,2506–2510,2762–2784`).
+An empty or framebuffer-only flush still commits; a field-ineligible
+mode change leaves the flush pending and does not refresh SI. Rust now
+runs its existing SI hook after the full VI transaction only when the
+flush commits.
+
+The same focused DOL fixture went from 6/8 to 8/8 in both Wii and
+GameCube modes in private headless Dolphin. Only the empty and
+framebuffer-only flush checks failed before the change. The passing
+controls cover no flush, unflushed framebuffer or mode staging, the
+progressive rate's new multiplier after commit, and mode restoration.
+The deterministic field-deferral and exactly-once refresh-count checks
+ran separately in a synthetic host replay of the non-MMIO VI state
+machine; they are not Dolphin or physical Wii evidence. The registered
+runtime probe includes new empty-flush and no-flush checks; its broad
+suite was not run. No physical hardware was used.

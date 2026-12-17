@@ -37,3 +37,12 @@ The runtime probe now calls `ogc-si::transfer_commands` directly, then calls `SI
 ## 2026-11-26 repeated SI initialization
 
 The runtime probe submits a transfer with interrupts masked, calls both the wrapper and raw `init`, and checks that the transfer stays busy and completes with the expected no-controller result. Dolphin 2609a run `docs/dolphin-runs/2026-11-26-si-init-active-transfer` passed 877 checks with zero failures. DOL SHA-256: `329e0116ae506abcfe1557abe10bbff7006fba65fd0f63bad2e21bd35b9c7a85`. First initialization, the wireless ID handshake, and physical Wii behavior remain unverified by this check.
+
+## 2026-12-17 VI flush and SI sampling
+
+The SI rate is refreshed after a committed VI flush, not simply after a
+scan-mode change. The focused Wii- and GameCube-mode Dolphin probes
+verify that an empty flush and a same-mode framebuffer flush restore the
+configured SI rate, while an unflushed retrace and an unflushed framebuffer
+setter do not. See the [VI review](libvideo.md#2026-12-17-vi-flush-and-si-sampling)
+for the pinned C reference and evidence boundaries.
