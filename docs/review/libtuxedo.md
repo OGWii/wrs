@@ -182,3 +182,28 @@ check passed. Its DOL SHA-256 is
 stage 0. The retry passed. Both reports are kept in
 `docs/dolphin-runs/2026-11-02-tuxedo-fpu-owner-failed-artifact/` and
 `docs/dolphin-runs/2026-11-02-tuxedo-fpu-owner-final/`.
+
+## 2026-12-17: Missing native Tuxedo contracts
+
+Source comparison: SDK `f6e11922`, pinned C `635e9e02878dbdc11a5077089e973df33a93fea5`.
+`tuxedo-sys` is the declared Tuxedo compatibility crate. No exclusion for
+these contracts was found. No runtime or hardware result is claimed.
+
+- **Open implementation: caller-backed mailbox.** C
+  `gc/tuxedo/mailbox.h:17–31` and `tuxedo/mailbox.c:8–67` implement
+  `KMailboxPrepare`, `KMailboxTrySend`, `KMailboxTryRecv`, and
+  `KMailboxRecv` as one public caller-storage family. The Rust Tuxedo
+  facade (`crates/compatibility/tuxedo-sys/src/lib.rs`) has no equivalent.
+  `MQ_*` offers FIFO and blocking/nonblocking operations but allocates
+  private workspace storage (`crates/core/ogc-lwp-driver/src/runtime.rs:3292`).
+  Next: expose the caller-storage contract and compare full/empty, FIFO
+  wraparound, and blocked receiver wakeup with C.
+- **Open implementation: replacement-capable thread-switch callback.**
+  C `KThreadSetSwitchCallback` (`gc/tuxedo/thread.h:33,92–95`) registers a
+  callback whose return value becomes the selected context
+  (`tuxedo/interrupt_asm.S:71–81`). The Rust Tuxedo facade has no
+  counterpart; the scheduler's diagnostic hook
+  (`crates/core/ogc-lwp-driver/src/runtime.rs:4131`) reports events but
+  cannot select a replacement. Next: define the target validity and
+  execution-context rules, then verify registration, clearing and a
+  real replacement through the switch path.

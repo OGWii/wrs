@@ -904,3 +904,31 @@ It queues a permanent pairing request behind an automatic general scan.
 Existing keys still drive reconnect and the shared allocator still owns
 slot selection; physical reconnect/order has not been verified.
 [Host and Dolphin evidence](evidence/2026-12-06-wii-remote-pairing/README.md).
+
+## 2026-12-17: Default orientation smoothing and direct Wiiuse IR scope
+
+Source comparison: SDK `f6e11922`, pinned C `635e9e02878dbdc11a5077089e973df33a93fea5`.
+No runtime or hardware result is claimed.
+
+- **Open implementation: default Wii Remote orientation smoothing (`wpad-sys`).**
+  C enables `WIIUSE_SMOOTHING` by default (`gc/wiiuse/wiiuse.h:102–107`),
+  passes that flag through acceleration-report processing
+  (`wiiuse/events.c:265,279,298,316`), and applies smoothing through the
+  public WPAD event read path (`wiiuse/wpad.c:1373–1385`). Rust has a
+  filter helper in `crates/services/wpad-sys/src/wii_remote.rs:187,282`,
+  but the production orientation calls at lines 631, 829, 838, 862 and
+  894 all pass false. The helper alone does not provide the default
+  observable behavior. Next: compare successive reports through the live
+  parser and public event read, then wire persistent per-remote filter
+  state and verify the raw and smoothed orientations against C.
+- **Unresolved scope: direct Wiiuse per-remote IR override (`wiiuse-rs`).**
+  C's `wiiuse_set_ir_sensitivity` (`wiiuse/ir.c:313–351`) clamps the
+  requested level, stores it for the remote and updates an active
+  camera. The Rust WPAD camera setup reads the console-wide setting
+  (`crates/services/wpad-sys/src/powerpc_backend.rs:1458,1537`).
+  That is not a live per-remote application override. The Rust
+  `wiiuse-rs` crate maps portable helpers, while WPAD owns device
+  transport. Next: decide whether direct Wiiuse callers are in scope and
+  which crate owns the live contract. If required, check per-remote
+  independence and active update order against C. Do not count this as a
+  confirmed WPAD implementation gap until direct Wiiuse scope is settled.

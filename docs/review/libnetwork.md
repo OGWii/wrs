@@ -494,3 +494,20 @@ as its caller. Both DVD comparison builds use that prerequisite.
 The classifier host test passed and the GameCube probe built and
 launched in Dolphin. No WC24 service was exercised on GameCube.
 Evidence: `sdk-gcdvd-cover-20261216`.
+
+## 2026-12-17: Public GameCube/BBA network backend
+
+**Open implementation.** SDK `f6e11922`, pinned C
+`635e9e02878dbdc11a5077089e973df33a93fea5`. C builds native lwIP on
+GameCube (`CMakeLists.txt:64–65`); `lwip/network.c:1437,1581` implements
+interface configuration and native network startup. Rust's public
+`net_init` on PowerPC uses the Wii backend
+(`crates/services/ogc-network-sys/src/lib.rs:362,647,756,1980`) and
+opens Wii IOS network services. There is no corresponding GameCube
+application backend. The private debugger BBA stack in
+`crates/compatibility/libdb-sys/src/private_net.rs` does not provide the
+public socket/configuration contract. Count this as one missing backend,
+not one finding per wrapper. Next: map the public GameCube interface
+and socket call paths to a native backend, starting with BBA startup,
+address configuration and basic socket transfer. No runtime or hardware
+result is claimed.
