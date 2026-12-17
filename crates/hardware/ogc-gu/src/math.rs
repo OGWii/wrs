@@ -957,7 +957,7 @@ pub unsafe fn mtx_rot_deg(mt: *mut Mtx, axis: c_char, deg: f32) {
 
 /// # Safety
 /// The caller must ensure every raw pointer is valid for the required reads and writes.
-/// Any in-place aliasing must only be used where the routine explicitly handles it.
+/// The axis must not overlap the output matrix; the axis is not modified.
 pub unsafe fn mtx_rot_axis_deg(mt: *mut Mtx, axis: *mut GuVector, deg: f32) {
     unsafe {
         mtx_rot_axis_rad(mt, axis, deg_to_rad(deg));
@@ -966,16 +966,16 @@ pub unsafe fn mtx_rot_axis_deg(mt: *mut Mtx, axis: *mut GuVector, deg: f32) {
 
 /// # Safety
 /// The caller must ensure every raw pointer is valid for the required reads and writes.
-/// Any in-place aliasing must only be used where the routine explicitly handles it.
+/// The axis must not overlap the output matrix; the axis is not modified.
 pub unsafe fn mtx_rot_axis_rad(mt: *mut Mtx, axis: *mut GuVector, rad: f32) {
     unsafe {
         let mt = &mut *mt;
-        let axis = &mut *axis;
+        let mut axis = *axis;
         let s = sinf(rad);
         let c = cosf(rad);
         let t = 1.0 - c;
 
-        vec_normalize(axis);
+        vec_normalize(&mut axis);
 
         let x = axis.x;
         let y = axis.y;

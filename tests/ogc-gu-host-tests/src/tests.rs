@@ -258,12 +258,8 @@ fn rotations_accept_axis_case_and_normalize_arbitrary_axis() {
     unsafe { mtx_rot_axis_rad(&mut out, &mut axis, core::f32::consts::FRAC_PI_2) };
     close(out, z);
     assert_eq!(
-        axis,
-        GuVector {
-            x: 0.,
-            y: 0.,
-            z: 1.
-        }
+        (axis.x.to_bits(), axis.y.to_bits(), axis.z.to_bits()),
+        (0.0_f32.to_bits(), 0.0_f32.to_bits(), 5.0_f32.to_bits(),)
     );
     axis = GuVector {
         x: 0.,
@@ -273,12 +269,8 @@ fn rotations_accept_axis_case_and_normalize_arbitrary_axis() {
     unsafe { mtx_rot_axis_deg(&mut out, &mut axis, 90.) };
     close(out, y);
     assert_eq!(
-        axis,
-        GuVector {
-            x: 0.,
-            y: 1.,
-            z: 0.
-        }
+        (axis.x.to_bits(), axis.y.to_bits(), axis.z.to_bits()),
+        (0.0_f32.to_bits(), 3.0_f32.to_bits(), 0.0_f32.to_bits(),)
     );
 }
 
