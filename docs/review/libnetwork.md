@@ -511,3 +511,22 @@ not one finding per wrapper. Next: map the public GameCube interface
 and socket call paths to a native backend, starting with BBA startup,
 address configuration and basic socket transfer. No runtime or hardware
 result is claimed.
+
+## 2026-12-17: Public no_std IPv4 address conversion
+
+**Open implementation, Wii.** At SDK `3e83cec7`, pinned C
+`635e9e02878dbdc11a5077089e973df33a93fea5` declares
+`inet_pton`, `inet_ntop`, `inet_aton`, and `inet_ntoa`
+(`external/bsd/include/arpa/inet.h:33–37`) and implements them in
+`libogc/ogc_sockets/soc_util.c:158–196`. The Wii build links that
+object (`libogc/ogc_sockets/CMakeLists.txt:2–27`). Rust exposes
+`inet_addr` (`crates/services/ogc-network/src/lib.rs:145`), with
+private parsing and formatting helpers in
+`crates/services/ogc-network-sys/src/lib.rs:202,322`. No public no_std
+equivalent offers explicit parse success plus output or formats a
+caller-supplied IPv4 address. For example, `inet_addr` cannot
+distinguish a valid all-ones address from failure. Standard-library
+address types overlap for std callers; this is not missing socket
+support or another GameCube/BBA entry. Next: expose the public
+conversion family and compare successful conversion, invalid input,
+all-ones addresses and output-buffer limits on the Wii target.

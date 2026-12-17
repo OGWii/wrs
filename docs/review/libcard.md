@@ -40,3 +40,19 @@ I compared commit `70a5d92` with C `CARD_Init` (`../../C-sources/libogc/libogc/c
 ### Independent second re-review
 
 I independently inspected the complete fix diff and `repeated_init_keeps_first_identifiers_and_does_not_reinitialize_backend` (`crates/services/ogc-card-sys/src/lib.rs:894-926`). C returns immediately when `card_inited` is set, before identifier updates and slot resets (`../../C-sources/libogc/libogc/card.c:2422-2445`). Rust's `CARD_INIT_COMPLETE` path also returns `CARD_ERROR_READY` without calling the closure; the first successful call stores the identifiers only after backend initialization succeeds (`crates/services/ogc-card-sys/src/lib.rs:286-318,367-378`). The test verifies one initialization call and preserves the first identifiers on the second call. I found no confirmed mismatch in this fix. No tests were run during this read-only pass; the prior fix-pass validation remains as recorded above. Hardware behavior remains unverified.
+
+## 2026-12-17: Mounting a GameCube memory card that needs initialization
+
+**Open implementation.** At SDK `3e83cec7`, the pinned libogc C
+`635e9e02878dbdc11a5077089e973df33a93fea5` public
+`CARD_Mount` / `CARD_MountAsync` flow initializes a supported genuine
+GameCube memory card when the card needs it, then continues mounting
+(`libogc/card.c:1946–1950,2201–2263`). Rust detects the corresponding
+state but sets and returns `CARD_ERROR_UNLOCKED` instead of
+initializing the device and continuing
+(`crates/services/ogc-card-sys/src/wii_backend.rs:1750–1753`).
+This is an ordinary valid-card mount gap, not a request to bypass
+protection or a failure of the already-ready path. Next: qualify normal
+mount/completion for a supported card that begins in that state, with a
+read-only fixture and an already-ready control. No hardware result is
+claimed here.
