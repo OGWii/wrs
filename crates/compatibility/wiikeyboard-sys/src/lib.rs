@@ -63,6 +63,7 @@ pub const KS_F19: u16 = 0xf352;
 pub const KS_F20: u16 = 0xf353;
 
 const KS_LOWER_F1: u16 = 0xf300;
+const KS_LOWER_F20: u16 = KS_LOWER_F1 + (KS_F20 - KS_F1);
 const KS_CMD_SCREEN0: u16 = 0xf400;
 
 // Modifier and lock keysyms from wsksymdef.h. Keep the event values aligned
@@ -170,6 +171,8 @@ const LAYOUT_FR_DVORAK: u8 = 35;
 const LAYOUT_FR_DVORAK_SWAPCTRLCAPS: u8 = 36;
 const LAYOUT_FR_APPLE: u8 = 37;
 const LAYOUT_FR_APPLE_SWAPCTRLCAPS: u8 = 38;
+const LAYOUT_US_IOPENER: u8 = 39;
+const LAYOUT_US_IOPENER_SWAPCTRLCAPS: u8 = 40;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -583,6 +586,7 @@ fn keypad_symbol(layout: u8, key: u8, modifiers: u16) -> Option<u16> {
 
 fn c_upper(symbol: u16) -> u16 {
     match symbol {
+        KS_LOWER_F1..=KS_LOWER_F20 => symbol + (KS_F1 - KS_LOWER_F1),
         0x61..=0x7a | 0xe0..=0xf6 | 0xf8..=0xfe => symbol - 32,
         _ => symbol,
     }
@@ -782,6 +786,8 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"us-swapctrlcaps" => Some(LAYOUT_US_SWAPCTRLCAPS),
         b"us-dvorak" => Some(LAYOUT_US_DVORAK),
         b"us-swapctrlcaps-dvorak" => Some(LAYOUT_US_DVORAK_SWAPCTRLCAPS),
+        b"us-iopener" => Some(LAYOUT_US_IOPENER),
+        b"us-swapctrlcaps-iopener" => Some(LAYOUT_US_IOPENER_SWAPCTRLCAPS),
         b"de" | b"de-de" => Some(1),
         b"de-nodead" | b"de-de-nodead" => Some(LAYOUT_DE_NODEAD),
         b"fr" | b"fr-fr" | b"fr-azerty" => Some(2),

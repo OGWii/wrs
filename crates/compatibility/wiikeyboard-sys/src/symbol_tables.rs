@@ -5,6 +5,7 @@ const fn swap_ctrl_caps_parent(layout: u8) -> Option<u8> {
     Some(match layout {
         super::LAYOUT_US_DVORAK_SWAPCTRLCAPS => super::LAYOUT_US_DVORAK,
         super::LAYOUT_US_SWAPCTRLCAPS => 0,
+        super::LAYOUT_US_IOPENER_SWAPCTRLCAPS => super::LAYOUT_US_IOPENER,
         super::LAYOUT_FR_SWAPCTRLCAPS => 2,
         super::LAYOUT_FR_DVORAK_SWAPCTRLCAPS => super::LAYOUT_FR_DVORAK,
         super::LAYOUT_FR_APPLE_SWAPCTRLCAPS => super::LAYOUT_FR_APPLE,
@@ -31,6 +32,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
         None => layout,
     };
     match layout {
+        super::LAYOUT_US_IOPENER => 0,
         super::LAYOUT_DE_NODEAD => 1,
         super::LAYOUT_FR_APPLE => 2,
         super::LAYOUT_NL_NODEAD => 5,
@@ -574,6 +576,26 @@ fn french_apple_symbols(key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// C libogc 635e9e02 libwiikeyboard/ukbdmap.c:615–629.
+// Command metadata is not a keyboard event symbol or a system action.
+fn iopener_symbols(key: u8) -> Option<[u16; 4]> {
+    match key {
+        58 => Some([0x001b; 4]),
+        59..=69 => {
+            let index = u16::from(key - 59);
+            let plain = super::KS_LOWER_F1 + index;
+            let shifted = super::KS_F1 + index;
+            Some([plain, shifted, plain, shifted])
+        }
+        // These inherited US rows include C command tags. Expose their
+        // real modifier symbols for iOpener without changing legacy US.
+        224 => Some([super::KS_CONTROL_L; 4]),
+        226 => Some([super::KS_ALT_L; 4]),
+        228 => Some([super::KS_CONTROL_R; 4]),
+        _ => None,
+    }
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -617,6 +639,11 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some([symbol; 4]);
     }
     let layout = swap_ctrl_caps_parent(layout).unwrap_or(layout);
+    if layout == super::LAYOUT_US_IOPENER
+        && let Some(groups) = iopener_symbols(key)
+    {
+        return Some(groups);
+    }
     if layout == super::LAYOUT_FR_APPLE
         && let Some(groups) = french_apple_symbols(key)
     {
