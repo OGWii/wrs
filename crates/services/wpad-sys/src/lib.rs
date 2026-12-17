@@ -2207,6 +2207,12 @@ pub fn dolphin_orientation_smoothing_probe() -> bool {
     powerpc_backend::dolphin_orientation_smoothing_probe()
 }
 
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_nunchuk_orientation_probe() -> bool {
+    powerpc_backend::dolphin_nunchuk_orientation_probe()
+}
+
 #[cfg(all(test, target_arch = "powerpc"))]
 mod tests {
     extern crate std;

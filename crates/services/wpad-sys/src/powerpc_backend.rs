@@ -20,16 +20,16 @@ use wiiuse_rs::{
 use crate::{
     Accel, Vec3w, WPAD_CHAN_ALL, WPAD_CONNECTED, WPAD_DATA_EXPANSION, WPAD_DATA_STATE,
     WPAD_ERR_BAD_CHANNEL, WPAD_ERR_BADCONF, WPAD_ERR_BADVALUE, WPAD_ERR_NO_CONTROLLER,
-    WPAD_ERR_NONE, WPAD_ERR_NOT_READY, WPAD_ERR_TRANSFER, WPAD_EXP_NONE, WPAD_EXP_UNKNOWN,
-    WPAD_FMT_BTNS_ACC_IR, WPAD_FORMAT, WPAD_GLOBAL_STATUS, WPAD_IDLE_ACCEL, WPAD_IDLE_BTNS,
-    WPAD_IDLE_IR, WPAD_IDLE_JS, WPAD_IDLE_MP, WPAD_IDLE_WB, WPAD_MAX_DEVICES, WPAD_RUMBLE,
-    WPAD_SPEAKER, WPAD_STATE_DISABLED, WPAD_STATE_ENABLED, WPAD_STREAM_LEN, WpadData, push_event,
-    reset_data, set_connected, valid_chan,
+    WPAD_ERR_NONE, WPAD_ERR_NOT_READY, WPAD_ERR_TRANSFER, WPAD_EXP_NONE, WPAD_EXP_NUNCHUK,
+    WPAD_EXP_UNKNOWN, WPAD_FMT_BTNS_ACC_IR, WPAD_FORMAT, WPAD_GLOBAL_STATUS, WPAD_IDLE_ACCEL,
+    WPAD_IDLE_BTNS, WPAD_IDLE_IR, WPAD_IDLE_JS, WPAD_IDLE_MP, WPAD_IDLE_WB, WPAD_MAX_DEVICES,
+    WPAD_RUMBLE, WPAD_SPEAKER, WPAD_STATE_DISABLED, WPAD_STATE_ENABLED, WPAD_STREAM_LEN, WpadData,
+    push_event, reset_data, set_connected, valid_chan,
     wii_remote::{
         ReadAssembly, ReadFragmentResult, apply_read_report_buttons, decode_ack_report,
-        decode_expansion_calibration, ir_aspect_vres, ir_mode_for_expansion, ir_position_offset,
-        ir_sensitivity_blocks, report_type_for_format, shape_wiimote_input_report,
-        wiimote_calibration_or_default,
+        decode_expansion_calibration, finish_nunchuk_orientation, ir_aspect_vres,
+        ir_mode_for_expansion, ir_position_offset, ir_sensitivity_blocks, report_type_for_format,
+        shape_wiimote_input_report, wiimote_calibration_or_default,
     },
 };
 
@@ -361,6 +361,8 @@ struct ControllerSlot {
     kind: ControllerKind,
     accel_calib: Accel,
     read_orientation: crate::Orient,
+    read_nunchuk_orientation: Option<crate::Orient>,
+    nunchuk_calibration_seed: (f32, f32, f32),
     read: ReadAssembly,
     pending_read: PendingReadKind,
     command_queue: WiiCommandQueue,
@@ -408,6 +410,16 @@ const fn decode_stream_timer_token(token: usize) -> (usize, u32) {
 }
 
 impl ControllerSlot {
+    fn configure_nunchuk_packet_seed(&mut self) {
+        // C copies the remote's filter seed at expansion calibration. Each
+        // later queue entry receives that same live expansion calibration.
+        self.nunchuk_calibration_seed = (
+            self.accel_calib.st_roll,
+            self.accel_calib.st_pitch,
+            self.accel_calib.st_alpha,
+        );
+    }
+
     const fn new() -> Self {
         Self {
             active: false,
@@ -435,6 +447,8 @@ impl ControllerSlot {
                 a_roll: 0.0,
                 a_pitch: 0.0,
             },
+            read_nunchuk_orientation: None,
+            nunchuk_calibration_seed: (0.0, 0.0, crate::wii_remote::DEFAULT_SMOOTH_ALPHA),
             read: ReadAssembly::new(0, 0),
             pending_read: PendingReadKind::None,
             command_queue: WiiCommandQueue::new(),
@@ -1972,6 +1986,9 @@ fn handle_wii_read_report(slot_idx: usize, report: &[u8]) -> bool {
                                     calibration_data,
                                     &mut WPAD_DATA_STATE[chan].exp,
                                 ) {
+                                    if is_nunchuk {
+                                        slot.configure_nunchuk_packet_seed();
+                                    }
                                     WPAD_DATA_STATE[chan].data_present |= WPAD_DATA_EXPANSION;
                                     need_refresh = true;
                                 } else {
@@ -2073,11 +2090,25 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
             };
             let prev = unsafe { WPAD_DATA_STATE[chan] };
             let mut current = prev;
-            let Some(accel_calib) = with_slot(slot_idx, |slot| slot.accel_calib) else {
+            let Some((accel_calib, nunchuk_seed)) = with_slot(slot_idx, |slot| {
+                (slot.accel_calib, slot.nunchuk_calibration_seed)
+            }) else {
                 return false;
             };
             if shape_wiimote_input_report(&prev, &mut current, &accel_calib, report) {
                 unsafe {
+                    if current.exp.type_ == WPAD_EXP_NUNCHUK as i32
+                        && current.data_present & WPAD_DATA_EXPANSION != 0
+                    {
+                        // A delivered event can write back its filter result to
+                        // the data snapshot. Never reuse it as a packet seed.
+                        let calibration = &mut current.exp.u.nunchuk.accel_calib;
+                        (
+                            calibration.st_roll,
+                            calibration.st_pitch,
+                            calibration.st_alpha,
+                        ) = nunchuk_seed;
+                    }
                     WPAD_DATA_STATE[chan] = current;
                 }
                 if wii_handshake_complete(chan) {
@@ -2520,6 +2551,7 @@ pub(super) fn finish_event_orientation(chan: usize, event: &mut WpadData) {
                 &mut slot.read_orientation,
                 event,
             );
+            finish_nunchuk_orientation(&mut slot.read_nunchuk_orientation, event);
         }
     });
 }
@@ -3514,6 +3546,119 @@ pub(crate) fn dolphin_orientation_smoothing_probe() -> bool {
         && prepare(0)
         && add(0, positive)
         && at(0, 13.5, 13.5);
+    clear_slot(0);
+    clear_slot(1);
+    crate::WPAD_INITED.store(initialized, Ordering::Release);
+    WPAD_GLOBAL_STATUS.store(status, Ordering::Release);
+    result
+}
+
+// Synthetic packets through the normal input queue: no live HID backend.
+#[cfg(feature = "dolphin-probe-hooks")]
+pub(crate) fn dolphin_nunchuk_orientation_probe() -> bool {
+    if BT_HOST_READY.load(Ordering::Acquire) {
+        return false;
+    }
+    let initialized = crate::WPAD_INITED.swap(true, Ordering::AcqRel);
+    let status = WPAD_GLOBAL_STATUS.swap(WPAD_STATE_ENABLED, Ordering::AcqRel);
+    let prepare = |chan| {
+        clear_slot(chan);
+        let ok = with_slot_mut(chan, |slot| {
+            slot.active = true;
+            slot.kind = ControllerKind::WiiRemote;
+            slot.wii_initialized = true;
+            slot.accel_calib.cal_zero = Vec3w {
+                x: 512,
+                y: 512,
+                z: 512,
+            };
+            slot.accel_calib.cal_g = Vec3w {
+                x: 256,
+                y: 256,
+                z: 256,
+            };
+            slot.initial_handshake.status_report(false).is_ok()
+                && slot.initial_handshake.calibration_complete().is_ok()
+        })
+        .unwrap_or(false);
+        set_connected(chan, ok);
+        ok
+    };
+    let install = |chan: usize| {
+        let mut calibration = [0u8; 224];
+        calibration[..14].copy_from_slice(&[
+            128, 128, 128, 0, 192, 192, 192, 0, 223, 27, 126, 222, 30, 131,
+        ]);
+        calibration[220..224].copy_from_slice(&0xa4200000u32.to_be_bytes());
+        let mut expansion = crate::EMPTY_WPAD_DATA.exp;
+        if !decode_expansion_calibration(&calibration, &mut expansion) {
+            return false;
+        }
+        if with_slot_mut(chan, ControllerSlot::configure_nunchuk_packet_seed).is_none() {
+            return false;
+        }
+        unsafe { WPAD_DATA_STATE[chan].exp = expansion };
+        true
+    };
+    let add = |chan, x| handle_wii_remote_report(chan, &[0x34, 0, 0, 126, 131, x, 160, 160, 3]);
+    let read = |chan: usize| {
+        let mut event = crate::EMPTY_WPAD_DATA;
+        let got = unsafe { crate::read_event(chan as i32, &mut event) };
+        (got == 0
+            && event.exp.type_ == crate::WPAD_EXP_NUNCHUK as i32
+            && event.data_present & WPAD_DATA_EXPANSION != 0)
+            .then(|| unsafe { event.exp.u.nunchuk })
+    };
+    let close = |got: f32, expect: f32| (got - expect).abs() < 0.001;
+    let at = |chan, roll, raw_roll, pitch| {
+        read(chan).is_some_and(|n| {
+            close(n.orient.roll, roll)
+                && close(n.orient.pitch, pitch)
+                && close(n.orient.a_roll, raw_roll)
+                && close(n.orient.a_pitch, 45.0)
+                && close(n.orient.yaw, 0.0)
+                && close(n.accel_calib.st_roll, roll)
+                && close(n.gforce.y, 0.5)
+        })
+    };
+    let warm_base = || {
+        let mut event = crate::EMPTY_WPAD_DATA;
+        for _ in 0..2 {
+            if !handle_wii_remote_report(1, &[0x31, 0, 0, 160, 160, 160])
+                || unsafe { crate::read_event(1, &mut event) } != 0
+            {
+                return false;
+            }
+        }
+        close(event.orient.roll, 22.95)
+    };
+    let result = prepare(0)
+        && install(0)
+        && add(0, 160)
+        && add(0, 160)
+        && at(0, 13.5, 45.0, 13.5)
+        && at(0, 13.5, 45.0, 13.5)
+        // Same expected result when packet arrival follows a read, despite
+        // WPAD using a shared live/consumer snapshot.
+        && add(0, 160)
+        && at(0, 13.5, 45.0, 13.5)
+        && prepare(1)
+        && warm_base()
+        && install(1)
+        && add(1, 160)
+        && at(1, 29.565, 45.0, 29.565)
+        && add(0, 96)
+        && unsafe { crate::read_event(0, core::ptr::null_mut()) } == 0
+        && add(0, 96)
+        && crate::flush(0) == 1
+        && add(0, 0)
+        && at(0, 13.5, 45.0, 13.5)
+        && add(1, 96)
+        && at(1, -45.0, -45.0, 29.565)
+        && prepare(0)
+        && install(0)
+        && add(0, 0)
+        && at(0, 0.0, 0.0, 13.5);
     clear_slot(0);
     clear_slot(1);
     crate::WPAD_INITED.store(initialized, Ordering::Release);

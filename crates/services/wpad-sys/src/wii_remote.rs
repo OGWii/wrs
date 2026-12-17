@@ -269,8 +269,7 @@ pub(crate) fn calc_joystick_state(js: &mut Joystick, x: f32, y: f32) {
     js.mag = hypotf(rx, ry);
 }
 
-/// Wiiuse's per-axis filter. The calibration owns the persistent angle;
-/// the report keeps its unsmoothed angle for callers.
+/// Wiiuse's per-axis filter. The calibration owns the filter state.
 fn smooth_axis(state: &mut f32, angle: f32, raw: f32, alpha: f32) -> f32 {
     let previous = if state.is_finite() { *state } else { 0.0 };
     let next = if (previous < 0.0 && angle > 0.0) || (previous > 0.0 && angle < 0.0) {
@@ -280,6 +279,37 @@ fn smooth_axis(state: &mut f32, angle: f32, raw: f32, alpha: f32) -> f32 {
     };
     *state = next;
     next
+}
+
+fn smooth_orientation(calibration: &mut Accel, orientation: &mut Orient) {
+    orientation.roll = smooth_axis(
+        &mut calibration.st_roll,
+        orientation.roll,
+        orientation.a_roll,
+        calibration.st_alpha,
+    );
+    orientation.pitch = smooth_axis(
+        &mut calibration.st_pitch,
+        orientation.pitch,
+        orientation.a_pitch,
+        calibration.st_alpha,
+    );
+}
+
+pub(crate) fn finish_nunchuk_orientation(previous: &mut Option<Orient>, event: &mut WpadData) {
+    if event.exp.type_ != WPAD_EXP_NUNCHUK as i32 {
+        *previous = None;
+        return;
+    }
+    if event.data_present & WPAD_DATA_EXPANSION == 0 {
+        return;
+    }
+    // The expansion tag permits access to the Nunchuk union member.
+    let nunchuk = unsafe { &mut event.exp.u.nunchuk };
+    nunchuk.orient = previous.unwrap_or_default();
+    calculate_orientation(&nunchuk.accel_calib, &nunchuk.accel, &mut nunchuk.orient);
+    smooth_orientation(&mut nunchuk.accel_calib, &mut nunchuk.orient);
+    *previous = Some(nunchuk.orient);
 }
 
 pub(crate) fn smooth_remote_orientation(
@@ -303,18 +333,7 @@ pub(crate) fn smooth_remote_orientation(
             orientation.pitch = event.orient.a_pitch;
             orientation.a_pitch = event.orient.a_pitch;
         }
-        orientation.roll = smooth_axis(
-            &mut calibration.st_roll,
-            orientation.roll,
-            orientation.a_roll,
-            calibration.st_alpha,
-        );
-        orientation.pitch = smooth_axis(
-            &mut calibration.st_pitch,
-            orientation.pitch,
-            orientation.a_pitch,
-            calibration.st_alpha,
-        );
+        smooth_orientation(calibration, &mut orientation);
         orientation.yaw = 0.0;
     }
     // Keep the existing IR decoder as the sole owner of optical yaw.
