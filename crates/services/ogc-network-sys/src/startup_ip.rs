@@ -10,7 +10,7 @@
 pub(super) fn startup_socket_result(reply: Result<i32, i32>) -> Result<i32, i32> {
     match reply {
         Ok(-6) => Ok(-11),   // IOS EAGAIN -> newlib EAGAIN
-        Ok(-76) => Ok(-110), // IOS ETIMEDOUT -> newlib ETIMEDOUT
+        Ok(-76) => Ok(startup_timeout_status()),
         other => other,
     }
 }
@@ -121,6 +121,11 @@ pub(super) fn startup_network_ip(
     retry_network_ip(timeout_error, query, wait)
 }
 
+/// Return the signed target ABI status used for local and IOS timeouts.
+pub(super) fn startup_timeout_status() -> i32 {
+    super::socket_error::convert_ios_error(-76)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,7 +136,7 @@ mod tests {
         trace.wc24_fallback = true;
         trace.query_started();
         trace.query_finished(Ok(-76));
-        trace.startup_finished(Err(-110), -110);
+        trace.startup_finished(Err(startup_timeout_status()), startup_timeout_status());
         assert_eq!(trace.state, HostIpState::IosError);
         assert_eq!(trace.raw_error, -76);
         trace.query_started();
@@ -145,13 +150,17 @@ mod tests {
         assert!(trace.wc24_fallback);
 
         let mut trace = HostIpTrace::EMPTY;
-        let result = retry_network_ip(-110, || {
-            trace.query_started();
-            trace.query_finished(Ok(0));
-            Ok(0)
-        }, || {});
-        trace.startup_finished(result, -110);
-        assert_eq!(result, Err(-110));
+        let result = retry_network_ip(
+            startup_timeout_status(),
+            || {
+                trace.query_started();
+                trace.query_finished(Ok(0));
+                Ok(0)
+            },
+            || {},
+        );
+        trace.startup_finished(result, startup_timeout_status());
+        assert_eq!(result, Err(-116));
         assert_eq!(trace.queries, 101);
         assert_eq!(trace.zero_replies, 101);
         assert_eq!(trace.state, HostIpState::Exhausted);
@@ -160,7 +169,7 @@ mod tests {
     #[test]
     fn normalizes_only_retryable_socket_replies_not_transport_errors_or_addresses() {
         assert_eq!(startup_socket_result(Ok(-6)), Ok(-11));
-        assert_eq!(startup_socket_result(Ok(-76)), Ok(-110));
+        assert_eq!(startup_socket_result(Ok(-76)), Ok(-116));
         assert_eq!(startup_socket_result(Err(-6)), Err(-6));
         assert_eq!(startup_socket_result(Ok(-12)), Ok(-12));
         let address = 0xc0a8_0203u32 as i32;
@@ -179,7 +188,7 @@ mod tests {
             let mut calls = 0;
             assert_eq!(
                 startup_network_ip(
-                    -110,
+                    startup_timeout_status(),
                     || {
                         calls += 1;
                         Ok(0)
@@ -201,7 +210,7 @@ mod tests {
         let address = 0xc0a8_0203u32 as i32;
         assert_eq!(
             startup_network_ip(
-                -110,
+                startup_timeout_status(),
                 || {
                     startups += 1;
                     Ok(0)
@@ -225,7 +234,7 @@ mod tests {
         let mut startups = 0;
         let mut queries = 0;
         let result = startup_network_ip(
-            -110,
+            startup_timeout_status(),
             || {
                 startups += 1;
                 Ok(0)
@@ -244,10 +253,18 @@ mod tests {
     fn negative_startup_and_query_errors_remain_failures() {
         for error in [-1, -4, -6, -110, -10000] {
             assert_eq!(
-                startup_network_ip(-110, || Ok(error), || panic!("query after error"), || {}),
+                startup_network_ip(
+                    startup_timeout_status(),
+                    || Ok(error),
+                    || panic!("query after error"),
+                    || {},
+                ),
                 Err(error)
             );
-            assert_eq!(retry_network_ip(-110, || Err(error), || {}), Err(error));
+            assert_eq!(
+                retry_network_ip(startup_timeout_status(), || Err(error), || {}),
+                Err(error)
+            );
         }
     }
 
@@ -257,14 +274,14 @@ mod tests {
         let mut waits = 0;
         assert_eq!(
             retry_network_ip(
-                -110,
+                startup_timeout_status(),
                 || {
                     queries += 1;
                     Ok(0)
                 },
                 || waits += 1
             ),
-            Err(-110)
+            Err(-116)
         );
         assert_eq!(queries, 101);
         assert_eq!(waits, 100);

@@ -50,7 +50,7 @@ mod startup_ip;
 pub use startup_ip::{HostIpState, HostIpTrace};
 #[cfg(test)]
 use startup_ip::retry_network_ip;
-use startup_ip::{startup_network_ip, startup_socket_result};
+use startup_ip::{startup_network_ip, startup_socket_result, startup_timeout_status};
 
 pub const SOCK_STREAM: u32 = 1;
 pub const SOCK_DGRAM: u32 = 2;
@@ -411,7 +411,7 @@ mod wii_backend {
     const EBUSY: i32 = 16;
     const ENETDOWN: i32 = 100;
     pub(super) const INITIAL_NET_STATUS: i32 = -ENETDOWN;
-    const ETIMEDOUT: i32 = 110;
+
     static SOCKET_NONBLOCK: [AtomicBool; MAX_TRACKED_SOCKETS] =
         [const { AtomicBool::new(false) }; MAX_TRACKED_SOCKETS];
 
@@ -611,7 +611,7 @@ mod wii_backend {
         let mut result = SOCKET_ERROR;
         for _ in 0..MAX_INIT_RETRIES {
             result = initialize();
-            if result != -EAGAIN && result != -ETIMEDOUT {
+            if result != -EAGAIN && result != startup_timeout_status() {
                 break;
             }
             delay();
@@ -718,7 +718,7 @@ mod wii_backend {
         let mut trace = HostIpTrace { wc24_fallback: recovered_wc24, ..HostIpTrace::EMPTY };
         update_host_ip_trace(trace);
         let result = startup_network_ip(
-            -ETIMEDOUT,
+            startup_timeout_status(),
             || {
                 super::trace_net_init_stage(15);
                 run_cancellable_init_step(
@@ -744,7 +744,7 @@ mod wii_backend {
             },
             wait_network_startup_retry,
         );
-        trace.startup_finished(result, -ETIMEDOUT);
+        trace.startup_finished(result, startup_timeout_status());
         update_host_ip_trace(trace);
         result
     }
@@ -926,11 +926,11 @@ mod wii_backend {
             unsafe {
                 deliver_async_init_callback(
                     Some(capture_callback),
-                    -110,
+                    startup_timeout_status(),
                     (&mut capture as *mut CallbackCapture).cast(),
                 );
             }
-            assert_eq!(capture.result, -110);
+            assert_eq!(capture.result, -116);
             assert!(capture.userdata_seen);
         }
 
@@ -1901,7 +1901,7 @@ mod wii_backend {
 
     #[cfg(test)]
     mod ifconfig_retry_tests {
-        use super::{EAGAIN, ETIMEDOUT, MAX_INIT_RETRIES, retry_net_init};
+        use super::{EAGAIN, MAX_INIT_RETRIES, retry_net_init, startup_timeout_status};
         use core::cell::Cell;
 
         #[test]
@@ -1935,7 +1935,7 @@ mod wii_backend {
                     init_calls.set(call + 1);
                     match call {
                         0 => -EAGAIN,
-                        1 => -ETIMEDOUT,
+                        1 => startup_timeout_status(),
                         _ => 0,
                     }
                 },
@@ -2450,7 +2450,7 @@ mod tests {
         let events = std::cell::RefCell::new(std::vec::Vec::new());
         let queries = std::cell::Cell::new(0);
         let result = startup_network_ip(
-            -110,
+            startup_timeout_status(),
             || {
                 events.borrow_mut().push("startup");
                 Ok(0)
@@ -2476,7 +2476,7 @@ mod tests {
         for failure in [Ok(-4), Err(-100)] {
             assert_eq!(
                 startup_network_ip(
-                    -110,
+                    startup_timeout_status(),
                     || failure,
                     || panic!("query after startup failure"),
                     || panic!("wait after startup failure")
@@ -2486,7 +2486,7 @@ mod tests {
         }
         assert_eq!(
             startup_network_ip(
-                -110,
+                startup_timeout_status(),
                 || Ok(0),
                 || Err(-4),
                 || panic!("wait after query failure")
@@ -2503,14 +2503,14 @@ mod tests {
         let mut attempts = 0;
         let mut waits = 0;
         let result = retry_network_ip(
-            -110,
+            startup_timeout_status(),
             || {
                 attempts += 1;
                 Ok(0)
             },
             || waits += 1,
         );
-        assert_eq!(result, Err(-110));
+        assert_eq!(result, Err(-116));
         assert_eq!(attempts, 101);
         assert_eq!(waits, 100);
 
@@ -2518,7 +2518,7 @@ mod tests {
         waits = 0;
         assert_eq!(
             retry_network_ip(
-                -110,
+                startup_timeout_status(),
                 || {
                     attempts += 1;
                     Ok(if attempts == 3 { 0x0102_0304 } else { 0 })
