@@ -499,6 +499,13 @@ pub fn run(logger: &mut ProbeLogger) {
     probe_cast_gqr(logger);
     probe_socket_address_layout(logger);
     probe_network_error_conversion(logger);
+    let monotonic = ogc_system::clock_resolution(ogc_system::ClockKind::Monotonic);
+    let realtime = ogc_system::clock_resolution(ogc_system::ClockKind::Realtime);
+    logger.record(
+        "Nominal realtime and monotonic resolutions are one timebase tick",
+        monotonic == realtime
+            && monotonic.as_nanos() == if cfg!(gamecube) { 24 } else { 16 },
+    );
     probe_inet_addr(logger);
     let mut address_buffer = [0; ogc_network::INET_ADDRSTRLEN];
     logger.record(

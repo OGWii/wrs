@@ -5765,3 +5765,12 @@ mod tests {
         assert_eq!(system_time_value(u64::MAX, 1), 0);
     }
 }
+
+/// Nominal PowerPC timebase tick rounded down to whole nanoseconds.
+pub const fn sys_clock_resolution() -> core::time::Duration {
+    #[cfg(gamecube)]
+    let ticks_per_second = GAMECUBE_TICKS_PER_SECOND;
+    #[cfg(not(gamecube))]
+    let ticks_per_second = ogc_lwp_driver::TICKS_PER_SECOND;
+    core::time::Duration::from_nanos(1_000_000_000 / ticks_per_second)
+}

@@ -208,3 +208,16 @@ The host ownership model tested debugger precedence; no live debugger,
 general exception delivery, arbitrary app launch, or hardware recovery
 was tested. Full libogc default exception screen parity remains open,
 outside the selected developer-loader scope.
+
+## 2026-12-17: Nominal clock resolution
+
+The typed Rust API now reports a nominal timebase tick for realtime and
+monotonic without initializing or reading the clock. Pinned libogc
+`635e9e02878dbdc11a5077089e973df33a93fea5`,
+`libogc/timesupp.c:110–121` and `gc/tuxedo/ppc/clock.h:11–16,95–98`,
+uses integer truncation: 16 ns on Wii and 24 ns on GameCube. The extracted
+C reference returned both values. The Wii-mode Dolphin DOL returned 16 ns
+for both kinds. The unchanged probe source did not compile against the
+baseline because the Rust API was absent. The registered runtime probe
+also includes this case. This is not an accuracy or RTC availability claim,
+a physical result, or a C/Newlib export or null/errno contract.

@@ -3233,3 +3233,21 @@ mod tests {
 }
 
 pub mod exception_diagnostics;
+
+/// Clock sources that share the PowerPC timebase resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockKind {
+    Monotonic,
+    Realtime,
+}
+
+/// Nominal resolution of the selected clock: one hardware timebase tick,
+/// rounded down to whole nanoseconds.
+///
+/// This describes the timer, not the accuracy or current availability of
+/// UTC. It works before initialization and does not read or change a clock.
+pub const fn clock_resolution(clock: ClockKind) -> core::time::Duration {
+    match clock {
+        ClockKind::Monotonic | ClockKind::Realtime => sys::sys_clock_resolution(),
+    }
+}
