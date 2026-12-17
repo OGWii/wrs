@@ -6,6 +6,7 @@ const fn swap_ctrl_caps_parent(layout: u8) -> Option<u8> {
         super::LAYOUT_US_DVORAK_SWAPCTRLCAPS => super::LAYOUT_US_DVORAK,
         super::LAYOUT_US_SWAPCTRLCAPS => 0,
         super::LAYOUT_FR_SWAPCTRLCAPS => 2,
+        super::LAYOUT_FR_DVORAK_SWAPCTRLCAPS => super::LAYOUT_FR_DVORAK,
         super::LAYOUT_JP_SWAPCTRLCAPS => 6,
         super::LAYOUT_BE_SWAPCTRLCAPS => super::LAYOUT_BE,
         _ => return None,
@@ -40,7 +41,8 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
         | super::LAYOUT_BR
         | super::LAYOUT_BE
         | super::LAYOUT_TR
-        | super::LAYOUT_TR_NODEAD => 0,
+        | super::LAYOUT_TR_NODEAD
+        | super::LAYOUT_FR_DVORAK => 0,
         layout if nordic_parent(layout).is_some() || is_swiss_layout(layout) => 0,
         _ => layout,
     }
@@ -467,6 +469,66 @@ fn turkish_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Simplified French Dvorak (Bepo) wscons rows: libogc 635e9e02,
+// libwiikeyboard/ukbdmap.c:351–407. Comments for unavailable glyphs
+// do not define keysyms. Unlisted keys inherit US, not FR AZERTY.
+fn french_dvorak_symbols(key: u8) -> Option<[u16; 4]> {
+    Some(match key {
+        4 => [0x0061, 0x0041, 0x00e6, 0x00c6],
+        5 => [0x006b, 0x004b, 0x007e, 0x007e],
+        6 => [0x0078, 0x0058, 0x007d, 0x007d],
+        7 => [0x0069, 0x0049, 0x0308, 0x0308],
+        8 => [0x0070, 0x0050, 0x0026, 0x0026],
+        9 => [0x0065, 0x0045, 0x0065, 0x0045],
+        10 => [0x002c, 0x003b, 0x002c, 0x003b],
+        11 => [0x0063, 0x0043, 0x0063, 0x0043],
+        12 => [0x0064, 0x0044, 0x0064, 0x0044],
+        13 => [0x0074, 0x0054, 0x0074, 0x0054],
+        14 => [0x0073, 0x0053, 0x0073, 0x0053],
+        15 => [0x0072, 0x0052, 0x0072, 0x0052],
+        16 => [0x0071, 0x0051, 0x0071, 0x0051],
+        17 => [0x0027, 0x003f, 0x0027, 0x003f],
+        18 => [0x006c, 0x004c, 0x006c, 0x004c],
+        19 => [0x006a, 0x004a, 0x006a, 0x004a],
+        20 => [0x0062, 0x0042, 0x007c, 0x007c],
+        21 => [0x006f, 0x004f, 0x006f, 0x004f],
+        22 => [0x0075, 0x0055, 0x00f9, 0x00d9],
+        23 => [0x00e8, 0x00c8, 0x0300, 0x0300],
+        24 => [0x0076, 0x0056, 0x0076, 0x0056],
+        25 => [0x002e, 0x003a, 0x002e, 0x003a],
+        26 => [0x00e9, 0x00c9, 0x0301, 0x0301],
+        27 => [0x0079, 0x0059, 0x007b, 0x007b],
+        28 => [0x0302, 0x0021, 0x0302, 0x0021],
+        29 => [0x00e0, 0x00c0, 0x005c, 0x005c],
+        30 => [0x0022, 0x0031, 0x00ad, 0x00ad],
+        31 => [0x00ab, 0x0032, 0x003c, 0x003c],
+        32 => [0x00bb, 0x0033, 0x003e, 0x003e],
+        33 => [0x0028, 0x0034, 0x005b, 0x005b],
+        34 => [0x0029, 0x0035, 0x005d, 0x005d],
+        35 => [0x0040, 0x0036, 0x0040, 0x0036],
+        36 => [0x002b, 0x0037, 0x002b, 0x0037],
+        37 => [0x002d, 0x0038, 0x002d, 0x0038],
+        38 => [0x002f, 0x0039, 0x002f, 0x0039],
+        39 => [0x002a, 0x0030, 0x002a, 0x0030],
+        44 => [0x0020, 0x00a0, 0x005f, 0x005f],
+        45 => [0x003d, 0x005e, 0x003d, 0x005e],
+        46 => [0x0025, 0x0060, 0x0025, 0x0060],
+        47 => [0x007a, 0x005a, 0x007a, 0x005a],
+        48 => [0x0077, 0x0057, 0x0077, 0x0057],
+        49 => [0x00e7, 0x00c7, 0x00e7, 0x00c7],
+        50 => [0x00e7, 0x00c7, 0x00e7, 0x00c7],
+        51 => [0x006e, 0x004e, 0x006e, 0x004e],
+        52 => [0x006d, 0x004d, 0x006d, 0x004d],
+        53 => [0x0024, 0x0023, 0x0024, 0x0023],
+        54 => [0x0067, 0x0047, 0x00b5, 0x00b5],
+        55 => [0x0068, 0x0048, 0x0068, 0x0048],
+        56 => [0x0066, 0x0046, 0x0066, 0x0046],
+        100 => [0x00e8, 0x00c8, 0x002f, 0x002f],
+        230 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -510,6 +572,11 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some([symbol; 4]);
     }
     let layout = swap_ctrl_caps_parent(layout).unwrap_or(layout);
+    if layout == super::LAYOUT_FR_DVORAK
+        && let Some(groups) = french_dvorak_symbols(key)
+    {
+        return Some(groups);
+    }
     if layout == super::LAYOUT_BE
         && let Some(groups) = belgian_symbols(key)
     {

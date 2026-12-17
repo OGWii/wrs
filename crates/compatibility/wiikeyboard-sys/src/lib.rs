@@ -166,6 +166,8 @@ const LAYOUT_BE: u8 = 31;
 const LAYOUT_BE_SWAPCTRLCAPS: u8 = 32;
 const LAYOUT_TR: u8 = 33;
 const LAYOUT_TR_NODEAD: u8 = 34;
+const LAYOUT_FR_DVORAK: u8 = 35;
+const LAYOUT_FR_DVORAK_SWAPCTRLCAPS: u8 = 36;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -779,6 +781,8 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"de-nodead" | b"de-de-nodead" => Some(LAYOUT_DE_NODEAD),
         b"fr" | b"fr-fr" | b"fr-azerty" => Some(2),
         b"fr-swapctrlcaps" => Some(LAYOUT_FR_SWAPCTRLCAPS),
+        b"fr-dvorak" => Some(LAYOUT_FR_DVORAK),
+        b"fr-swapctrlcaps-dvorak" => Some(LAYOUT_FR_DVORAK_SWAPCTRLCAPS),
         b"es" | b"es-es" => Some(3),
         b"it" | b"it-it" => Some(4),
         b"nl" | b"nl-nl" => Some(5),
