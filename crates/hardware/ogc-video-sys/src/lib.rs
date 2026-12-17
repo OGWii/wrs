@@ -542,7 +542,9 @@ fn video_retrace_tick() {
             apply_vertical_regs(mode, black);
         }
     }
-    if mode_pending {
+    // C refreshes SI after every successful VI flush, even for an empty
+    // transaction, but not when a mode change defers the flush to another field.
+    if flushed {
         let hook = SI_SAMPLING_REFRESH.load(Ordering::Acquire);
         if hook != 0 {
             // SAFETY: The only setter accepts a function with this ABI.

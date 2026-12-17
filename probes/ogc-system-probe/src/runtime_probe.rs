@@ -6945,26 +6945,40 @@ fn probe_si_sampling_rates(logger: &mut ProbeLogger) {
         raw_refreshed == raw_set,
     );
     logger.record("SI sampling rate fixture restored", restored == original);
+    let wait_for_retrace = || {
+        ogc_video::wait_vsync_timeout_us(200_000) && ogc_video::wait_vsync_timeout_us(200_000)
+    };
+    si::set_xy(7, 7);
+    let retraced = wait_for_retrace();
+    let unflushed = unsafe { core::ptr::read_volatile(poll) };
+    ogc_video::flush();
+    let empty_flushed = wait_for_retrace();
+    let after_empty_flush = unsafe { core::ptr::read_volatile(poll) };
+    logger.record(
+        "SI sampling ignores retraces without a VI flush",
+        retraced && unflushed & 0x03ff_ff00 == (7 << 16) | (7 << 8),
+    );
+    logger.record(
+        "SI sampling refreshes after an empty VI flush",
+        empty_flushed && after_empty_flush == original,
+    );
     let mut original_mode = ogc_video::sys::TV_NTSC_480_INT_DF;
     unsafe { ogc_video::get_preferred_mode(&mut original_mode) };
     let mut progressive_mode = ogc_video::sys::TV_NTSC_480_PROG;
-    // Prove configure is staged and SI refreshes only after mode commit.
+    // Prove configure is staged and a committed mode refresh uses its SI rate.
     si::set_xy(7, 7);
     unsafe { ogc_video::configure(&mut progressive_mode) };
     let staged = unsafe { core::ptr::read_volatile(poll) };
     ogc_video::flush();
-    let wait_for_mode = || {
-        ogc_video::wait_vsync_timeout_us(200_000) && ogc_video::wait_vsync_timeout_us(200_000)
-    };
-    let committed = wait_for_mode();
+    let committed = wait_for_retrace();
     let actual = unsafe { core::ptr::read_volatile(poll) };
     let progressive = unsafe { core::ptr::read_volatile(video_control) } & 1 != 0;
     unsafe { ogc_video::configure(&mut original_mode) };
     ogc_video::flush();
-    let restored = wait_for_mode();
+    let restored = wait_for_retrace();
     let expected = ((0xf6 * 2) << 16) | (2 << 8);
     logger.record(
-        "SI sampling refreshes only after the VI mode commit",
+        "SI sampling uses the new rate after the VI mode commit",
         staged & 0x03ff_ff00 == (7 << 16) | (7 << 8)
             && committed
             && progressive
