@@ -13,6 +13,10 @@ mod wii_remote;
 
 #[cfg(target_arch = "powerpc")]
 mod event_drain;
+
+#[cfg(target_arch = "powerpc")]
+mod idle_timeout_policy;
+
 #[cfg(target_arch = "powerpc")]
 mod powerpc_backend;
 
@@ -514,7 +518,7 @@ pub type WpadHostSyncBtnCallback = Option<unsafe extern "C" fn(held: u32)>;
 static WPAD_INITED: AtomicBool = AtomicBool::new(false);
 static WPAD_SEARCHING: AtomicBool = AtomicBool::new(false);
 static WPAD_GLOBAL_STATUS: AtomicI32 = AtomicI32::new(WPAD_STATE_DISABLED);
-static WPAD_IDLE_TIMEOUT: AtomicU32 = AtomicU32::new(0);
+static WPAD_IDLE_TIMEOUT: AtomicU32 = AtomicU32::new(300);
 static WPAD_CONNECTED: [AtomicBool; WPAD_MAX_DEVICES] =
     [const { AtomicBool::new(false) }; WPAD_MAX_DEVICES];
 pub(crate) static WPAD_BATTERY_CRITICAL: [AtomicBool; WPAD_MAX_DEVICES] =
@@ -1665,9 +1669,13 @@ pub fn shutdown() -> i32 {
     WPAD_ERR_NONE as i32
 }
 
+/// Set the inactivity threshold in seconds (default 300).
+/// Zero keeps Wii Remotes connected. This deliberately differs from libogc:
+/// the Rust Homebrew Channel uses zero for its Wireless "Off" setting.
+/// Positive-to-positive changes preserve the current inactivity age.
+/// Changing from Off to a positive value starts a fresh interval.
 pub fn set_idle_timeout(seconds: u32) {
     if cfg!(target_arch = "powerpc") {
-        WPAD_IDLE_TIMEOUT.store(seconds, Ordering::Release);
         powerpc_backend::set_idle_timeout(seconds);
         return;
     }
@@ -2833,4 +2841,15 @@ mod set_data_format_contract_tests {
             WPAD_ERR_NONE as i32
         );
     }
+}
+
+/// Runs only in the isolated synthetic PowerPC fixture.
+///
+/// # Safety
+/// The caller must have exclusive WPAD access without any Bluetooth
+/// initialization or controller slots active.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub unsafe fn dolphin_idle_policy_probe() -> [bool; 5] {
+    powerpc_backend::dolphin_idle_policy_probe()
 }

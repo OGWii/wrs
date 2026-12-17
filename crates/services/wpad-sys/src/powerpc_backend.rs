@@ -282,7 +282,7 @@ const WM_REG_SPEAKER_REG1: u32 = 0x04a2_0001;
 const WM_REG_SPEAKER_REG2: u32 = 0x04a2_0008;
 const WM_REG_SPEAKER_REG3: u32 = 0x04a2_0009;
 const WM_REG_SPEAKER_BLOCK: u32 = 0x04a2_0001;
-const IDLE_TIMER_KEY_BASE: usize = 0x5750_4144;
+const IDLE_TIMER_KEY: usize = 0x5750_4144;
 const STREAM_TIMER_KEY_BASE: usize = 0x5750_4150;
 const STREAM_DATA_BYTES: usize = 20;
 const STREAM_INTERVAL_NS: u64 = 6_666_667;
@@ -297,7 +297,13 @@ static IR_RESOLUTION_X: [AtomicU32; MAX_POWERPC_SLOTS] =
     [const { AtomicU32::new(0) }; MAX_POWERPC_SLOTS];
 static IR_RESOLUTION_Y: [AtomicU32; MAX_POWERPC_SLOTS] =
     [const { AtomicU32::new(0) }; MAX_POWERPC_SLOTS];
-static IDLE_TIMEOUT_SECONDS: AtomicU32 = AtomicU32::new(0);
+use crate::idle_timeout_policy::IdleAge;
+
+// Only accessed under the scheduler interrupt guard, including in the
+// decrementer callback. That callback never borrows a controller slot.
+static mut IDLE_AGES: [IdleAge; MAX_POWERPC_SLOTS] = [IdleAge::DISARMED; MAX_POWERPC_SLOTS];
+static IDLE_ALARM_ALLOWED: AtomicBool = AtomicBool::new(false);
+static IDLE_ALARM_STARTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Copy, Clone, Eq, PartialEq)]
 enum ControllerKind {
@@ -795,46 +801,87 @@ fn request_wii_status(slot_idx: usize) -> bool {
     send_wii_simple_command(slot_idx, WM_CMD_CTRL_STATUS, &[0x00], false)
 }
 
-fn idle_timer_key(slot_idx: usize) -> usize {
-    IDLE_TIMER_KEY_BASE + slot_idx
+fn with_idle_ages<R>(f: impl FnOnce(&mut [IdleAge; MAX_POWERPC_SLOTS]) -> R) -> R {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    // The callback and normal callers use this single-CPU IRQ guard.
+    unsafe { f(&mut *addr_of_mut!(IDLE_AGES)) }
 }
 
-fn cancel_idle_timer(slot_idx: usize) {
-    lwp::timer_cancel(idle_timer_key(slot_idx));
+fn stop_counting_idle(slot_idx: usize) {
+    with_idle_ages(|ages| {
+        ages[slot_idx] = IdleAge::DISARMED;
+        DISCONNECT_REQUESTS.fetch_and(!(1 << slot_idx), Ordering::AcqRel);
+    });
 }
 
-unsafe fn idle_timeout_cb(arg: *mut c_void) {
-    let slot_idx = arg as usize;
-    if slot_idx < MAX_POWERPC_SLOTS {
-        DISCONNECT_REQUESTS.fetch_or(1 << slot_idx, Ordering::Release);
+unsafe fn idle_timeout_cb(_arg: *mut c_void) {
+    if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_ENABLED {
+        let threshold = super::WPAD_IDLE_TIMEOUT.load(Ordering::Acquire);
+        if threshold == 0 {
+            return; // Rust API's documented Off selection.
+        }
+        let requested = with_idle_ages(|ages| {
+            ages.iter_mut().enumerate().fold(0, |mask, (index, age)| {
+                mask | (u32::from(age.tick(threshold)) << index)
+            })
+        });
+        DISCONNECT_REQUESTS.fetch_or(requested, Ordering::Release);
     }
 }
 
-fn restart_idle_timer(slot_idx: usize) {
-    if slot_idx >= MAX_POWERPC_SLOTS {
-        return;
+fn ensure_idle_alarm() {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    if IDLE_ALARM_ALLOWED.load(Ordering::Relaxed)
+        && !IDLE_ALARM_STARTED.load(Ordering::Relaxed)
+    {
+        // The callback has no borrowed context. It only updates idle ages
+        // and notifies the thread-side disconnect service.
+        let status = unsafe {
+            lwp::timer_start(
+                IDLE_TIMER_KEY,
+                Some(idle_timeout_cb),
+                core::ptr::null_mut(),
+                lwp::TICKS_PER_SECOND,
+                lwp::TICKS_PER_SECOND,
+            )
+        };
+        IDLE_ALARM_STARTED.store(status == lwp::LWP_SUCCESSFUL, Ordering::Relaxed);
     }
-    let timeout = IDLE_TIMEOUT_SECONDS.load(Ordering::Acquire);
-    if timeout == 0 || !slot_is_wii_remote(slot_idx) {
-        cancel_idle_timer(slot_idx);
-        return;
+}
+
+fn begin_idle_alarm() {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    IDLE_ALARM_ALLOWED.store(true, Ordering::Relaxed);
+    ensure_idle_alarm();
+}
+
+fn stop_idle_alarm() {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    IDLE_ALARM_ALLOWED.store(false, Ordering::Relaxed);
+    if IDLE_ALARM_STARTED.swap(false, Ordering::Relaxed) {
+        lwp::timer_cancel(IDLE_TIMER_KEY);
     }
-    let delay = u64::from(timeout).saturating_mul(lwp::TICKS_PER_SECOND);
-    // SAFETY: the callback interprets the argument only as the copied slot
-    // index and never dereferences it.
-    let _ = unsafe {
-        lwp::timer_start(
-            idle_timer_key(slot_idx),
-            Some(idle_timeout_cb),
-            slot_idx as *mut c_void,
-            delay,
-            0,
-        )
-    };
+}
+
+pub(crate) fn set_idle_timeout(seconds: u32) {
+    with_idle_ages(|ages| {
+        let previous = super::WPAD_IDLE_TIMEOUT.swap(seconds, Ordering::AcqRel);
+        if previous == 0 && seconds != 0 {
+            // After a deliberate Off interval, start an enabled interval
+            // from zero, preserving the existing user-facing setting.
+            for age in ages {
+                age.activity();
+            }
+        }
+    });
 }
 
 pub(crate) fn mark_activity(slot_idx: usize) {
-    restart_idle_timer(slot_idx);
+    with_idle_ages(|ages| {
+        if let Some(age) = ages.get_mut(slot_idx) {
+            age.activity();
+        }
+    });
 }
 
 fn expansion_activity(data: &WpadData) -> ([u8; 4], [i16; 4], [i16; 3]) {
@@ -1353,17 +1400,6 @@ pub(crate) fn send_stream_data(slot_idx: usize, data: &[u8]) -> i32 {
     WPAD_ERR_NONE as i32
 }
 
-pub(crate) fn set_idle_timeout(seconds: u32) {
-    IDLE_TIMEOUT_SECONDS.store(seconds, Ordering::Release);
-    for slot_idx in 0..MAX_POWERPC_SLOTS {
-        if seconds == 0 {
-            cancel_idle_timer(slot_idx);
-        } else {
-            restart_idle_timer(slot_idx);
-        }
-    }
-}
-
 pub(crate) fn pad_status(chan: i32) {
     if chan == WPAD_CHAN_ALL {
         for slot_idx in 0..MAX_POWERPC_SLOTS {
@@ -1712,8 +1748,8 @@ fn initialize_wii_remote(slot_idx: usize) -> bool {
     }
 
     sync_ir_config(slot_idx);
-    // Start the inactivity clock once per connection, not for every packet.
-    restart_idle_timer(slot_idx);
+    // Keep the periodic timer phase; only start counting for this slot.
+    with_idle_ages(|ages| ages[slot_idx].start());
 
     let mut led_command = wii_remote_led_command(slot_idx);
     if !send_wii_raw_command(slot_idx, &mut led_command) {
@@ -2079,8 +2115,7 @@ fn finish_hid_disconnect(slot: usize, reason: Option<u8>) {
 }
 
 fn clear_slot(slot_idx: usize) {
-    cancel_idle_timer(slot_idx);
-    DISCONNECT_REQUESTS.fetch_and(!(1 << slot_idx), Ordering::AcqRel);
+    stop_counting_idle(slot_idx);
     clear_stream(slot_idx);
     reset_activity(slot_idx);
     let _ = with_slot_mut(slot_idx, |slot| *slot = ControllerSlot::new());
@@ -2098,7 +2133,7 @@ fn hide_searching_wii_remote(slot_idx: usize) {
     if !hidden {
         return;
     }
-    cancel_idle_timer(slot_idx);
+    stop_counting_idle(slot_idx);
     clear_stream(slot_idx);
     if let Some(chan) = valid_chan(slot_idx as i32) {
         WPAD_SPEAKER[chan].store(false, Ordering::Release);
@@ -2563,6 +2598,7 @@ pub(crate) fn init() -> i32 {
             unsafe {
                 sensorbar_enable(true);
             }
+            begin_idle_alarm();
             WPAD_ERR_NONE as i32
         }
         _ => WPAD_ERR_NOT_READY as i32,
@@ -2686,6 +2722,7 @@ pub(crate) fn shutdown() -> i32 {
     if let Err(error) = result {
         return error;
     }
+    stop_idle_alarm();
     // BTE_Close is synchronous in libogc. Rust starts its asynchronous adapter
     // close above, then commits a changed and validated guest list before
     // publishing disabled WPAD state. Never overwrite an unreadable record.
@@ -2733,6 +2770,10 @@ pub(crate) fn scan_pads() -> i32 {
     bluetooth_poll_mark("WPAD adapter service state check completed");
     if !host_available {
         return WPAD_ERR_NOT_READY as i32;
+    }
+    // Retry an alarm start if scheduler storage was temporarily unavailable.
+    if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) != WPAD_STATE_DISABLED {
+        ensure_idle_alarm();
     }
     // Start service when the caller starts consuming events. Starting it during
     // init can fill the event queue while the application still prepares its UI.
@@ -3478,4 +3519,71 @@ pub(crate) fn dolphin_orientation_smoothing_probe() -> bool {
     crate::WPAD_INITED.store(initialized, Ordering::Release);
     WPAD_GLOBAL_STATUS.store(status, Ordering::Release);
     result
+}
+
+#[cfg(feature = "dolphin-probe-hooks")]
+fn idle_probe_end() {
+    stop_idle_alarm();
+    with_idle_ages(|ages| *ages = [IdleAge::DISARMED; MAX_POWERPC_SLOTS]);
+    DISCONNECT_REQUESTS.store(0, Ordering::Release);
+}
+
+#[cfg(feature = "dolphin-probe-hooks")]
+fn idle_probe_begin(threshold: u32) {
+    idle_probe_end();
+    super::set_idle_timeout(threshold);
+    // Two ready remote slots and all other slots non-ready.
+    with_idle_ages(|ages| {
+        ages[0].start();
+        ages[1].start();
+    });
+    begin_idle_alarm();
+}
+
+// Synthetic connections only. No host request, HID worker, or device I/O.
+#[cfg(feature = "dolphin-probe-hooks")]
+pub(crate) fn dolphin_idle_policy_probe() -> [bool; 5] {
+    let initial_timeout = super::WPAD_IDLE_TIMEOUT.load(Ordering::Acquire);
+    let previous_status = WPAD_GLOBAL_STATUS.swap(WPAD_STATE_ENABLED, Ordering::AcqRel);
+
+    fn wait(ms: u64) {
+        let started = lwp::now_ticks();
+        let ticks = ms * (lwp::TICKS_PER_SECOND / 1000);
+        while lwp::now_ticks().wrapping_sub(started) < ticks {
+            core::hint::spin_loop();
+        }
+    }
+
+    let default = initial_timeout == 300;
+    idle_probe_begin(0);
+    wait(1150);
+    let off = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0;
+    super::set_idle_timeout(1);
+    let zero_to_enabled_not_immediate = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0;
+    wait(1200);
+    let once = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0b11;
+    mark_activity(0); // Activity after a pending disconnect must not requeue it.
+    wait(1100);
+    let no_second_request = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0;
+    let reenable = zero_to_enabled_not_immediate && once && no_second_request;
+
+    idle_probe_begin(5);
+    wait(2110);
+    let early = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel);
+    super::set_idle_timeout(3);
+    let not_immediate = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0;
+    wait(1100);
+    let age = early == 0 && not_immediate && DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0b11;
+
+    idle_probe_begin(2);
+    wait(1080);
+    mark_activity(0);
+    wait(1060);
+    let second_only = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0b10;
+    wait(1060);
+    let first_only = DISCONNECT_REQUESTS.swap(0, Ordering::AcqRel) == 0b01;
+    idle_probe_end();
+    super::set_idle_timeout(initial_timeout);
+    WPAD_GLOBAL_STATUS.store(previous_status, Ordering::Release);
+    [default, off, reenable, age, second_only && first_only]
 }
