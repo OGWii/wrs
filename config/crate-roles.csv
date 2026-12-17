@@ -106,3 +106,8 @@ ogc-controller,crates/services/ogc-controller,services,controller-input-service,
 ogc-controller-protocol,crates/services/ogc-controller-protocol,services,controller-report-protocol,input,true,abi-only,protocol,input-probe
 ogc-game-image,crates/services/ogc-game-image,services,read-only-game-image,storage,true,abi-only,protocol,loader-formats-probe
 ogc-nincfg,crates/services/ogc-nincfg,services,nintendont-config-codec,storage,true,abi-only,protocol,loader-formats-probe
+gdb-transport,crates/compatibility/gdb-transport,compatibility,gdb-packet-transport,debug,true,abi-only,protocol,debugger-probe
+ogc-report-protocol,crates/core/ogc-report-protocol,core,development-report-protocol,core,true,abi-only,protocol,host-tests
+gc-binary,crates/tools/gc-binary,tool,checked-binary-codec,tool,false,tool,pure,host-tests
+gc-elf,crates/tools/gc-elf,tool,elf-dol-converter,tool,false,tool,pure,host-tests
+gc-wad,crates/tools/gc-wad,tool,channel-wad-codec,tool,false,tool,protocol,host-tests

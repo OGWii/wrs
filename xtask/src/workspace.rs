@@ -293,7 +293,8 @@ pub fn check_dependency_direction(root: &Path) -> Result<(), String> {
 
 fn discover_manifests(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut manifests = Vec::new();
-    for top in ["crates", "examples", "probes"] {
+    collect_manifests(&root.join("crates"), &mut manifests)?;
+    for top in ["examples", "probes"] {
         let dir = root.join(top);
         if !dir.exists() {
             continue;
@@ -491,7 +492,39 @@ fn parse_csv_line(line: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::has_powerpc_compile_guard;
+    use super::{check_role_manifest, fs, has_powerpc_compile_guard};
+    use crate::dol_build::in_fresh_dir;
+
+    #[test]
+    fn role_check_requires_a_role_for_a_layered_crate() {
+        let (without_role, with_role) = in_fresh_dir(&std::env::temp_dir(), |root| {
+            let package = root.join("crates/compatibility/layered");
+            let config = root.join("config");
+            fs::create_dir_all(&package).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&config).map_err(|e| e.to_string())?;
+            fs::write(package.join("Cargo.toml"), "[package]\nname = \"layered\"\n")
+                .map_err(|e| e.to_string())?;
+
+            let roles = config.join("crate-roles.csv");
+            let header =
+                "package,path,layer,role,group,runtime,host_policy,default_classification,probe\n";
+            fs::write(&roles, header).map_err(|e| e.to_string())?;
+            let without_role = check_role_manifest(root);
+            fs::write(
+                &roles,
+                format!("{header}layered,crates/compatibility/layered,compatibility,fixture,tool,false,tool,pure,none\n"),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((without_role, check_role_manifest(root)))
+        })
+        .unwrap();
+
+        assert_eq!(
+            without_role,
+            Err("crate role check found 1 issue(s)".to_string())
+        );
+        assert_eq!(with_role, Ok(()));
+    }
 
     #[test]
     fn detects_host_guard_with_test_exception() {
