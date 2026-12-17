@@ -150,3 +150,30 @@ diagnostic until the required recovery procedure passes.
 C exports `SYS_SetTimeslice(u32)` in `libogc/system.c`; Rust previously had no equivalent. The raw Rust API is `ogc_system_sys::sys_set_timeslice`, and the safe facade is `ogc_system::set_timeslice`. Both delegate to the LWP driver's dedicated timeslice deadline, which implements C's zero-disable, one-retain-or-default, and explicit-tick behavior. See the detailed scheduler comparison and Dolphin evidence in [`liblwp.md`](liblwp.md#sys_settimeslice-and-automatic-lwp-timeslicing--2026-11-26).
 
 The raw and safe setters now have direct probe calls. Dolphin 2609a run `docs/dolphin-runs/2026-11-26-timeslice-api-inventory` passed 77 checks with 0 failures, including the C-configured interval and equal-priority thread rotation. Physical Wii verification and independent parity re-review remain pending.
+
+# Default CPU exception diagnostics — 2026-12-17
+
+**Open: automatic exception delivery and recovery.** Pinned C
+`635e9e02` installs a default handler in `libogc/system.c:1062–1079`.
+The handler displays saved CPU state and offers reload
+(`libogc/default_panic.c:112–185`). Rust exposes opt-in general exception
+hooks. Ordinary startup does not install an equivalent default.
+
+The Rust `ogc_system::exception_diagnostics::ExceptionSnapshot` formatter
+adds a cause label, the saved program counter and link register first, and
+manual recovery guidance. Intentional improvements: formatting needs no heap
+allocation and reads only the supplied values. It does not walk a stack,
+dereference a saved address, force a display change, or start a timed reload.
+Caller ownership of the output sink is explicit.
+
+The focused Dolphin DOL used only synthetic saved values and ordinary output.
+It did not deliver a CPU exception, exercise a display-safe exception sink,
+install a vector, or perform recovery. The SDK does not yet have production
+default exception rendering.
+
+Before automatic installation, give terminal exception entry independent
+scratch and a dedicated stack. Guard nested faults before modifying a prior
+frame. Keep interrupts disabled in terminal dispatch. Preserve and restore
+only the vectors the runtime owns; keep caller and debugger overrides.
+Qualify a bounded exception-safe sink and a recovery path without invoking
+ordinary blocking display or reset services in exception context.
