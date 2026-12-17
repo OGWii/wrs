@@ -37,6 +37,18 @@ pub fn run(logger: &mut ProbeLogger) {
     logger.record("US Dvorak inherited keys", inherited);
     logger.record("ordinary US layout unchanged by Dvorak", us_control);
 
+    // SAFETY: no USB keyboard worker or device has been opened by this probe.
+    let (selected, caps_to_control, control_to_caps, inherited, controls) =
+        unsafe { keyboard::dolphin_dvorak_swapctrlcaps_probe() };
+    logger.record("US Dvorak Control/Caps named variant", selected);
+    logger.record(
+        "Physical Caps behaves as momentary left Control",
+        caps_to_control,
+    );
+    logger.record("Physical left Control toggles Caps", control_to_caps);
+    logger.record("Control/Caps variant inherits Dvorak", inherited);
+    logger.record("Ordinary US and Dvorak Control/Caps unchanged", controls);
+
     probe_usb_hid(logger);
 
     logger.record("usb keyboard init", keyboard::initialize() == 0);

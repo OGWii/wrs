@@ -242,8 +242,7 @@ other maps. Physical Wii verification remains open.
 The pinned C plain US Dvorak map inherits US and overrides 33 HID usages
 (`libwiikeyboard/ukbdmap.c:572-607,1091`). The Rust event path now uses
 the same overlay, preserving the existing US fallback and letter-versus-
-punctuation Caps Lock behavior. This does not add the combined
-`us-dvorak-swapctrlcaps` layout.
+punctuation Caps Lock behavior. The plain layout does not swap Control and Caps Lock.
 
 Exact matched Wii-mode Dolphin runs used the production event FIFO without
 opening a USB device. Baseline mapped zero of 198 override cases; the integrated
@@ -254,3 +253,20 @@ same modifiers as press. Integrated green DOL SHA-256:
 `6fbade49c2f627760177e65c93d5d3f56e66728eb404f3e02820c0e0a881d6da`.
 Independent source review checked the C symbol and inheritance table. No
 actual keyboard, config-file opening, or physical Wii verification occurred.
+
+## 2026-12-17 canonical Dvorak Control/Caps variant
+
+Pinned C uses `us-swapctrlcaps-dvorak`: `KB_VARTAB` emits the swap
+suffix before Dvorak. Its overlay inherits the plain Dvorak map, makes
+physical Caps Lock momentary left Control, and makes physical left
+Control toggle Caps Lock. Rust remaps logical effects and symbols without
+changing physical event keycodes or other layouts.
+
+Independent review and matched synthetic Wii Dolphin runs checked the
+canonical name, both logical key effects and their releases, Caps toggle
+on/off, other modifier combinations and unchanged US/Dvorak controls. The
+baseline failed the three new groups; the candidate passed all five.
+The plain Dvorak control still passed 198/198. Exact candidate DOL SHA-256
+`6400e7e3cf7c74fc0fa5536444046913a98ac2dc723a3ebc421d1a3d3a964867`.
+Inventory validation passed at 4,117 entries. No physical hardware,
+config-file I/O, or USB LED transport was verified.
