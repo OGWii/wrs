@@ -764,12 +764,7 @@ impl FileDescriptor {
                 for (idx, entry) in raw.iter_mut().enumerate() {
                     backup.add(idx).write(entry.data);
                     let original = entry.data as usize as u32;
-                    if !entry.data.is_null() && entry.len > 0 {
-                        dc_flush_range(entry.data.cast_const(), entry.len as usize);
-                    }
-                    entry.data =
-                        raw_contract::request_address(entry.data as usize, entry.len as usize)
-                            as *mut _;
+                    prepare_validated_ioctlv_entry(entry);
                     if idx < debug_original.len() {
                         debug_original[idx] = original;
                         debug_physical[idx] = entry.data as usize as u32;
@@ -904,9 +899,7 @@ unsafe fn ioctlv_raw_slice_with_options(
         originals[index] = vectors[index].data;
     }
     for entry in vectors.iter_mut().take(total) {
-        unsafe { dc_flush_range(entry.data.cast_const(), entry.len as usize) };
-        entry.data =
-            raw_contract::request_address(entry.data as usize, entry.len as usize) as *mut c_void;
+        unsafe { prepare_validated_ioctlv_entry(entry) };
     }
     let result = with_request(|req| {
         req.cmd = IOS_IOCTLV;
@@ -2181,6 +2174,17 @@ unsafe fn ppc_isync() {
 
 #[cfg(not(target_arch = "powerpc"))]
 unsafe fn ppc_isync() {}
+
+/// Prepare one vector for IOS after the caller validates the complete vector list.
+///
+/// # Safety
+/// Any nonempty entry must describe a valid CPU-side DMA buffer.
+#[inline(always)]
+unsafe fn prepare_validated_ioctlv_entry(entry: &mut Ioctlv) {
+    unsafe { dc_flush_range(entry.data.cast_const(), entry.len as usize) };
+    entry.data =
+        raw_contract::request_address(entry.data as usize, entry.len as usize) as *mut c_void;
+}
 
 unsafe fn dc_flush_range(startaddress: *const c_void, len: usize) {
     if startaddress.is_null() || len == 0 {
