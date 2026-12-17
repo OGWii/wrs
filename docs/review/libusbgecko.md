@@ -239,8 +239,12 @@ The HID descriptor DOL now also checks that conversion leaves an incomplete trai
 
 The console-only path does not wait for the EXI lock or retry FIFO
 backpressure. It uses bounded immediate register transactions without
-passing a caller pointer to EXI state. Other public Gecko transport
-APIs retain their prior blocking and retry contracts. The focused
+passing a caller pointer to EXI state. On a timeout it does not toggle
+chip select or reset the controller: new acquisitions refuse a quarantined
+port until the previous owner has released it and TSTART is clear. Blocking
+Gecko and EXI acquisition do not sleep on a quarantined port. Upon
+quarantined unlock the existing queue is drained for that port, while
+ordinary unlock still wakes only one waiter. The focused
 Gecko console probe passed against Dolphin's emulated slot B, including
 busy EXI rejection. See the [console review](libvideo.md). Timeouts
 on physical EXI hardware remain untested.

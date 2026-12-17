@@ -38,7 +38,13 @@ impl GeckoLock {
             let result = lock_or_sleep(
                 queue,
                 |callback| unsafe { exi::lock(channel, exi::EXI_DEVICE_0, callback) != 0 },
-                lwp::queue_sleep,
+                |queue| {
+                    if exi::bounded_exchange_needs_recovery(channel) {
+                        -1
+                    } else {
+                        lwp::queue_sleep(queue)
+                    }
+                },
             );
             lwp::critical_exit(irq);
             result
@@ -449,15 +455,19 @@ fn select_bounded<T>(channel: i32, speed: i32, operation: impl FnOnce() -> Optio
 
 fn bounded_command(channel: i32, command: u16) -> Option<u16> {
     select_bounded(channel, exi::EXI_SPEED32MHZ, || {
-        exi::immediate_word_bounded(channel, u32::from(command) << 16, 2, exi::EXI_READWRITE)
+        // SAFETY: this call is inside the owned lock and selected device scope.
+        unsafe { exi::immediate_word_bounded(channel, u32::from(command) << 16, 2, exi::EXI_READWRITE) }
             .map(|word| (word >> 16) as u16)
     })
 }
 
 fn console_gecko_present_locked(channel: i32) -> bool {
     let id = select_bounded(channel, exi::EXI_SPEED1MHZ, || {
-        exi::immediate_word_bounded(channel, 0, 2, exi::EXI_WRITE)?;
-        exi::immediate_word_bounded(channel, 0, 4, exi::EXI_READ)
+        // SAFETY: this call is inside the owned lock and selected device scope.
+        unsafe {
+            exi::immediate_word_bounded(channel, 0, 2, exi::EXI_WRITE)?;
+            exi::immediate_word_bounded(channel, 0, 4, exi::EXI_READ)
+        }
     });
     is_gecko_alive_for_id(id, |word| {
         let Some(reply) = bounded_command(channel, *word) else {

@@ -5,6 +5,8 @@ compile_error!(
     "This crate targets Wii/GameCube PowerPC only. Use the powerpc-nintendo-none target."
 );
 
+mod bounded_recovery;
+
 use core::ffi::c_void;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -104,6 +106,7 @@ struct ExiBus {
     probe_since: u64,
     selected_dev: i32,
     selected_frq: i32,
+    abandoned_bounded_selection: bool,
 }
 
 impl ExiBus {
@@ -121,6 +124,7 @@ impl ExiBus {
             probe_since: 0,
             selected_dev: -1,
             selected_frq: EXI_SPEED1MHZ,
+            abandoned_bounded_selection: false,
         }
     }
 }
@@ -640,6 +644,34 @@ pub fn get_state(chn: i32) -> i32 {
     bus_mut(chn).map_or(0, |bus| bus.flags as i32)
 }
 
+fn exi_hardware_active(chn: i32) -> bool {
+    unsafe { read(chn as usize * 5 + 3) & 1 != 0 }
+}
+
+/// A timed-out immediate transfer still owns the hardware until TSTART clears.
+/// Callers must not queue indefinitely for an unlock while this is true.
+pub fn bounded_exchange_needs_recovery(chn: i32) -> bool {
+    if !chan_valid(chn) {
+        return false;
+    }
+    let _guard = EXI_LOCK.lock();
+    let bus = unsafe { &EXI_BUS[chn as usize] };
+    bus.abandoned_bounded_selection
+}
+
+fn clear_selection_locked(chn: i32, bus: &mut ExiBus) -> i32 {
+    let selected_dev = bus.selected_dev;
+    bus.flags &= !EXI_FLAG_SELECT;
+    bus.selected_dev = -1;
+    let register = chn as usize * 5;
+    unsafe { write(register, read(register) & 0x405) };
+    #[cfg(target_arch = "powerpc")]
+    if bus.attached {
+        unmask_attached_external_interrupt(chn as usize);
+    }
+    selected_dev
+}
+
 pub fn lock(chn: i32, dev: i32, unlock_cb: ExiCallback) -> i32 {
     if !exi_runtime_enabled() {
         let _ = (chn, dev, unlock_cb);
@@ -650,6 +682,21 @@ pub fn lock(chn: i32, dev: i32, unlock_cb: ExiCallback) -> i32 {
     }
     let _guard = EXI_LOCK.lock();
     let bus = unsafe { &mut EXI_BUS[chn as usize] };
+    if bus.abandoned_bounded_selection {
+        use bounded_recovery::Acquisition;
+        match bounded_recovery::before_acquire(
+            true,
+            bus.flags & EXI_FLAG_LOCKED != 0,
+            exi_hardware_active(chn),
+        ) {
+            Acquisition::WaitForHardware => return 0,
+            Acquisition::RetireSelection => {
+                clear_selection_locked(chn, bus);
+                bus.abandoned_bounded_selection = false;
+            }
+            Acquisition::Ready => {}
+        }
+    }
     if bus.flags & EXI_FLAG_LOCKED != 0 {
         if let Some(callback) = unlock_cb {
             // C keeps one shared pool of 32 queued lock callbacks. Each
@@ -737,7 +784,7 @@ pub fn lock_sync(chn: i32, dev: i32) -> i32 {
     if lock(chn, dev, None) != 0 {
         return 1;
     }
-    if in_exception() {
+    if in_exception() || bounded_exchange_needs_recovery(chn) {
         return 0;
     }
 
@@ -746,7 +793,7 @@ pub fn lock_sync(chn: i32, dev: i32) -> i32 {
     };
     let irq_state = lwp::critical_enter();
     while lock(chn, dev, Some(lock_sync_callback)) == 0 {
-        if lwp::queue_sleep(queue) != lwp::LWP_SUCCESSFUL {
+        if bounded_exchange_needs_recovery(chn) || lwp::queue_sleep(queue) != lwp::LWP_SUCCESSFUL {
             lwp::critical_exit(irq_state);
             return 0;
         }
@@ -764,7 +811,7 @@ pub fn unlock(chn: i32) -> i32 {
         return 0;
     }
     let guard = EXI_LOCK.lock();
-    let callback = {
+    let callbacks = {
         let bus = unsafe { &mut EXI_BUS[chn as usize] };
         if bus.flags & EXI_FLAG_LOCKED == 0 {
             return 0;
@@ -774,26 +821,33 @@ pub fn unlock(chn: i32) -> i32 {
         #[cfg(target_arch = "powerpc")]
         refresh_exi_interrupt(chn as usize, bus);
         let slots = unsafe { &mut *core::ptr::addr_of_mut!(EXI_QUEUED_UNLOCKS) };
-        let next = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| slot.channel == chn && slot.callback.is_some())
-            .min_by_key(|(_, slot)| slot.order)
-            .map(|(index, _)| index);
-        next.map(|index| {
-            let queued = slots[index];
-            slots[index] = QueuedUnlock::EMPTY;
-            (queued.device, queued.callback)
-        })
+        bounded_recovery::collect_unlocks::<_, EXI_LOCK_DEVS>(
+            bus.abandoned_bounded_selection,
+            QueuedUnlock::EMPTY,
+            || {
+                let (index, queued) = slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, slot)| slot.channel == chn && slot.callback.is_some())
+                    .min_by_key(|(_, slot)| slot.order)?;
+                let queued = *queued;
+                slots[index] = QueuedUnlock::EMPTY;
+                Some(queued)
+            },
+        )
     };
 
-    if let Some((queued_dev, Some(cb))) = callback {
-        // C releases its queue bookkeeping before the callback, but keeps external
-        // interrupts disabled until the callback returns. Release only the Rust
-        // software lock here so callbacks may call back into EXI without deadlock.
+    if callbacks[0].callback.is_some() {
+        // Keep the existing IRQ state through callbacks, but drop the Rust
+        // lock so a callback can call EXI. A quarantined port notifies every
+        // old waiter; otherwise one waiter might sleep without a future unlock.
         let interrupt_state = guard.release_lock_keep_interrupts();
         unsafe {
-            cb(chn, queued_dev);
+            for queued in callbacks {
+                if let Some(cb) = queued.callback {
+                    cb(chn, queued.device);
+                }
+            }
             unlock_by_msr(interrupt_state);
         }
     }
@@ -924,7 +978,7 @@ pub fn select(chn: i32, dev: i32, frq: i32) -> i32 {
     }
     let _guard = EXI_LOCK.lock();
     let bus = unsafe { &mut EXI_BUS[chn as usize] };
-    if bus.flags & EXI_FLAG_SELECT != 0 || !can_select(chn, dev, bus) {
+    if exi_hardware_active(chn) || bus.flags & EXI_FLAG_SELECT != 0 || !can_select(chn, dev, bus) {
         return 0;
     }
     if chn != EXI_CHANNEL_2
@@ -964,6 +1018,9 @@ pub fn select_sd(chn: i32, dev: i32, frq: i32) -> i32 {
     // get_id acquires the same lock while it selects and reads the device.
     if select_sd_needs_id_check(chn, dev, {
         let _guard = EXI_LOCK.lock();
+        if exi_hardware_active(chn) {
+            return 0;
+        }
         unsafe { EXI_BUS[chn as usize].attached }
     }) {
         let mut id = 0;
@@ -973,7 +1030,7 @@ pub fn select_sd(chn: i32, dev: i32, frq: i32) -> i32 {
     }
     let _guard = EXI_LOCK.lock();
     let bus = unsafe { &mut EXI_BUS[chn as usize] };
-    if bus.flags & EXI_FLAG_SELECT != 0 {
+    if exi_hardware_active(chn) || bus.flags & EXI_FLAG_SELECT != 0 {
         return 0;
     }
     if chn != EXI_CHANNEL_2 {
@@ -1008,20 +1065,11 @@ pub fn deselect(chn: i32) -> i32 {
     }
     let _guard = EXI_LOCK.lock();
     let bus = unsafe { &mut EXI_BUS[chn as usize] };
-    if bus.flags & EXI_FLAG_SELECT == 0 {
+    if bus.flags & EXI_FLAG_SELECT == 0 || exi_hardware_active(chn) {
         return 0;
     }
-    let selected_dev = bus.selected_dev;
-    bus.flags &= !EXI_FLAG_SELECT;
-    bus.selected_dev = -1;
-    unsafe {
-        let val = read((chn as usize) * 5);
-        write((chn as usize) * 5, val & 0x405);
-    }
-    #[cfg(target_arch = "powerpc")]
-    if bus.attached {
-        unmask_attached_external_interrupt(chn as usize);
-    }
+    bus.abandoned_bounded_selection = false;
+    let selected_dev = clear_selection_locked(chn, bus);
     // BUG FIX: C probes device 0 after it deselects it and reports failure if
     // the presence check fails. Invalidate the cached ID on removal as well.
     if chn != EXI_CHANNEL_2 && selected_dev == EXI_DEVICE_0 {
@@ -1035,12 +1083,17 @@ pub fn deselect(chn: i32) -> i32 {
 /// Input and output words are left-aligned as in the hardware data register.
 /// The caller owns the channel lock and selection. A timeout leaves no
 /// software transfer pending, and subsequent calls refuse a busy register.
-pub fn immediate_word_bounded(channel: i32, data: u32, length: u32, mode: u32) -> Option<u32> {
+///
+/// # Safety
+/// The caller must exclusively own the EXI channel lock and active selection
+/// through this operation and must check the result before issuing more I/O.
+/// On timeout, call deselect and unlock; do not forcibly reset the controller.
+pub unsafe fn immediate_word_bounded(channel: i32, data: u32, length: u32, mode: u32) -> Option<u32> {
     if !chan_valid(channel) || !(1..=4).contains(&length) || mode > EXI_READWRITE {
         return None;
     }
     let _guard = EXI_LOCK.lock();
-    let bus = unsafe { &EXI_BUS[channel as usize] };
+    let bus = unsafe { &mut EXI_BUS[channel as usize] };
     if bus.selected_dev != bus.lockeddev
         || bus.flags & (EXI_FLAG_SELECT | EXI_FLAG_LOCKED) != (EXI_FLAG_SELECT | EXI_FLAG_LOCKED)
         || bus.flags & (EXI_FLAG_IMM | EXI_FLAG_DMA) != 0
@@ -1073,6 +1126,10 @@ pub fn immediate_word_bounded(channel: i32, data: u32, length: u32, mode: u32) -
             core::hint::spin_loop();
         }
     }
+    // Do not deassert CS while the peripheral still owns this transfer.
+    // The owning caller can ask to deselect; if still busy, the next
+    // acquisition retires this selection after hardware reports idle.
+    bus.abandoned_bounded_selection = true;
     None
 }
 

@@ -25,6 +25,7 @@ ogc-sys = { path = "../../abi/ogc-sys" }
 wpad-sys = { path = "../../services/wpad-sys" }
 ogc-usbgecko = { path = "../../services/ogc-usbgecko" }
 ogc-wiilaunch = { path = "../ogc-wiilaunch" }
+ogc-video = { path = "../../hardware/ogc-video" }
 ogc-video-sys = { path = "../../hardware/ogc-video-sys" }
 
 [target.'cfg(ogc_dev)'.dependencies]

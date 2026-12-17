@@ -908,7 +908,6 @@ static mut GECKO_DEVOPTAB: ogc_sysbase::Devoptab =
 struct GeckoConsoleRoute {
     channel: i32,
     safe: bool,
-    screen: fn(&[u8]) -> Result<usize, i32>,
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -922,11 +921,7 @@ static GECKO_OUTPUT_BUSY: AtomicBool = AtomicBool::new(false);
 /// check disables the mirror. Disabling restores the saved stdio devices
 /// only where this mirror still owns the stream.
 #[cfg(target_arch = "powerpc")]
-pub fn sys_console_enable_gecko(
-    channel: i32,
-    safe: bool,
-    screen: fn(&[u8]) -> Result<usize, i32>,
-) -> bool {
+pub fn sys_console_enable_gecko(channel: i32, safe: bool) -> bool {
     let active = matches!(channel, 0 | 1) && ogc_usbgecko::try_probe_console_gecko(channel);
     let state = irq::irq_disable();
     // SAFETY: This single CPU serializes all route changes and snapshots
@@ -946,11 +941,7 @@ pub fn sys_console_enable_gecko(
                 entry.write(GECKO_PREVIOUS_STREAMS[stream - 1]);
             }
         }
-        GECKO_CONSOLE_ROUTE = active.then_some(GeckoConsoleRoute {
-            channel,
-            safe,
-            screen,
-        });
+        GECKO_CONSOLE_ROUTE = active.then_some(GeckoConsoleRoute { channel, safe });
     }
     irq::irq_restore(state);
     active || channel == -1
@@ -992,10 +983,7 @@ unsafe extern "C" fn gecko_devoptab_write(
     // No video state is borrowed during EXI output. In Gecko-only mode
     // return the bytes actually accepted, not an apparent screen failure.
     let sent = ogc_usbgecko::try_write_console_gecko(route.channel, data, route.safe);
-    let state = irq::irq_disable();
-    let screen = (route.screen)(data);
-    irq::irq_restore(state);
-    if let Ok(count) = screen {
+    if let Ok(count) = ogc_video::console_write_initialized(data) {
         return count as isize;
     }
     if sent != 0 {

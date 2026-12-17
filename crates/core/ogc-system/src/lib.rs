@@ -586,7 +586,7 @@ pub fn stdio_report(use_stdout: bool) {
 /// still receives the data. Safe mode checks FIFO space before each byte.
 #[cfg(target_arch = "powerpc")]
 pub fn console_enable_gecko(channel: i32, safe: bool) -> bool {
-    sys::sys_console_enable_gecko(channel, safe, ogc_video::console_write_initialized)
+    sys::sys_console_enable_gecko(channel, safe)
 }
 
 pub fn stdio_report_uses_stdout() -> bool {

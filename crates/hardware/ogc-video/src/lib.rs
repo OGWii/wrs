@@ -1051,13 +1051,17 @@ pub unsafe fn console_init_framebuffer(
     }
 }
 
-/// Writes only after the selected console has an initialized framebuffer.
+/// Writes to an initialized framebuffer without invoking a custom renderer.
 pub fn console_write_initialized(bytes: &[u8]) -> Result<usize, i32> {
+    // The selected console and parser are shared on one CPU. There can be
+    // no user-supplied renderer while this optional mirror sink masks IRQs.
+    #[cfg(target_arch = "powerpc")]
+    let _guard = ogc_sys::InterruptGuard::new();
     unsafe {
-        if !CURRENT_CONSOLE_PTR
-            .as_ref()
-            .is_some_and(|console| console.console_initialised && !console.destbuffer.is_null())
-        {
+        if !CURRENT_CONSOLE_PTR.as_ref().is_some_and(|console| {
+            console.console_initialised && !console.destbuffer.is_null()
+                && console.print_char.is_none()
+        }) {
             return Err(-1);
         }
         console_write_inner(bytes)

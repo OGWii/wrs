@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ogc-sys = { path = "../../abi/ogc-sys" }
 ogc-video-sys = { path = "../ogc-video-sys" }
 
 [lib]

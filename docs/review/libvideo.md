@@ -162,10 +162,16 @@ to a replacement device without a new positive identity check. Safe
 mode checks FIFO space and a full FIFO ends the write without a retry
 wait. The transport does not sleep for a locked bus. Value-only immediate
 EXI exchanges retain no caller pointer, and have both time and read
-limits. Pure console rendering runs after release of the EXI bus.
+limits. Fixed framebuffer rendering runs after release of the EXI bus. It
+only uses the built-in renderer; a custom print callback is not invoked
+inside this mirror’s IRQ-protected framebuffer write.
 
 The baseline has no enabling API or Gecko console route. The focused
 Wii-mode PowerPC DOL uses Dolphin's emulated Gecko in slot B. It verifies
 both streams and both safe options, including exact local capture bytes,
 screen mirroring, busy bus, invalid channel, disable and preservation of
-a newer UART route. No physical Gecko or fault-case recovery test was run.
+a newer UART route. The isolated acquisition-policy unit test checks that
+timed-out selection retirement requires idle hardware and release by the
+previous software owner, and the bounded queue-policy test confirms
+that timeout release notifies all old waiters instead of the normal one.
+No physical Gecko or stuck MMIO test was run.
