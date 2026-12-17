@@ -11,11 +11,13 @@ Run `cargo xtask audit-hardware-register` to check the register schema,
 status values, evidence paths, and run/build identities. `cargo xtask verify`
 and `cargo xtask verify-complete` include this audit.
 
-## Physical Wii results on 2026-12-16
+## Register totals
 
-The register contains 58 groups: 19 passed, 38 not fully tested, and one
-skipped (USB Gecko unavailable). Group counts are not public API coverage
-counts. A row may remain open even when its linked evidence proves a subset.
+The register contains 60 groups: 20 passed, 39 not tested, and one skipped
+(USB Gecko unavailable). Group counts are not public API coverage counts.
+A row may remain open even when its linked evidence proves a subset.
+
+## Physical Wii results on 2026-12-16
 
 | Hardware check | Result | Scope |
 | --- | ---: | --- |
