@@ -700,7 +700,8 @@ unsafe extern "C" fn iso_diropen(
         return core::ptr::null_mut();
     }
     let Some(entries) = directory_entries(mount, &entry) else {
-        unsafe { set_errno(r, sysbase::EIO) };
+        // C reports a directory load failure as part of the path lookup.
+        unsafe { set_errno(r, sysbase::ENOENT) };
         return core::ptr::null_mut();
     };
     let state_ptr = unsafe { (*dir_iter).dir_struct };
