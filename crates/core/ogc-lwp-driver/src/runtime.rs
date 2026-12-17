@@ -541,6 +541,12 @@ struct TimerState {
 struct TimerNode {
     timer: TimerState,
     next: *mut TimerNode,
+    reserved: bool,
+}
+
+struct AlarmTimer {
+    node: TimerNode,
+    next: *mut AlarmTimer,
 }
 
 #[derive(Copy, Clone)]
@@ -570,6 +576,7 @@ static mut MUTEXES: [MutexState; MAX_MUTEXES] = [MutexState::empty(); MAX_MUTEXE
 static mut CONDS: [CondState; MAX_CONDS] = [CondState::empty(); MAX_CONDS];
 static mut SEMAPHORES: [SemaphoreState; MAX_SEMAPHORES] = [SemaphoreState::empty(); MAX_SEMAPHORES];
 static mut MESSAGE_QUEUE_HEAD: *mut MessageQueueState = ptr::null_mut();
+static mut ALARM_HEAD: *mut AlarmTimer = ptr::null_mut();
 static mut TIMER_HEAD: *mut TimerNode = ptr::null_mut();
 static mut TIMER_FREE_HEAD: *mut TimerNode = ptr::null_mut();
 static TIMESLICE_EXPIRED: AtomicBool = AtomicBool::new(false);
@@ -1488,7 +1495,7 @@ unsafe fn process_timeouts_locked(now: u64, run_timer_callbacks: bool) {
                         (callback, keyed_callback, key, arg, false)
                     }
                 };
-                if free_node {
+                if free_node && !(*earliest).reserved {
                     recycle_timer_node(earliest);
                 }
                 if let Some(callback) = keyed_callback {
@@ -3820,7 +3827,7 @@ unsafe fn timer_start_inner(
     unsafe {
         let mut current = TIMER_HEAD;
         while !current.is_null() {
-            if (*current).timer.key == key {
+            if !(*current).reserved && (*current).timer.key == key {
                 let order = next_timer_order_locked();
                 (*current).timer = TimerState {
                     key,
@@ -3862,7 +3869,7 @@ unsafe fn timer_start_inner(
     unsafe {
         let mut current = TIMER_HEAD;
         while !current.is_null() {
-            if (*current).timer.key == key {
+            if !(*current).reserved && (*current).timer.key == key {
                 let order = next_timer_order_locked();
                 (*current).timer = TimerState {
                     key,
@@ -3891,12 +3898,132 @@ unsafe fn timer_start_inner(
                 period,
             },
             next: TIMER_HEAD,
+            reserved: false,
         });
         TIMER_HEAD = node;
         reschedule_decrementer_locked(arch::read_timebase());
     }
     arch::restore_interrupts(irq);
     LWP_SUCCESSFUL
+}
+
+/// Allocate the complete alarm, including its scheduler node.
+pub fn alarm_create() -> usize {
+    ensure_initialized();
+    let alarm = unsafe { workspace_alloc(core::mem::size_of::<AlarmTimer>()) }.cast::<AlarmTimer>();
+    if alarm.is_null() {
+        return 0;
+    }
+    let irq = arch::disable_interrupts();
+    unsafe {
+        alarm.write(AlarmTimer {
+            node: TimerNode {
+                timer: TimerState {
+                    key: alarm as usize,
+                    order: 0,
+                    callback: None,
+                    keyed_callback: None,
+                    arg: ptr::null_mut(),
+                    deadline: 0,
+                    period: 0,
+                },
+                next: ptr::null_mut(),
+                reserved: true,
+            },
+            next: ALARM_HEAD,
+        });
+        ALARM_HEAD = alarm;
+    }
+    arch::restore_interrupts(irq);
+    alarm as usize
+}
+
+// Return the owning link, so removal never dereferences a caller-supplied address.
+unsafe fn alarm_link_locked(key: usize) -> *mut *mut AlarmTimer {
+    unsafe {
+        let mut link = core::ptr::addr_of_mut!(ALARM_HEAD);
+        while !(*link).is_null() && *link as usize != key {
+            link = core::ptr::addr_of_mut!((**link).next);
+        }
+        link
+    }
+}
+
+unsafe fn unlink_alarm_node_locked(node: *mut TimerNode) {
+    unsafe {
+        let mut link = core::ptr::addr_of_mut!(TIMER_HEAD);
+        while !(*link).is_null() {
+            if *link == node {
+                *link = (*node).next;
+                break;
+            }
+            link = core::ptr::addr_of_mut!((**link).next);
+        }
+    }
+}
+
+/// Arm an existing alarm without allocating scheduler storage.
+///
+/// # Safety
+/// The caller owns the callback contract, including the lifetime of its argument.
+pub unsafe fn alarm_arm(
+    key: usize,
+    callback: KeyedTimerCallback,
+    arg: *mut c_void,
+    delay: u64,
+    period: u64,
+) -> i32 {
+    if callback.is_none() {
+        return LWP_CLOSED;
+    }
+    let irq = arch::disable_interrupts();
+    let result = unsafe {
+        let alarm = *alarm_link_locked(key);
+        if alarm.is_null() {
+            LWP_CLOSED
+        } else {
+            let node = core::ptr::addr_of_mut!((*alarm).node);
+            unlink_alarm_node_locked(node);
+            (*node).timer = TimerState {
+                key,
+                order: next_timer_order_locked(),
+                callback: None,
+                keyed_callback: callback,
+                arg,
+                deadline: arch::read_timebase().wrapping_add(delay),
+                period,
+            };
+            (*node).next = TIMER_HEAD;
+            TIMER_HEAD = node;
+            reschedule_decrementer_locked(arch::read_timebase());
+            LWP_SUCCESSFUL
+        }
+    };
+    arch::restore_interrupts(irq);
+    result
+}
+
+/// Disarm an alarm, optionally releasing its reserved storage.
+pub fn alarm_disarm(key: usize, remove: bool) -> i32 {
+    let irq = arch::disable_interrupts();
+    let result = unsafe {
+        let link = alarm_link_locked(key);
+        let alarm = *link;
+        if alarm.is_null() {
+            LWP_CLOSED
+        } else {
+            unlink_alarm_node_locked(core::ptr::addr_of_mut!((*alarm).node));
+            reschedule_decrementer_locked(arch::read_timebase());
+            if remove {
+                *link = (*alarm).next;
+                // Dispatch copies all callback fields and never reads its node afterward.
+                workspace_free(alarm.cast(), core::mem::size_of::<AlarmTimer>());
+            }
+            LWP_SUCCESSFUL
+        }
+    };
+    arch::restore_interrupts(irq);
+    result
 }
 
 fn timer_due(now: u64, deadline: u64) -> bool {
@@ -3925,7 +4052,7 @@ pub fn timer_cancel(key: usize) {
         let mut link = core::ptr::addr_of_mut!(TIMER_HEAD);
         let mut removed = ptr::null_mut();
         while !(*link).is_null() {
-            if (**link).timer.key == key {
+            if !(**link).reserved && (**link).timer.key == key {
                 removed = *link;
                 *link = (*removed).next;
                 break;

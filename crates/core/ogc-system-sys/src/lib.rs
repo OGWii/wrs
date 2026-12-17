@@ -3324,19 +3324,14 @@ pub unsafe fn sys_create_alarm(_thealarm: *mut SysWd) -> i32 {
     if _thealarm.is_null() {
         return -1;
     }
-    const LWP_ALARM_STORAGE_SIZE: usize = 32;
-    unsafe {
-        let alarm = allocate_lwp_workspace(LWP_ALARM_STORAGE_SIZE);
-        if alarm.is_null() {
-            return -1;
-        }
-        write_bytes(alarm, 0, LWP_ALARM_STORAGE_SIZE);
-        SYS_ALARM_CREATE_CALLED.store(true, Ordering::Release);
-        let alarm_id = alarm as usize as SysWd;
-        SYS_ALARM_LAST_ID.store(alarm_id, Ordering::Release);
-        *_thealarm = alarm_id;
-        0
+    let alarm_id = ogc_lwp_driver::alarm_create() as SysWd;
+    if alarm_id == 0 {
+        return -1;
     }
+    SYS_ALARM_CREATE_CALLED.store(true, Ordering::Release);
+    SYS_ALARM_LAST_ID.store(alarm_id, Ordering::Release);
+    unsafe { *_thealarm = alarm_id };
+    0
 }
 
 fn alarm_timespec_to_ticks(timespec: TimeSpec, ticks_per_second: u64) -> u64 {
@@ -3373,7 +3368,7 @@ pub unsafe fn sys_set_alarm(
     let ticks_per_second = unsafe { alarm_ticks_per_second() };
     let ticks = alarm_timespec_to_ticks(unsafe { *_tp }, ticks_per_second);
     let interrupt_state = unsafe { sram_disable_interrupts() };
-    let result = unsafe { lwp::timer_start_with_key(_thealarm as usize, _cb, _cbarg, ticks, 0) };
+    let result = unsafe { ogc_lwp_driver::alarm_arm(_thealarm as usize, _cb, _cbarg, ticks, 0) };
     unsafe { sram_restore_interrupts(interrupt_state) };
     SYS_ALARM_CALLBACK.store(_cb.map_or(0, |func| func as usize), Ordering::Release);
     SYS_ALARM_LAST_ID.store(_thealarm, Ordering::Release);
@@ -3402,7 +3397,7 @@ pub unsafe fn sys_set_periodic_alarm(
     let period = alarm_timespec_to_ticks(unsafe { *_tp_period }, ticks_per_second);
     let interrupt_state = unsafe { sram_disable_interrupts() };
     let result =
-        unsafe { lwp::timer_start_with_key(_thealarm as usize, _cb, _cbarg, start, period) };
+        unsafe { ogc_lwp_driver::alarm_arm(_thealarm as usize, _cb, _cbarg, start, period) };
     unsafe { sram_restore_interrupts(interrupt_state) };
     SYS_ALARM_PERIODIC_CALLBACK.store(_cb.map_or(0, |func| func as usize), Ordering::Release);
     SYS_ALARM_LAST_ID.store(_thealarm, Ordering::Release);
@@ -3420,8 +3415,10 @@ pub unsafe fn sys_remove_alarm(_thealarm: SysWd) -> i32 {
     if _thealarm == 0 {
         return -1;
     }
-    lwp::timer_cancel(_thealarm as usize);
-    unsafe { free_lwp_workspace(_thealarm as usize as *mut u8, 32) };
+    let result = ogc_lwp_driver::alarm_disarm(_thealarm as usize, true);
+    if result != 0 {
+        return result;
+    }
     SYS_ALARM_REMOVE_CALLED.store(true, Ordering::Release);
     SYS_ALARM_LAST_ID.store(_thealarm, Ordering::Release);
     0
@@ -3438,7 +3435,10 @@ pub unsafe fn sys_cancel_alarm(_thealarm: SysWd) -> i32 {
     if _thealarm == 0 {
         return -1;
     }
-    lwp::timer_cancel(_thealarm as usize);
+    let result = ogc_lwp_driver::alarm_disarm(_thealarm as usize, false);
+    if result != 0 {
+        return result;
+    }
     SYS_ALARM_CANCEL_CALLED.store(true, Ordering::Release);
     SYS_ALARM_LAST_ID.store(_thealarm, Ordering::Release);
     0
