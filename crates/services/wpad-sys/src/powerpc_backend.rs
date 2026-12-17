@@ -313,6 +313,7 @@ enum PendingReadKind {
     InitialExpansionId,
     WiiRemoteCalibration,
     ExpansionCalibration,
+    UserRead,
 }
 
 fn complete_initial_expansion_id(
@@ -366,6 +367,9 @@ struct ControllerSlot {
     attachment_present: bool,
     ir_enabled: bool,
     reporting_configured: bool,
+    user_read_result: Option<Result<usize, u8>>,
+    user_write_pending: bool,
+    user_write_result: Option<Result<(), u8>>,
 }
 
 #[derive(Copy, Clone)]
@@ -429,6 +433,9 @@ impl ControllerSlot {
             attachment_present: false,
             ir_enabled: false,
             reporting_configured: false,
+            user_read_result: None,
+            user_write_pending: false,
+            user_write_result: None,
         }
     }
 
@@ -635,6 +642,9 @@ fn abort_wii_command_queue(slot_idx: usize) -> bool {
         }
         slot.command_queue.clear();
         slot.pending_read = PendingReadKind::None;
+        slot.user_read_result = None;
+        slot.user_write_pending = false;
+        slot.user_write_result = None;
         slot.expansion_handshake_active = false;
         slot.expansion_setup.complete();
         if !slot.initial_handshake.is_complete() {
@@ -689,6 +699,15 @@ fn complete_wii_ack(slot_idx: usize, ack: wiiuse_rs::AckReport) -> bool {
         }) => {
             if failed && completed.tag() == CommandTag::SpeakerSetup {
                 clear_stream(slot_idx);
+            }
+            if completed.command() == 0x16 && completed.tag() == CommandTag::General {
+                let _ = with_slot_mut(slot_idx, |slot| {
+                    if slot.user_write_pending {
+                        slot.user_write_pending = false;
+                        slot.user_write_result =
+                            Some(if failed { Err(ack.status) } else { Ok(()) });
+                    }
+                });
             }
             let action = if matches!(
                 completed.tag(),
@@ -1735,7 +1754,9 @@ fn handle_wii_status_report(slot_idx: usize, report: &[u8]) -> bool {
         if !status.attachment && handshake_complete {
             slot.expansion_handshake_active = false;
             slot.expansion_setup.complete();
-            slot.pending_read = PendingReadKind::None;
+            if !matches!(pending_read, PendingReadKind::UserRead) {
+                slot.pending_read = PendingReadKind::None;
+            }
             WPAD_DATA_STATE[chan].exp.type_ = WPAD_EXP_NONE as i32;
             WPAD_DATA_STATE[chan].data_present &= !WPAD_DATA_EXPANSION;
         }
@@ -1809,6 +1830,9 @@ fn handle_wii_read_report(slot_idx: usize, report: &[u8]) -> bool {
             );
             let reset = with_slot_mut(slot_idx, |slot| {
                 slot.pending_read = PendingReadKind::None;
+                if matches!(pending, PendingReadKind::UserRead) {
+                    slot.user_read_result = Some(Err(0xff));
+                }
                 slot.expansion_handshake_active = false;
                 slot.expansion_setup.complete();
                 if retry_status {
@@ -1894,6 +1918,9 @@ fn handle_wii_read_report(slot_idx: usize, report: &[u8]) -> bool {
                             slot.expansion_setup.complete();
                         }
                     }
+                    PendingReadKind::UserRead => {
+                        slot.user_read_result = Some(Ok(slot.read.received()));
+                    }
                     PendingReadKind::None => {}
                 }
                 if pending != PendingReadKind::ExpansionCalibration || !retry_expansion_calibration
@@ -1937,7 +1964,7 @@ fn handle_wii_read_report(slot_idx: usize, report: &[u8]) -> bool {
                         true
                     }
                 }
-                PendingReadKind::None => true,
+                PendingReadKind::UserRead | PendingReadKind::None => true,
             };
             let completed = complete_wii_response(slot_idx, WM_CMD_READ_DATA);
             followup && completed
@@ -2640,6 +2667,9 @@ pub(crate) fn disconnect(chan: i32) -> i32 {
 }
 
 pub(crate) fn scan_pads() -> i32 {
+    let Some(_consumer) = EventConsumer::acquire() else {
+        return WPAD_ERR_NOT_READY as i32;
+    };
     bluetooth_poll_mark("WPAD adapter service state check starting");
     let host_available = BT_HOST_READY.load(Ordering::Acquire);
     bluetooth_poll_mark("WPAD adapter service state check completed");
@@ -2697,6 +2727,218 @@ pub(crate) fn scan_pads() -> i32 {
     } else {
         event_error.unwrap_or(result)
     }
+}
+
+// Limit transfers to the two RFLiCtrlBuffer copies. Higher address bits
+// can select other functions, including rumble, instead of EEPROM bytes.
+const EEPROM_START: u32 = 0x0fca;
+const EEPROM_END: u32 = EEPROM_START + 2 * 0x2f0;
+const EEPROM_READ_CHUNK: usize = 224;
+const EEPROM_WRITE_CHUNK: usize = 8;
+
+fn validate_eeprom_request(chan: i32, addr: u32, len: usize) -> Result<usize, i32> {
+    if !(0..=3).contains(&chan) {
+        return Err(WPAD_ERR_BAD_CHANNEL as i32);
+    }
+    if !(EEPROM_START..EEPROM_END).contains(&addr) || len == 0 || len > (EEPROM_END - addr) as usize
+    {
+        return Err(WPAD_ERR_BADVALUE as i32);
+    }
+    Ok(chan as usize)
+}
+
+// Keep a single owner from peek to retirement. Never hold a critical
+// section while sleeping or waiting for a report.
+static EVENT_CONSUMER_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct EventConsumer;
+
+impl EventConsumer {
+    fn acquire() -> Option<Self> {
+        EVENT_CONSUMER_BUSY
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for EventConsumer {
+    fn drop(&mut self) {
+        EVENT_CONSUMER_BUSY.store(false, Ordering::Release);
+    }
+}
+
+// Handle only reports from this controller. Never scan all pads, save
+// registrations, or pop another controller's input to reach our reply.
+// The caller must run its regular WPAD scan before it retries a busy FIFO.
+fn poll_eeprom(slot_idx: usize) -> Result<(), i32> {
+    ipc_poll();
+    let event = with_host(|host| {
+        if !host.has_link(slot_idx) {
+            return Err(WPAD_ERR_NO_CONTROLLER as i32);
+        }
+        match host.peek_event() {
+            None => Ok(None),
+            Some(bt::HidEvent::Report { slot, .. }) if slot == slot_idx => {
+                host.next_event().map(Some).ok_or(WPAD_ERR_TRANSFER as i32)
+            }
+            Some(_) => Err(WPAD_ERR_NOT_READY as i32),
+        }
+    })
+    .ok_or(WPAD_ERR_NOT_READY as i32)??;
+    if let Some(bt::HidEvent::Report { data, .. }) = event {
+        let _guard = ServiceGuard(lwp::critical_enter());
+        if !handle_wii_remote_report(slot_idx, &data) {
+            return Err(WPAD_ERR_TRANSFER as i32);
+        }
+    }
+    Ok(())
+}
+
+fn eeprom_ready(slot_idx: usize) -> Result<(), i32> {
+    let status = probe_status(
+        WPAD_GLOBAL_STATUS.load(Ordering::Acquire),
+        WPAD_CONNECTED[slot_idx].load(Ordering::Acquire),
+        with_slot(slot_idx, |slot| slot.initial_handshake.is_complete()).unwrap_or(false),
+    );
+    if status != WPAD_ERR_NONE as i32 {
+        return Err(status);
+    }
+    if !with_slot(slot_idx, |slot| slot.is_wii_remote() && !slot.wii_u_pro).unwrap_or(false) {
+        return Err(WPAD_ERR_NO_CONTROLLER as i32);
+    }
+    Ok(())
+}
+
+fn wait_eeprom(
+    slot_idx: usize,
+    timeout_ms: u64,
+    mut check: impl FnMut() -> Result<bool, i32>,
+) -> Result<(), i32> {
+    let deadline = now_ms().saturating_add(timeout_ms);
+    loop {
+        {
+            let _guard = ServiceGuard(lwp::critical_enter());
+            eeprom_ready(slot_idx)?;
+            if check()? {
+                return Ok(());
+            }
+        }
+        if now_ms() >= deadline {
+            // A late reply still belongs to the outstanding command. Leave
+            // it queued so it cannot complete the next caller's request.
+            return Err(crate::WPAD_ERR_TIMEOUT as i32);
+        }
+        poll_eeprom(slot_idx)?;
+        lwp::sleep_ticks((lwp::TICKS_PER_SECOND / 1000).max(1));
+    }
+}
+
+fn start_eeprom(slot_idx: usize, submit: impl Fn() -> bool) -> Result<(), i32> {
+    // The queue must be empty in the same critical section that submits
+    // the command. A later General write cannot precede this write's ACK.
+    wait_eeprom(slot_idx, 2000, || {
+        let idle = with_slot(slot_idx, |slot| {
+            slot.command_queue.active().is_none()
+                && matches!(slot.pending_read, PendingReadKind::None)
+                && !slot.expansion_handshake_active
+        })
+        .unwrap_or(false);
+        if !idle {
+            return Ok(false);
+        }
+        // Drain older replies before submission. A disconnect or unrelated
+        // event must block a write before the first byte goes on the wire.
+        match with_host(|host| (host.has_link(slot_idx), host.peek_event().is_some())) {
+            Some((true, false)) => {}
+            Some((true, true)) => return Ok(false),
+            _ => return Err(WPAD_ERR_NO_CONTROLLER as i32),
+        }
+        if !submit() {
+            return Err(WPAD_ERR_TRANSFER as i32);
+        }
+        Ok(true)
+    })
+}
+
+fn transfer_eeprom(
+    chan: i32,
+    addr: u32,
+    len: usize,
+    run: impl FnOnce(usize) -> Result<(), i32>,
+) -> i32 {
+    let slot_idx = match validate_eeprom_request(chan, addr, len) {
+        Ok(slot) => slot,
+        Err(err) => return err,
+    };
+    let Some(_consumer) = EventConsumer::acquire() else {
+        return WPAD_ERR_NOT_READY as i32;
+    };
+    // A completed initial handshake requires an active Bluetooth worker.
+    // Do not start one just because a caller supplied an inactive slot.
+    if !BT_HOST_READY.load(Ordering::Acquire) || !BT_WORKER_STARTED.load(Ordering::Acquire) {
+        return WPAD_ERR_NOT_READY as i32;
+    }
+    run(slot_idx).err().unwrap_or(WPAD_ERR_NONE as i32)
+}
+
+pub(crate) fn read_eeprom(chan: i32, addr: u32, out: &mut [u8]) -> i32 {
+    transfer_eeprom(chan, addr, out.len(), |slot_idx| {
+        for (i, chunk) in out.chunks_mut(EEPROM_READ_CHUNK).enumerate() {
+            let cur_addr = addr + (i * EEPROM_READ_CHUNK) as u32;
+            start_eeprom(slot_idx, || {
+                with_slot_mut(slot_idx, |slot| {
+                    slot.pending_read = PendingReadKind::UserRead;
+                    slot.read = ReadAssembly::new(cur_addr, chunk.len());
+                    slot.user_read_result = None;
+                });
+                if send_wii_read(slot_idx, cur_addr, chunk.len() as u16) {
+                    return true;
+                }
+                with_slot_mut(slot_idx, |slot| slot.pending_read = PendingReadKind::None);
+                false
+            })?;
+            wait_eeprom(slot_idx, 3000, || {
+                with_slot_mut(slot_idx, |slot| match slot.user_read_result.take() {
+                    Some(Ok(n)) if n == chunk.len() => {
+                        chunk.copy_from_slice(&slot.read.buffer()[..n]);
+                        Ok(true)
+                    }
+                    Some(_) => Err(WPAD_ERR_TRANSFER as i32),
+                    None => Ok(false),
+                })
+                .unwrap_or(Err(WPAD_ERR_NO_CONTROLLER as i32))
+            })?;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn write_eeprom(chan: i32, addr: u32, data: &[u8]) -> i32 {
+    transfer_eeprom(chan, addr, data.len(), |slot_idx| {
+        for (i, chunk) in data.chunks(EEPROM_WRITE_CHUNK).enumerate() {
+            let cur_addr = addr + (i * EEPROM_WRITE_CHUNK) as u32;
+            start_eeprom(slot_idx, || {
+                with_slot_mut(slot_idx, |slot| {
+                    slot.user_write_pending = true;
+                    slot.user_write_result = None;
+                });
+                if send_wii_write(slot_idx, cur_addr, chunk) {
+                    return true;
+                }
+                with_slot_mut(slot_idx, |slot| slot.user_write_pending = false);
+                false
+            })?;
+            wait_eeprom(slot_idx, 1000, || {
+                match with_slot_mut(slot_idx, |slot| slot.user_write_result.take()) {
+                    Some(Some(Ok(()))) => Ok(true),
+                    Some(None) => Ok(false),
+                    _ => Err(WPAD_ERR_TRANSFER as i32),
+                }
+            })?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(all(test, target_arch = "powerpc"))]
@@ -2935,5 +3177,52 @@ mod tests {
         assert_eq!(&chunk[..data.len()], &data);
         assert!(chunk[data.len()..].iter().all(|byte| *byte == 0));
         assert!(copy_stream_chunk(&data, data.len()).is_none());
+    }
+
+    #[test]
+    fn eeprom_request_validation_enforces_channel_and_address_bounds() {
+        assert_eq!(
+            super::validate_eeprom_request(-1, 0x0fca, 8),
+            Err(crate::WPAD_ERR_BAD_CHANNEL as i32)
+        );
+        assert_eq!(
+            super::validate_eeprom_request(4, 0x0fca, 8),
+            Err(crate::WPAD_ERR_BAD_CHANNEL as i32)
+        );
+        assert_eq!(
+            super::validate_eeprom_request(0, 0x0fca, 0),
+            Err(crate::WPAD_ERR_BADVALUE as i32)
+        );
+        assert_eq!(
+            super::validate_eeprom_request(0, super::EEPROM_END, 1),
+            Err(crate::WPAD_ERR_BADVALUE as i32)
+        );
+        assert_eq!(
+            super::validate_eeprom_request(0, super::EEPROM_END - 4, 8),
+            Err(crate::WPAD_ERR_BADVALUE as i32)
+        );
+        assert_eq!(super::validate_eeprom_request(3, 0x0fca, 0x2f0 * 2), Ok(3));
+        assert_eq!(
+            super::validate_eeprom_request(0, super::EEPROM_END - 1, 1),
+            Ok(0)
+        );
+        for addr in [super::EEPROM_START - 1, 0x0100_0fca, u32::MAX] {
+            assert_eq!(
+                super::validate_eeprom_request(0, addr, 1),
+                Err(crate::WPAD_ERR_BADVALUE as i32)
+            );
+        }
+        assert_eq!(
+            super::validate_eeprom_request(0, super::EEPROM_START, usize::MAX),
+            Err(crate::WPAD_ERR_BADVALUE as i32)
+        );
+    }
+
+    #[test]
+    fn event_consumer_is_exclusive_and_releases_on_drop() {
+        let owner = super::EventConsumer::acquire().unwrap();
+        assert!(super::EventConsumer::acquire().is_none());
+        drop(owner);
+        assert!(super::EventConsumer::acquire().is_some());
     }
 }

@@ -247,6 +247,7 @@ pub const WPAD_ERR_BAD_CHANNEL: i16 = -6;
 pub const WPAD_ERR_QUEUE_EMPTY: i16 = -7;
 pub const WPAD_ERR_BADVALUE: i16 = -8;
 pub const WPAD_ERR_BADCONF: i16 = -9;
+pub const WPAD_ERR_TIMEOUT: i16 = -10;
 
 pub const WPAD_DATA_BUTTONS: u32 = 0x01;
 pub const WPAD_DATA_ACCEL: u32 = 0x02;
@@ -1657,6 +1658,26 @@ pub fn scan_pads() -> i32 {
         return WPAD_ERR_NOT_READY as i32;
     }
     read_pending(WPAD_CHAN_ALL, None)
+}
+
+/// Reads only the Mii EEPROM blocks of a connected Wii Remote.
+/// The half-open address range is 0x0fca..0x15aa. Scan pads before retrying
+/// if a different event or a concurrent scan returns `WPAD_ERR_NOT_READY`.
+///
+/// Returns `WPAD_ERR_NONE` on success or a negative `WPAD_ERR_*` status code.
+#[cfg(target_arch = "powerpc")]
+pub fn read_eeprom(chan: i32, addr: u32, out: &mut [u8]) -> i32 {
+    powerpc_backend::read_eeprom(chan, addr, out)
+}
+
+/// Writes only the Mii EEPROM blocks (0x0fca..0x15aa) in chunks of up to
+/// eight bytes. A failure can leave a partial write. Re-read both blocks
+/// before a retry. The caller must serialize multi-call transactions.
+///
+/// Returns `WPAD_ERR_NONE` on success or a negative `WPAD_ERR_*` status code.
+#[cfg(target_arch = "powerpc")]
+pub fn write_eeprom(chan: i32, addr: u32, data: &[u8]) -> i32 {
+    powerpc_backend::write_eeprom(chan, addr, data)
 }
 /// Set the player light on a native Wii Remote, without changing its channel.
 /// Player numbers are zero-based; None turns all four player lights off.
