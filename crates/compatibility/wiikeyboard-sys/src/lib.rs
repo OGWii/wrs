@@ -150,6 +150,7 @@ const LAYOUT_SV: u8 = 15;
 const LAYOUT_SV_NODEAD: u8 = 16;
 const LAYOUT_NO: u8 = 17;
 const LAYOUT_NO_NODEAD: u8 = 18;
+const LAYOUT_UK: u8 = 19;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -772,6 +773,7 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"sv-nodead" => Some(LAYOUT_SV_NODEAD),
         b"no" => Some(LAYOUT_NO),
         b"no-nodead" => Some(LAYOUT_NO_NODEAD),
+        b"uk" => Some(LAYOUT_UK),
         _ => None,
     }
 }
@@ -3249,4 +3251,138 @@ pub unsafe fn dolphin_caps_shift_probe() -> (u8, u8, u8) {
     reset(original_layout);
     KEYBOARD_INITIALIZED.store(false, Ordering::Release);
     (selected, caps_shift, controls)
+}
+#[cfg(feature = "dolphin-probe-hooks")]
+mod uk_probe_vectors;
+
+/// Compare UK overlay rows through the production keyboard FIFO.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_uk_probe() -> (u8, u8, u8, u8, u8) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (0, 0, 0, 0, 0);
+    }
+    let original = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let uk = layout_from_map_contents(b"uk\n");
+    let selected = u8::from(uk.is_some())
+        | (u8::from(uk.is_some() && uk == layout_from_map_contents(b"uk\r\n")) << 1)
+        | (u8::from(layout_from_map_contents(b"gb").is_none()) << 2)
+        | (u8::from(layout_from_map_contents(b"UK").is_none()) << 3)
+        | (u8::from(layout_from_map_contents(b"uk-nodead").is_none()) << 4);
+    KEYBOARD_LAYOUT.store(uk.unwrap_or(0), Ordering::Release);
+
+    let reset = || {
+        reset_scan_state();
+        queue_flush();
+    };
+    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
+    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
+    let event = |kind, key, symbol| {
+        queue_pop().is_some_and(|e| e.type_ == kind && e.keycode == key && e.symbol == symbol)
+    };
+    let pair = |key, symbol| {
+        press(key);
+        let down = event(KEYBOARD_PRESSED, key, symbol);
+        release(key);
+        event(KEYBOARD_RELEASED, key, symbol) && down && queue_pop().is_none()
+    };
+
+    let mut cells = 0;
+    for (key, groups) in uk_probe_vectors::ROWS {
+        for (column, expected) in groups.into_iter().enumerate() {
+            reset();
+            // UK inherits ordinary US Right Alt. Seed group 2 explicitly to
+            // qualify the map data without modeling Right Alt as Mode_switch.
+            if column & 2 != 0 {
+                ACTIVE_MODIFIERS.store(MOD_MODESHIFT, Ordering::Release);
+            }
+            if column & 1 != 0 {
+                press(225);
+                queue_flush();
+            }
+            cells += u8::from(pair(key, expected));
+        }
+    }
+
+    let mut alt = 0;
+    for (key, mask, bit) in [(226, MOD_META_L, 1), (230, MOD_META_R, 2)] {
+        reset();
+        press(key);
+        let down = queue_pop().is_some_and(|e| {
+            e.type_ == KEYBOARD_PRESSED
+                && e.keycode == key
+                && e.modifiers == mask
+                && (key != 230 || e.symbol == KS_ALT_R)
+        });
+        let group_one = pair(32, 0x0033) && pair(49, 0x0023);
+        release(key);
+        let up = queue_pop().is_some_and(|e| {
+            e.type_ == KEYBOARD_RELEASED
+                && e.keycode == key
+                && e.modifiers == 0
+                && (key != 230 || e.symbol == KS_ALT_R)
+        });
+        if down && group_one && up && queue_pop().is_none() {
+            alt |= bit;
+        }
+    }
+    reset();
+    ACTIVE_MODIFIERS.store(MOD_MODESHIFT, Ordering::Release);
+    press(224);
+    queue_flush();
+    let suppressed = pair(32, 0x0033);
+    release(224);
+    queue_flush();
+    if pair(32, 0x00b3) && suppressed {
+        alt |= 4;
+    }
+
+    // US Right Alt remains the inherited Multi_key when pressed
+    // with Shift. Confirm the shared compose behavior, not AltGr.
+    reset();
+    press(225);
+    queue_flush();
+    press(230);
+    let starts_compose = queue_pop().is_none()
+        && ACTIVE_MODIFIERS.load(Ordering::Acquire) == MOD_SHIFT_L | MOD_META_R | MOD_COMPOSE;
+    release(230);
+    let releases_silently = queue_pop().is_none();
+    release(225);
+    queue_flush();
+    press(53);
+    release(53);
+    let first_silent = queue_pop().is_none();
+    if pair(8, 0x00e8) && starts_compose && releases_silently && first_silent {
+        alt |= 8;
+    }
+
+    reset();
+    ACTIVE_MODIFIERS.store(MOD_MODESHIFT | MOD_CAPSLOCK, Ordering::Release);
+    let caps_alone = pair(53, 0x00c0);
+    press(225);
+    queue_flush();
+    let caps_shift = pair(53, 0x00e0);
+
+    reset();
+    let plain = pair(4, 0x0061) && pair(47, 0x005b) && pair(40, 0x000d);
+    press(57);
+    release(57);
+    queue_flush();
+    let caps_us = pair(4, 0x0041);
+    press(225);
+    queue_flush();
+    let caps_shift_us = pair(4, 0x0041) && pair(47, 0x007b) && pair(40, 0x000d);
+    reset();
+    KEYBOARD_LAYOUT.store(original, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (
+        selected,
+        cells,
+        alt,
+        u8::from(caps_alone) | (u8::from(caps_shift) << 1),
+        u8::from(plain) | (u8::from(caps_us && caps_shift_us) << 1),
+    )
 }

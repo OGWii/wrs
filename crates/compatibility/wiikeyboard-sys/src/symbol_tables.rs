@@ -29,7 +29,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
     };
     match layout {
         super::LAYOUT_DE_NODEAD => 1,
-        super::LAYOUT_US_DVORAK => 0,
+        super::LAYOUT_US_DVORAK | super::LAYOUT_UK => 0,
         layout if nordic_parent(layout).is_some() => 0,
         _ => layout,
     }
@@ -146,7 +146,36 @@ fn nordic_symbols(mut layout: u8, key: u8) -> Option<[u16; 4]> {
     None
 }
 
+// UK inherits US. Only the following rows differ; Right Alt retains
+// the inherited ordinary Alt modifier rather than selecting group 2.
+fn uk_symbols(key: u8) -> Option<[u16; 4]> {
+    Some(match key {
+        30 => [0x0031, 0x0021, 0x00b1, 0x00a1],
+        31 => [0x0032, 0x0022, 0x00b2, 0x00a2],
+        32 => [0x0033, 0x00a3, 0x00b3, 0x00b3],
+        33 => [0x0034, 0x0024, 0x00b4, 0x00a4],
+        34 => [0x0035, 0x0025, 0x00b5, 0x00a5],
+        35 => [0x0036, 0x005e, 0x00b6, 0x00b6],
+        36 => [0x0037, 0x0026, 0x00b7, 0x00a6],
+        37 => [0x0038, 0x002a, 0x00b8, 0x00aa],
+        38 => [0x0039, 0x0028, 0x00b9, 0x00a8],
+        39 => [0x0030, 0x0029, 0x00ba, 0x00a9],
+        45 => [0x002d, 0x005f, 0x00ad, 0x00df],
+        46 => [0x003d, 0x002b, 0x00bd, 0x00ab],
+        49 | 50 => [0x0023, 0x007e, 0x00a3, 0x00fe],
+        52 => [0x0027, 0x0040, 0x00a7, 0x00c0],
+        53 => [0x0060, 0x0060, 0x00e0, 0x00e0],
+        100 => [0x005c, 0x007c, 0x00dc, 0x00dc],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
+    if layout == super::LAYOUT_UK
+        && let Some(groups) = uk_symbols(key)
+    {
+        return Some(groups);
+    }
     if let Some(groups) = nordic_symbols(layout, key) {
         return Some(groups);
     }
