@@ -1543,7 +1543,11 @@ fn current_ir_sensitivity() -> i32 {
     }
 }
 
-pub(super) fn set_ir_resolution(slot_idx: usize, width: u32, height: u32) {
+pub(super) fn set_ir_resolution(slot_idx: usize, width: u32, height: u32) -> i32 {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED {
+        return WPAD_ERR_NOT_READY as i32;
+    }
     IR_RESOLUTION_X[slot_idx].store(width, Ordering::Relaxed);
     IR_RESOLUTION_Y[slot_idx].store(height, Ordering::Relaxed);
     IR_RESOLUTION_SET[slot_idx].store(true, Ordering::Release);
@@ -1552,6 +1556,7 @@ pub(super) fn set_ir_resolution(slot_idx: usize, width: u32, height: u32) {
         WPAD_DATA_STATE[slot_idx].data_present |= crate::WPAD_DATA_IR;
     }
     mark_activity(slot_idx);
+    WPAD_ERR_NONE as i32
 }
 
 fn sync_ir_config(slot_idx: usize) {

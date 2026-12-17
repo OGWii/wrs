@@ -1331,19 +1331,24 @@ fn apply_motion_plus_all(enable: bool, mut apply: impl FnMut(usize, bool) -> i32
     apply_all_channels(|chan| apply(chan, enable))
 }
 pub fn set_v_res(chan: i32, xres: u32, yres: u32) -> i32 {
-    if cfg!(target_arch = "powerpc") {
-        let Some(chan) = valid_chan(chan) else {
-            return WPAD_ERR_BAD_CHANNEL as i32;
-        };
-        powerpc_backend::set_ir_resolution(chan, xres, yres);
-        return WPAD_ERR_NONE as i32;
-    }
-    if !wpad_host_compatibility_enabled() {
-        return WPAD_ERR_NOT_READY as i32;
+    if chan == WPAD_CHAN_ALL {
+        return apply_all_channels(|index| set_channel_v_res(index, xres, yres));
     }
     let Some(chan) = valid_chan(chan) else {
         return WPAD_ERR_BAD_CHANNEL as i32;
     };
+    set_channel_v_res(chan, xres, yres)
+}
+
+fn set_channel_v_res(chan: usize, xres: u32, yres: u32) -> i32 {
+    if cfg!(target_arch = "powerpc") {
+        return powerpc_backend::set_ir_resolution(chan, xres, yres);
+    }
+    if !wpad_host_compatibility_enabled()
+        || WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED
+    {
+        return WPAD_ERR_NOT_READY as i32;
+    }
     unsafe {
         WPAD_DATA_STATE[chan].ir.vres = [xres, yres];
         WPAD_DATA_STATE[chan].data_present |= WPAD_DATA_IR;
