@@ -45,8 +45,6 @@ pub use runtime::swap_workspace_allocator_for_probe;
 
 pub use arch::LwpContext;
 pub use contracts::{LwpClock, LwpDeferredExecutor, LwpInterruptWake, LwpTimerService};
-#[doc(hidden)]
-pub use runtime::{alarm_arm, alarm_create, alarm_disarm};
 pub use runtime::{
     CondHandle, DebugCounters, DebugEvent, DebugHook, DeferredCallback, KeyedTimerCallback,
     LWP_ALREADY_SUSPENDED, LWP_CLOSED, LWP_COND_NULL, LWP_MUTEX_NULL, LWP_NOT_SUSPENDED,
@@ -71,3 +69,8 @@ pub use runtime::{
     timer_cancel, timer_start, timer_start_with_key, tls_create, tls_destroy, tls_get, tls_set,
     wake_external_by_mask, wake_external_by_value, wake_thread_with_token, yield_thread,
 };
+#[doc(hidden)]
+pub use runtime::{alarm_arm, alarm_create, alarm_disarm};
+
+#[doc(hidden)]
+pub use runtime::{set_native_switch_callback, set_native_thread_context_mirror};

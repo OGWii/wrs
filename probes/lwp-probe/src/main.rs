@@ -11,6 +11,8 @@ mod futex_probe;
 mod runtime_contract_probe;
 #[cfg(all(target_arch = "powerpc", feature = "wii-std-sync"))]
 mod std_sync_probe;
+#[cfg(target_arch = "powerpc")]
+mod switch_callback_probe;
 
 #[cfg(not(target_arch = "powerpc"))]
 fn main() {}
@@ -2654,6 +2656,7 @@ mod wii {
         probe_interrupt_deferred(&mut logger);
         probe_driver_deferred(&mut logger);
         run_tuxedo_compatibility(&mut logger);
+        super::switch_callback_probe::run_all(&mut logger);
         probe_tuxedo_mutexes(&mut logger);
         probe_tuxedo_condition_wake(&mut logger);
         probe_tuxedo_thread_list(&mut logger);

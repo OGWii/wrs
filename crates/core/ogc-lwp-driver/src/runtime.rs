@@ -166,6 +166,7 @@ impl WaitQueue {
 struct Thread {
     context: Context,
     context_mirror: *mut u8,
+    native_switch_mirror: bool,
     entry: ThreadEntry,
     arg: *mut c_void,
     result: *mut c_void,
@@ -207,6 +208,7 @@ impl Thread {
         Self {
             context: Context::zeroed(),
             context_mirror: ptr::null_mut(),
+            native_switch_mirror: false,
             entry: None,
             arg: ptr::null_mut(),
             result: ptr::null_mut(),
@@ -621,6 +623,9 @@ static mut DEBUG_COUNTERS: DebugCounters = DebugCounters {
     dropped_deferred_callbacks: 0,
 };
 static mut DEBUG_HOOK: DebugHook = None;
+type NativeSwitchCallback = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+static mut NATIVE_SWITCH_CALLBACK: Option<NativeSwitchCallback> = None;
+static mut NATIVE_SWITCH_ACTIVE: bool = false;
 static mut TLS_REGISTRY: TlsRegistry = TlsRegistry::new();
 
 /// Completed cleanup operations and observable TLS cleanup failures.
@@ -1030,7 +1035,6 @@ unsafe fn select_next_locked() -> usize {
                 break;
             }
         }
-        LAST_SELECTED_BY_PRIORITY[best_prio as usize] = best;
         best
     }
 }
@@ -1096,6 +1100,8 @@ unsafe fn switch_locked(previous: usize, irq: u32) {
 // and selected a runnable thread. Restore the caller's IRQ state on return.
 unsafe fn switch_to_locked(previous: usize, next: usize, irq: u32) {
     unsafe {
+        let next = choose_native_switch_locked(previous, next);
+        LAST_SELECTED_BY_PRIORITY[THREADS[next].effective_priority as usize] = next;
         if next == previous {
             THREADS[previous].state = ThreadState::Running;
             arch::restore_interrupts(irq);
@@ -1609,7 +1615,6 @@ unsafe extern "C" fn interrupt_return(frame: *const u32) -> *const u32 {
             }
             let priority = THREADS[current].effective_priority;
             if !timeslice_expired && higher_ready_nominee(nominee, priority) {
-                LAST_SELECTED_BY_PRIORITY[THREADS[nominee].effective_priority as usize] = nominee;
                 nominee
             } else {
                 select_next_locked()
@@ -1618,6 +1623,10 @@ unsafe extern "C" fn interrupt_return(frame: *const u32) -> *const u32 {
             current
         };
 
+        let next = choose_native_switch_locked(current, next);
+        if should_reschedule {
+            LAST_SELECTED_BY_PRIORITY[THREADS[next].effective_priority as usize] = next;
+        }
         if next != current {
             validate_stack_guard_from_interrupt_locked(current);
             THREADS[next].state = ThreadState::Running;
@@ -2139,17 +2148,47 @@ pub unsafe fn initialize_external_reent(storage: *mut c_void) -> bool {
 /// layout, be aligned to at least four bytes, and remain valid until the thread
 /// is joined or the process terminates.
 pub unsafe fn set_thread_context_mirror(thread: LwpThread, storage: *mut c_void) -> bool {
+    unsafe { install_thread_context_mirror(thread, storage, false) }
+}
+
+/// Install the context at the start of a native thread object.
+///
+/// # Safety
+/// Identical storage lifetime to `set_thread_context_mirror`. The pointer must
+/// also be the address of a live native thread object for this thread.
+#[doc(hidden)]
+pub unsafe fn set_native_thread_context_mirror(thread: LwpThread, storage: *mut c_void) -> bool {
+    unsafe { install_thread_context_mirror(thread, storage, true) }
+}
+
+unsafe fn install_thread_context_mirror(
+    thread: LwpThread,
+    storage: *mut c_void,
+    native: bool,
+) -> bool {
     if storage.is_null() || (storage as usize & 3) != 0 {
         return false;
     }
     ensure_initialized();
+    let irq = arch::disable_interrupts();
     let Some(index) = thread_index(thread) else {
+        arch::restore_interrupts(irq);
         return false;
     };
-    let irq = arch::disable_interrupts();
-    let valid = unsafe { THREADS[index].state != ThreadState::Unused };
+    let valid = unsafe {
+        THREADS[index].state != ThreadState::Unused
+            && (!native
+                || (0..thread_capacity()).all(|i| {
+                    i == index
+                        || !THREADS[i].native_switch_mirror
+                        || THREADS[i].context_mirror != storage.cast::<u8>()
+                }))
+    };
     if valid {
-        unsafe { THREADS[index].context_mirror = storage.cast::<u8>() };
+        unsafe {
+            THREADS[index].context_mirror = storage.cast::<u8>();
+            THREADS[index].native_switch_mirror = native;
+        }
     }
     arch::restore_interrupts(irq);
     valid
@@ -2649,7 +2688,6 @@ pub fn set_thread_priority(thread: LwpThread, priority: u32) {
                 // C nominates this specific worker, not an unrelated peer.
                 THREADS[current].state = ThreadState::Ready;
                 validate_stack_guard_locked(current);
-                LAST_SELECTED_BY_PRIORITY[THREADS[index].effective_priority as usize] = index;
                 switch_to_locked(current, index, irq);
                 return;
             }
@@ -4540,4 +4578,49 @@ pub unsafe fn swap_workspace_allocator_for_probe(
     }
     arch::restore_interrupts(irq);
     previous
+}
+
+/// Register a native-object switch selector.
+///
+/// # Safety
+/// The callback executes in scheduler context, possibly on the exception stack, with interrupts
+/// disabled. It must return promptly without invoking scheduler operations,
+/// enabling interrupts, or unwinding. It may return a live native thread
+/// object or null to retain the original selection.
+#[doc(hidden)]
+pub unsafe fn set_native_switch_callback(callback: Option<NativeSwitchCallback>) {
+    let irq = arch::disable_interrupts();
+    if !unsafe { NATIVE_SWITCH_ACTIVE } {
+        unsafe { NATIVE_SWITCH_CALLBACK = callback };
+    }
+    arch::restore_interrupts(irq);
+}
+
+unsafe fn choose_native_switch_locked(previous: usize, next: usize) -> usize {
+    unsafe {
+        if previous == next || NATIVE_SWITCH_ACTIVE || !THREADS[next].native_switch_mirror {
+            return next;
+        }
+        let Some(callback) = NATIVE_SWITCH_CALLBACK else {
+            return next;
+        };
+        let object = THREADS[next].context_mirror.cast::<c_void>();
+        NATIVE_SWITCH_ACTIVE = true;
+        let replacement = callback(object);
+        NATIVE_SWITCH_ACTIVE = false;
+
+        if replacement.is_null() || replacement == object {
+            return next;
+        }
+        // Check identities against live driver-owned registrations. Never
+        // read through the returned pointer, even if it is foreign or stale.
+        (0..thread_capacity())
+            .find(|&i| {
+                let target = &THREADS[i];
+                target.state == ThreadState::Ready
+                    && target.native_switch_mirror
+                    && target.context_mirror.cast::<c_void>() == replacement
+            })
+            .unwrap_or(next)
+    }
 }

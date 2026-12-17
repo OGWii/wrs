@@ -311,7 +311,10 @@ unsafe fn ensure_main_thread_registered() {
     if !unsafe { thread_list_contains(main) } {
         let _ = unsafe { lwp::initialize_external_reent((*main).reent.as_mut_ptr().cast()) };
         let _ = unsafe {
-            lwp::set_thread_context_mirror(MAIN_LWP_HANDLE, ptr::addr_of_mut!((*main).ctx).cast())
+            lwp::set_native_thread_context_mirror(
+                MAIN_LWP_HANDLE,
+                ptr::addr_of_mut!((*main).ctx).cast(),
+            )
         };
         let _ = unsafe {
             lwp::set_thread_reent_storage(MAIN_LWP_HANDLE, (*main).reent.as_mut_ptr().cast())
@@ -572,7 +575,7 @@ pub unsafe fn k_thread_prepare(
         (*t).prio = normalize_priority(prio);
         (*t).baseprio = (*t).prio;
         (*t).data = KThreadWaitFinish::zeroed();
-        let _ = lwp::set_thread_context_mirror(handle, ptr::addr_of_mut!((*t).ctx).cast());
+        let _ = lwp::set_native_thread_context_mirror(handle, ptr::addr_of_mut!((*t).ctx).cast());
         let _ = lwp::initialize_external_reent((*t).reent.as_mut_ptr().cast());
         let _ = lwp::set_thread_reent_storage(handle, (*t).reent.as_mut_ptr().cast());
         thread_list_insert(t);
@@ -1468,3 +1471,29 @@ mod tests {
 }
 
 pub mod mailbox;
+/// Select a replacement when the scheduler nominates a native Tuxedo thread.
+pub type KThreadSwitchCb = Option<unsafe extern "C" fn(next: *mut KThread) -> *mut KThread>;
+
+/// Install or clear the native thread-switch callback.
+///
+/// A null, non-native, or non-ready replacement keeps the original nominee.
+/// Switches to non-native LWP threads do not call this hook.
+///
+/// # Safety
+/// The callback executes in scheduler context, possibly on the exception stack, with interrupts
+/// disabled. Do not block, reschedule, enable interrupts, recurse or unwind.
+/// To request a substitution, return a currently registered native object.
+/// A retired pointer is not a stable identity if its address is reused for
+/// a new thread; do not retain thread identities past their joined lifetime.
+pub unsafe fn k_thread_set_switch_callback(callback: KThreadSwitchCb) {
+    // SAFETY: Both signatures have identical pointer ABI. The scheduler
+    // supplies the address of an exclusively registered live KThread and
+    // validates the returned address without dereferencing it.
+    let raw = unsafe {
+        core::mem::transmute::<
+            KThreadSwitchCb,
+            Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+        >(callback)
+    };
+    unsafe { lwp::set_native_switch_callback(raw) };
+}
