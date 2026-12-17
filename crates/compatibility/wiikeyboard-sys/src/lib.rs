@@ -176,6 +176,8 @@ const LAYOUT_US_IOPENER_SWAPCTRLCAPS: u8 = 40;
 const LAYOUT_LT: u8 = 41;
 const LAYOUT_LV: u8 = 42;
 const LAYOUT_PL: u8 = 43;
+const LAYOUT_SI: u8 = 44;
+const LAYOUT_HU: u8 = 45;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -829,6 +831,8 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"lt" => Some(LAYOUT_LT),
         b"lv" => Some(LAYOUT_LV),
         b"pl" => Some(LAYOUT_PL),
+        b"si" => Some(LAYOUT_SI),
+        b"hu" => Some(LAYOUT_HU),
         _ => None,
     }
 }
