@@ -364,6 +364,7 @@ struct ControllerSlot {
     wii_u_pro: bool,
     expansion_handshake_active: bool,
     closed_hid_channels: u8,
+    awaiting_wii_disconnect_reason: bool,
     attachment_present: bool,
     ir_enabled: bool,
     reporting_configured: bool,
@@ -430,6 +431,7 @@ impl ControllerSlot {
             wii_u_pro: false,
             expansion_handshake_active: false,
             closed_hid_channels: 0,
+            awaiting_wii_disconnect_reason: false,
             attachment_present: false,
             ir_enabled: false,
             reporting_configured: false,
@@ -662,17 +664,28 @@ fn abort_wii_command_queue(slot_idx: usize) -> bool {
 
 fn complete_wii_response(slot_idx: usize, command: u8) -> bool {
     let Some(completion) = with_slot_mut(slot_idx, |slot| {
-        if slot.command_queue.active().map(|active| active.command()) != Some(command) {
+        let Some(active) = slot.command_queue.active().copied() else {
+            return Ok(None);
+        };
+        if active.command() != command {
             return Ok(None);
         }
-        slot.command_queue.complete_response(command)
+        slot.command_queue
+            .complete_response(command)
+            .map(|next| Some((active.tag(), next.is_some())))
     }) else {
         return false;
     };
     match completion {
         Err(_) => false,
         Ok(None) => true,
-        Ok(Some(_)) => send_active_wii_command(slot_idx),
+        Ok(Some((tag, has_next))) => {
+            let sent = !has_next || send_active_wii_command(slot_idx);
+            if tag == CommandTag::PublicStatus {
+                crate::notify_status(slot_idx);
+            }
+            sent
+        }
     }
 }
 
@@ -1346,7 +1359,7 @@ pub(crate) fn set_idle_timeout(seconds: u32) {
 pub(crate) fn pad_status(chan: i32) {
     if chan == WPAD_CHAN_ALL {
         for slot_idx in 0..MAX_POWERPC_SLOTS {
-            if slot_is_wii_remote(slot_idx) && request_wii_status(slot_idx) {
+            if slot_is_wii_remote(slot_idx) && request_public_wii_status(slot_idx) {
                 mark_activity(slot_idx);
             }
         }
@@ -1355,9 +1368,17 @@ pub(crate) fn pad_status(chan: i32) {
     let Some(slot_idx) = valid_chan(chan) else {
         return;
     };
-    if slot_is_wii_remote(slot_idx) && request_wii_status(slot_idx) {
+    if slot_is_wii_remote(slot_idx) && request_public_wii_status(slot_idx) {
         mark_activity(slot_idx);
     }
+}
+
+fn request_public_wii_status(slot_idx: usize) -> bool {
+    send_wii_raw_command_tagged(
+        slot_idx,
+        &mut [WM_CMD_CTRL_STATUS, 0],
+        CommandTag::PublicStatus,
+    )
 }
 
 pub(crate) fn wipe_saved_controllers() -> i32 {
@@ -2025,14 +2046,28 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
     }
 }
 
-fn finish_hid_disconnect(slot: usize) {
-    // Search can hide a Remote before its final disconnect. Retire its queue
-    // before clear_slot notifies the caller, which may register a new one.
-    if with_slot(slot, ControllerSlot::owns_wpad_channel).unwrap_or(false) {
+fn finish_hid_disconnect(slot: usize, reason: Option<u8>) {
+    let (owned_wii, awaiting_reason) = with_slot(slot, |state| {
+        (
+            state.owns_wpad_channel(),
+            state.awaiting_wii_disconnect_reason,
+        )
+    })
+    .unwrap_or((false, false));
+    // A closing L2CAP pair can retire input before ACL supplies its reason.
+    if owned_wii {
         crate::retire_event_bufs(slot);
     }
     clear_slot(slot);
     clear_hid_snapshot(slot);
+    if reason.is_none() && (owned_wii || awaiting_reason) {
+        let _ = with_slot_mut(slot, |state| state.awaiting_wii_disconnect_reason = true);
+    } else if let Some(reason) = reason
+        && (owned_wii || awaiting_reason)
+        && WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_ENABLED
+    {
+        crate::notify_remote_disconnect(slot, reason);
+    }
 }
 
 fn clear_slot(slot_idx: usize) {
@@ -2357,7 +2392,7 @@ fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -
                 return Err(WPAD_ERR_TRANSFER as i32);
             }
             enqueue_hid_disconnect(slot, reason)?;
-            finish_hid_disconnect(slot);
+            finish_hid_disconnect(slot, Some(reason));
         }
         bt::HidEvent::ChannelDisconnected { slot, channel } => {
             if slot >= bt::HID_SLOTS {
@@ -2377,7 +2412,7 @@ fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -
             })
             .unwrap_or(false);
             if all_closed {
-                finish_hid_disconnect(slot);
+                finish_hid_disconnect(slot, None);
             }
         }
         bt::HidEvent::HostSyncButton { held } => {
@@ -3225,4 +3260,124 @@ mod tests {
         drop(owner);
         assert!(super::EventConsumer::acquire().is_some());
     }
+}
+
+#[cfg(feature = "dolphin-probe-hooks")]
+pub(crate) fn dolphin_live_callback_probe() -> (bool, bool) {
+    static STATUS: AtomicU32 = AtomicU32::new(0);
+    static REASON: AtomicU32 = AtomicU32::new(0);
+    static DEFAULT: AtomicU32 = AtomicU32::new(0);
+    static LEGACY: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "C" fn status(chan: i32) {
+        STATUS.fetch_add(1 + chan as u32, Ordering::Relaxed);
+    }
+    unsafe extern "C" fn modern(chan: i32, reason: u8) {
+        // The callback must observe the cleared slot.
+        if !slot_is_wii_remote(chan as usize) {
+            REASON.fetch_add(1 + u32::from(reason), Ordering::Relaxed);
+        }
+    }
+    unsafe extern "C" fn legacy(chan: i32) {
+        LEGACY.fetch_add(1 + chan as u32, Ordering::Relaxed);
+    }
+    fn default_power() {
+        DEFAULT.fetch_add(1, Ordering::Relaxed);
+    }
+    if BT_HOST_READY.load(Ordering::Acquire) {
+        return (false, false);
+    }
+    let prepare = || {
+        with_slot_mut(0, |slot| {
+            *slot = ControllerSlot {
+                active: true,
+                wii_initialized: true,
+                pending_read: PendingReadKind::UserRead,
+                kind: ControllerKind::WiiRemote,
+                ..ControllerSlot::new()
+            };
+        })
+        .is_some()
+    };
+    DEFAULT.store(0, Ordering::Relaxed);
+    STATUS.store(0, Ordering::Relaxed);
+    REASON.store(0, Ordering::Relaxed);
+    LEGACY.store(0, Ordering::Relaxed);
+    let saved_global = WPAD_GLOBAL_STATUS.swap(WPAD_STATE_ENABLED, Ordering::AcqRel);
+    let saved = unsafe {
+        (
+            crate::STATUS_CB,
+            crate::DISCONNECT_CB,
+            crate::BATTERY_CB,
+            crate::POWER_CB,
+            crate::DEFAULT_POWER_DISPATCH,
+        )
+    };
+    crate::set_default_power_dispatch(Some(default_power));
+    crate::set_status_callback(Some(status));
+    let status_ok = prepare()
+        && (|| {
+            crate::pad_status(0); // No host: public submission must fail silently.
+            if STATUS.load(Ordering::Relaxed) != 0 {
+                return false;
+            }
+            let _ = with_slot_mut(0, |slot| slot.pending_read = PendingReadKind::UserRead);
+            let queue = |tag| {
+                with_slot_mut(0, |slot| {
+                    slot.command_queue
+                        .enqueue_tagged(&[WM_CMD_CTRL_STATUS, 0], tag)
+                        .is_ok()
+                })
+                .unwrap_or(false)
+            };
+            let reply = || handle_wii_remote_report(0, &[0x20, 0, 0, 0, 0, 0, 100]);
+            queue(CommandTag::General)
+                && reply()
+                && STATUS.load(Ordering::Relaxed) == 0
+                && queue(CommandTag::PublicStatus)
+                && !handle_wii_remote_report(0, &[0x20, 0])
+                && STATUS.load(Ordering::Relaxed) == 0
+                && reply()
+                && reply()
+                && STATUS.load(Ordering::Relaxed) == 1
+        })();
+    crate::set_status_callback(None);
+    crate::set_disconnect_callback(Some(modern));
+    crate::set_battery_dead_callback(Some(legacy));
+    crate::set_power_button_callback(Some(legacy));
+    let fire = |reason| {
+        process_hid_event(bt::HidEvent::Disconnected { slot: 0, reason }, &mut false).is_ok()
+    };
+    let bat = crate::WPAD_DISCON_BATTERY_DIED;
+    let power = crate::WPAD_DISCON_POWER_OFF;
+    let modern_ok = prepare()
+        && fire(bat)
+        && fire(bat)
+        && REASON.load(Ordering::Relaxed) == 1 + u32::from(bat)
+        && LEGACY.load(Ordering::Relaxed) == 0;
+    crate::set_disconnect_callback(None);
+    let legacy_ok =
+        prepare() && fire(bat) && prepare() && fire(power) && LEGACY.load(Ordering::Relaxed) == 2;
+    crate::set_power_button_callback(None);
+    let close = |channel| {
+        process_hid_event(
+            bt::HidEvent::ChannelDisconnected { slot: 0, channel },
+            &mut false,
+        )
+        .is_ok()
+    };
+    let default_ok = prepare()
+        && close(bt::HidChannel::Control)
+        && close(bt::HidChannel::Interrupt)
+        && DEFAULT.load(Ordering::Relaxed) == 0
+        && fire(power)
+        && fire(power)
+        && DEFAULT.load(Ordering::Relaxed) == 1;
+    clear_slot(0);
+    crate::set_default_power_dispatch(saved.4);
+    crate::set_status_callback(saved.0);
+    crate::set_disconnect_callback(saved.1);
+    crate::set_battery_dead_callback(saved.2);
+    crate::set_power_button_callback(saved.3);
+    WPAD_GLOBAL_STATUS.store(saved_global, Ordering::Release);
+    (status_ok, modern_ok && legacy_ok && default_ok)
 }

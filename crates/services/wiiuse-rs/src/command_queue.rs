@@ -20,6 +20,7 @@ pub enum CommandTag {
     ExpansionEnableOne,
     ExpansionEnableTwo,
     SpeakerSetup,
+    PublicStatus,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

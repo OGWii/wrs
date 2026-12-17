@@ -23,6 +23,12 @@ pub fn run(logger: &mut ProbeLogger) {
     logger.section("WPAD LIFECYCLE PROBE");
     #[cfg(feature = "dolphin-automation")]
     {
+        let (status, disconnect) = wpad::dolphin_live_callback_probe();
+        logger.record(
+            "WPAD public status callback completes once per valid reply",
+            status,
+        );
+        logger.record("WPAD live disconnect routes its reason once", disconnect);
         probe_disabled_discovery(logger);
         let [bounded, unchanged, rejected] = wpad::dolphin_probe_registration_records();
         ogc_system::report(format_args!(
@@ -130,8 +136,8 @@ pub fn run(logger: &mut ProbeLogger) {
     let shutdown = wpad::shutdown();
     wpad::set_status_callback(None);
     logger.record(
-        "WPAD status callback receives valid shutdown channel notifications",
-        STATUS_CALLBACK_CHANNELS.load(Ordering::Acquire) != 0
+        "WPAD shutdown does not complete a status request",
+        STATUS_CALLBACK_CHANNELS.load(Ordering::Acquire) == 0
             && STATUS_CALLBACK_INVALID.load(Ordering::Acquire) == 0,
     );
     logger.note_i32("WPAD shutdown result", shutdown);

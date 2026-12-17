@@ -1612,6 +1612,7 @@ unsafe fn sys_init_once() -> bool {
                             true
                         }
                         startup_plan::StartupStep::Callbacks => {
+                            wpad::set_default_power_dispatch(Some(|| sys_do_power_cb()));
                             SYS_RESET_CALLBACK.store(
                                 default_reset_callback as *const () as usize,
                                 Ordering::Release,

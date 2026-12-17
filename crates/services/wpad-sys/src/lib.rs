@@ -750,10 +750,52 @@ fn reset_data(chan: usize) {
 }
 
 fn notify_status(chan: usize) {
-    unsafe {
-        if let Some(cb) = STATUS_CB {
-            cb(chan as i32);
-        }
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
+    let callback = unsafe { STATUS_CB };
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
+    if let Some(cb) = callback {
+        unsafe { cb(chan as i32) };
+    }
+}
+
+#[cfg(target_arch = "powerpc")]
+static mut DEFAULT_POWER_DISPATCH: Option<fn()> = None;
+
+/// Install the platform power dispatcher used by the default WPAD callback.
+#[cfg(target_arch = "powerpc")]
+pub fn set_default_power_dispatch(dispatch: Option<fn()>) {
+    let irq = ogc_lwp_driver::critical_enter();
+    unsafe { DEFAULT_POWER_DISPATCH = dispatch };
+    ogc_lwp_driver::critical_exit(irq);
+}
+
+#[cfg(target_arch = "powerpc")]
+fn notify_remote_disconnect(chan: usize, reason: u8) {
+    // Copy the selected callback before invoking user code. The dispatcher
+    // has already retired the slot and holds no controller or transport borrow.
+    let irq = ogc_lwp_driver::critical_enter();
+    let (modern, legacy, default_power) = unsafe {
+        (
+            DISCONNECT_CB,
+            match reason {
+                WPAD_DISCON_BATTERY_DIED => BATTERY_CB,
+                WPAD_DISCON_POWER_OFF => POWER_CB,
+                _ => None,
+            },
+            DEFAULT_POWER_DISPATCH,
+        )
+    };
+    ogc_lwp_driver::critical_exit(irq);
+    if let Some(callback) = modern {
+        unsafe { callback(chan as i32, reason) };
+    } else if let Some(callback) = legacy {
+        unsafe { callback(chan as i32) };
+    } else if reason == WPAD_DISCON_POWER_OFF
+        && let Some(dispatch) = default_power
+    {
+        dispatch();
     }
 }
 
@@ -796,7 +838,9 @@ fn set_connected(chan: usize, connected: bool) {
             WPAD_DATA_STATE[chan].btns_u = 0;
         }
     }
-    notify_status(chan);
+    if !cfg!(target_arch = "powerpc") {
+        notify_status(chan);
+    }
 }
 
 fn push_event(chan: usize) {
@@ -823,7 +867,8 @@ fn push_event(chan: usize) {
             REPORT_RING[chan][REPORT_RING_TAIL[chan]] = WPAD_DATA_STATE[chan];
             REPORT_RING_TAIL[chan] = (REPORT_RING_TAIL[chan] + 1) % WPAD_REPORT_RING_LEN;
         }
-        if WPAD_CONNECTED[chan].load(Ordering::Acquire)
+        if !cfg!(target_arch = "powerpc")
+            && WPAD_CONNECTED[chan].load(Ordering::Acquire)
             && WPAD_DATA_STATE[chan].battery_level <= 5
             && let Some(cb) = BATTERY_CB
         {
@@ -1628,15 +1673,27 @@ pub fn set_idle_timeout(seconds: u32) {
 }
 
 pub fn set_power_button_callback(cb: WpadShutdownCallback) {
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
     unsafe { POWER_CB = cb };
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
 }
 
 pub fn set_battery_dead_callback(cb: WpadShutdownCallback) {
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
     unsafe { BATTERY_CB = cb };
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
 }
 
 pub fn set_disconnect_callback(cb: WpadDisconnectCallback) {
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
     unsafe { DISCONNECT_CB = cb };
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
 }
 
 pub fn set_host_sync_button_callback(cb: WpadHostSyncBtnCallback) {
@@ -1644,7 +1701,11 @@ pub fn set_host_sync_button_callback(cb: WpadHostSyncBtnCallback) {
 }
 
 pub fn set_status_callback(cb: WpadStatusCallback) {
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
     unsafe { STATUS_CB = cb };
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
 }
 pub fn scan_pads() -> i32 {
     if cfg!(target_arch = "powerpc") {
@@ -2119,6 +2180,12 @@ pub fn pad_status(chan: i32) {
 
 pub fn is_battery_critical(chan: i32) -> bool {
     valid_chan(chan).is_some_and(|chan| WPAD_BATTERY_CRITICAL[chan].load(Ordering::Acquire))
+}
+
+/// Synthetic Dolphin check for live Wii Remote callback dispatch.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+pub fn dolphin_live_callback_probe() -> (bool, bool) {
+    powerpc_backend::dolphin_live_callback_probe()
 }
 
 #[cfg(all(test, target_arch = "powerpc"))]
