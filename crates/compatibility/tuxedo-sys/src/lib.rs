@@ -488,7 +488,11 @@ unsafe extern "C" fn cond_var_timeout(task: *mut KTickTask) {
         return;
     }
     unsafe {
-        k_thr_queue_cancel(ptr::addr_of_mut!(COND_WAIT_QUEUE), (*timeout).thread);
+        cancel_queue_wait(
+            ptr::addr_of_mut!(COND_WAIT_QUEUE),
+            (*timeout).thread,
+            PriorityDispatch::Deferred,
+        );
     }
 }
 
@@ -883,11 +887,18 @@ pub unsafe fn k_thr_queue_block(q: *mut KThrQueue, token: u32) -> u32 {
     }
 }
 
-unsafe fn unblock_queue(q: *mut KThrQueue, reference: u32, mask: bool, all: bool) {
+unsafe fn unblock_queue(
+    q: *mut KThrQueue,
+    reference: u32,
+    mask: bool,
+    all: bool,
+    dispatch: PriorityDispatch,
+) {
     if q.is_null() {
         return;
     }
     let irq = lwp::critical_enter();
+    let mut nominee = None;
     let mut current = unsafe { (*q).next };
     while !current.is_null() {
         let next = unsafe { (*wait_data(current)).link.next };
@@ -906,7 +917,13 @@ unsafe fn unblock_queue(q: *mut KThrQueue, reference: u32, mask: bool, all: bool
                     state_after_external_unblock((*current).state, (*current).suspend);
             }
             if let Some(handle) = unsafe { lwp_handle_for_object(current) } {
-                let _ = lwp::wake_thread_with_token(handle, delivered);
+                if lwp::wake_thread_with_token(handle, delivered)
+                    && nominee.is_none()
+                    && matches!(dispatch, PriorityDispatch::Immediate)
+                    && unsafe { (*current).suspend == 0 }
+                {
+                    nominee = Some(handle);
+                }
             }
             if !all {
                 break;
@@ -914,37 +931,39 @@ unsafe fn unblock_queue(q: *mut KThrQueue, reference: u32, mask: bool, all: bool
         }
         current = next;
     }
-    lwp::critical_exit(irq);
+    // Dispatch after processing the entire requested group, never during link
+    // mutation. C selects the first matching unsuspended queue entry.
+    // SAFETY: This is the one exit of the caller's critical section.
+    unsafe { lwp::critical_exit_to_higher_nominee(irq, nominee) };
 }
 
 /// # Safety
 /// `q` must point to a live queue object.
 pub unsafe fn k_thr_queue_unblock_one_by_value(q: *mut KThrQueue, reference: u32) {
-    unsafe { unblock_queue(q, reference, false, false) };
+    unsafe { unblock_queue(q, reference, false, false, PriorityDispatch::Immediate) };
 }
 /// # Safety
 /// `q` must point to a live queue object.
 pub unsafe fn k_thr_queue_unblock_one_by_mask(q: *mut KThrQueue, reference: u32) {
-    unsafe { unblock_queue(q, reference, true, false) };
+    unsafe { unblock_queue(q, reference, true, false, PriorityDispatch::Immediate) };
 }
 /// # Safety
 /// `q` must point to a live queue object.
 pub unsafe fn k_thr_queue_unblock_all_by_value(q: *mut KThrQueue, reference: u32) {
-    unsafe { unblock_queue(q, reference, false, true) };
+    unsafe { unblock_queue(q, reference, false, true, PriorityDispatch::Immediate) };
 }
 /// # Safety
 /// `q` must point to a live queue object.
 pub unsafe fn k_thr_queue_unblock_all_by_mask(q: *mut KThrQueue, reference: u32) {
-    unsafe { unblock_queue(q, reference, true, true) };
+    unsafe { unblock_queue(q, reference, true, true, PriorityDispatch::Immediate) };
 }
 
-/// # Safety
-/// `q` and `t` must point to live queue and thread objects owned by this module.
-pub unsafe fn k_thr_queue_cancel(q: *mut KThrQueue, t: *mut KThread) {
+unsafe fn cancel_queue_wait(q: *mut KThrQueue, t: *mut KThread, dispatch: PriorityDispatch) {
     if q.is_null() || t.is_null() {
         return;
     }
     let irq = lwp::critical_enter();
+    let mut nominee = None;
     unsafe {
         if (*t).state == KTHR_STATE_WAITING && (*wait_data(t)).queue == q {
             queue_remove(q, t);
@@ -952,10 +971,20 @@ pub unsafe fn k_thr_queue_cancel(q: *mut KThrQueue, t: *mut KThread) {
             (*t).state = state_after_external_unblock((*t).state, (*t).suspend);
             if let Some(handle) = lwp_handle_for_object(t) {
                 lwp::cancel_external_wait(q as usize, handle);
+                if matches!(dispatch, PriorityDispatch::Immediate) && (*t).suspend == 0 {
+                    nominee = Some(handle);
+                }
             }
         }
     }
-    lwp::critical_exit(irq);
+    // SAFETY: This is the one exit of the caller's critical section.
+    unsafe { lwp::critical_exit_to_higher_nominee(irq, nominee) };
+}
+
+/// # Safety
+/// `q` and `t` must point to live queue and thread objects owned by this module.
+pub unsafe fn k_thr_queue_cancel(q: *mut KThrQueue, t: *mut KThread) {
+    unsafe { cancel_queue_wait(q, t, PriorityDispatch::Immediate) };
 }
 
 /// # Safety
@@ -1120,7 +1149,13 @@ pub unsafe fn k_cond_var_signal(cv: *mut KCondVar) {
         return;
     }
     unsafe {
-        k_thr_queue_unblock_one_by_value(ptr::addr_of_mut!(COND_WAIT_QUEUE), cv as usize as u32);
+        unblock_queue(
+            ptr::addr_of_mut!(COND_WAIT_QUEUE),
+            cv as usize as u32,
+            false,
+            false,
+            PriorityDispatch::Deferred,
+        );
     }
 }
 
@@ -1131,7 +1166,13 @@ pub unsafe fn k_cond_var_broadcast(cv: *mut KCondVar) {
         return;
     }
     unsafe {
-        k_thr_queue_unblock_all_by_value(ptr::addr_of_mut!(COND_WAIT_QUEUE), cv as usize as u32);
+        unblock_queue(
+            ptr::addr_of_mut!(COND_WAIT_QUEUE),
+            cv as usize as u32,
+            false,
+            true,
+            PriorityDispatch::Deferred,
+        );
     }
 }
 

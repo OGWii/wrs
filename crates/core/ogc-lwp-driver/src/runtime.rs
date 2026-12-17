@@ -1873,6 +1873,25 @@ pub fn critical_exit(state: u32) {
     arch::restore_interrupts(state);
 }
 
+/// Leaves a scheduler critical section, dispatching only the nominated ready
+/// thread if it has strictly higher priority and this is ordinary context.
+///
+/// # Safety
+/// The current thread must hold the critical section entered by
+/// `critical_enter`. Pass its saved interrupt state exactly once; this
+/// releases that critical section on every path.
+#[doc(hidden)]
+pub unsafe fn critical_exit_to_higher_nominee(state: u32, nominee: Option<LwpThread>) {
+    if let Some(index) = nominee.and_then(thread_index) {
+        // SAFETY: The caller's critical section still excludes IRQ and
+        // scheduler mutation. The switch path restores the saved state.
+        if unsafe { dispatch_higher_peer_locked(index, state) } {
+            return;
+        }
+    }
+    critical_exit(state);
+}
+
 /// Creates a thread using caller-provided output and optional stack storage.
 ///
 /// # Safety
