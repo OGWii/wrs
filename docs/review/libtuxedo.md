@@ -233,8 +233,8 @@ export C struct layout or symbols. No physical hardware result is claimed.
 
 ## 2026-12-17: GameCube duration wrappers
 
-**Open implementation difference (source-confirmed).** The pinned C
-`KThreadSleepUs/Ms` and `KCondVarWaitNs/Us/Ms` use the target-specific
+**Implementation corrected; independent review and hardware verification are separate.**
+The pinned C `KThreadSleepUs/Ms` and `KCondVarWaitNs/Us/Ms` use the target-specific
 timebase rate: 40.5 MHz on GameCube and 60.75 MHz on Wii
 (`635e9e02`, `gc/tuxedo/thread.h:82–90`, `gc/tuxedo/sync.h:75–85`,
 `gc/tuxedo/ppc/clock.h:5–13,72–94`). The Rust wrappers share fixed Wii
@@ -244,7 +244,18 @@ On GameCube a 100 ms sleep or timed wait requests 6,075,000 ticks
 instead of 4,050,000. This is an existing API with incorrect GameCube
 duration conversion, not a missing scheduler or a raw-tick discrepancy.
 
-Next: select the target timebase for these conversions. Verify elapsed
-ticks via a real timed call in GameCube-mode Dolphin, with a Wii control
-and unit coverage for conversion boundaries. No runtime or hardware
-verification was performed in this audit.
+The GameCube build now uses the reduced 40.5 MHz ratios for the
+nanosecond, microsecond and millisecond wrappers. Its raw-tick paths and
+the Wii conversions are unchanged, including the pre-existing earlier
+overflow boundary of the Wii millisecond intermediate versus C.
+
+Wii and GameCube Dolphin runs were matched with the same focused source.
+Clean baseline `7db590f1` failed all five GameCube elapsed-tick checks
+(6,075,717–6,076,067 ticks). Clean code `d91ff2b1` passed all five
+(4,050,674–4,051,175). In both, the three condition waits timed out and
+reacquired the mutex. The Wii control passed before and after with an
+identical DOL. The registered Wii-mode `lwp_probe` passed 300/300.
+Extracted production conversion unit tests also passed under both
+configurations on the host. The focused DOL source, run receipts, and
+registered result are retained in the workspace verification archive
+`sdk-tuxedo-duration-20261217`. No physical hardware was used.
