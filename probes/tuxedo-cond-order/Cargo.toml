@@ -1,0 +1,13 @@
+[package]
+name = "native-cond-order"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+ogc-system = { path = "../../crates/core/ogc-system" }
+ogc-alloc = { path = "../../crates/core/ogc-alloc" }
+ogc-sysbase = { path = "../../crates/core/ogc-sysbase" }
+ogc-lwp-driver = { path = "../../crates/core/ogc-lwp-driver" }
+ogc-lwp-sys = { path = "../../crates/core/ogc-lwp-sys" }
+tuxedo-sys = { path = "../../crates/compatibility/tuxedo-sys" }
+[workspace]

@@ -76,4 +76,6 @@ pub use runtime::{
 pub use runtime::{alarm_arm, alarm_create, alarm_disarm};
 
 #[doc(hidden)]
-pub use runtime::{set_native_switch_callback, set_native_thread_context_mirror};
+pub use runtime::{
+    set_native_switch_callback, set_native_thread_context_mirror, set_thread_priority_deferred,
+};

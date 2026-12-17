@@ -385,7 +385,13 @@ unsafe fn queue_remove(queue: *mut KThrQueue, thread: *mut KThread) {
     wait.link.prev = ptr::null_mut();
 }
 
-unsafe fn update_dynamic_priority(mut thread: *mut KThread) {
+#[derive(Clone, Copy)]
+enum PriorityDispatch {
+    Immediate,
+    Deferred,
+}
+
+unsafe fn update_dynamic_priority(mut thread: *mut KThread, dispatch: PriorityDispatch) {
     while !thread.is_null() {
         let mut priority = unsafe { (*thread).baseprio };
         let first_waiter = unsafe { (*thread).waiters.next };
@@ -402,7 +408,11 @@ unsafe fn update_dynamic_priority(mut thread: *mut KThread) {
             thread_list_insert(thread);
         }
         if let Some(handle) = unsafe { lwp_handle_for_object(thread) } {
-            lwp::set_thread_priority(handle, to_lwp_priority(priority) as u32);
+            let priority = to_lwp_priority(priority) as u32;
+            match dispatch {
+                PriorityDispatch::Immediate => lwp::set_thread_priority(handle, priority),
+                PriorityDispatch::Deferred => lwp::set_thread_priority_deferred(handle, priority),
+            }
         }
         if unsafe { (*thread).state == KTHR_STATE_RUNNING } {
             break;
@@ -427,7 +437,11 @@ unsafe fn update_dynamic_priority(mut thread: *mut KThread) {
     }
 }
 
-unsafe fn remove_mutex_waiters(owner: *mut KThread, mutex: *mut KMutex) -> *mut KThread {
+unsafe fn remove_mutex_waiters(
+    owner: *mut KThread,
+    mutex: *mut KMutex,
+    dispatch: PriorityDispatch,
+) -> *mut KThread {
     let mut next_owner: *mut KThread = ptr::null_mut();
     let mut current = unsafe { (*owner).waiters.next };
     while !current.is_null() {
@@ -450,8 +464,8 @@ unsafe fn remove_mutex_waiters(owner: *mut KThread, mutex: *mut KMutex) -> *mut 
     }
     if !next_owner.is_null() {
         unsafe {
-            update_dynamic_priority(owner);
-            update_dynamic_priority(next_owner);
+            update_dynamic_priority(owner, dispatch);
+            update_dynamic_priority(next_owner, dispatch);
         }
     }
     next_owner
@@ -967,6 +981,10 @@ pub unsafe fn k_mutex_try_lock(m: *mut KMutex) -> bool {
 /// # Safety
 /// `m` must point to a live mutex object that remains valid while registered.
 pub unsafe fn k_mutex_lock(m: *mut KMutex) {
+    unsafe { mutex_lock(m, PriorityDispatch::Immediate) };
+}
+
+unsafe fn mutex_lock(m: *mut KMutex, dispatch: PriorityDispatch) {
     if m.is_null() {
         return;
     }
@@ -989,7 +1007,7 @@ pub unsafe fn k_mutex_lock(m: *mut KMutex) {
             (*wait_data(current)).token = m as usize;
             queue_insert(core::ptr::addr_of_mut!((*owner).waiters), current);
             if (*current).prio < (*owner).prio {
-                update_dynamic_priority(owner);
+                update_dynamic_priority(owner, dispatch);
             }
         }
         lwp::critical_exit(irq);
@@ -1015,14 +1033,22 @@ pub unsafe fn k_mutex_unlock(m: *mut KMutex) {
         return;
     }
 
-    let next_owner = unsafe { remove_mutex_waiters(current, m) };
-    unsafe { (*m).owner = next_owner };
+    unsafe { release_mutex_locked(m, current, PriorityDispatch::Immediate) };
+    lwp::critical_exit(irq);
+}
+
+unsafe fn release_mutex_locked(
+    mutex: *mut KMutex,
+    owner: *mut KThread,
+    dispatch: PriorityDispatch,
+) {
+    let next_owner = unsafe { remove_mutex_waiters(owner, mutex, dispatch) };
+    unsafe { (*mutex).owner = next_owner };
     if !next_owner.is_null()
         && let Some(handle) = unsafe { lwp_handle_for_object(next_owner) }
     {
         let _ = lwp::wake_thread_with_token(handle, 1);
     }
-    lwp::critical_exit(irq);
 }
 
 /// Returns whether `m` is owned by the current Tuxedo thread.
@@ -1112,18 +1138,7 @@ pub unsafe fn k_cond_var_broadcast(cv: *mut KCondVar) {
 /// # Safety
 /// `cv` and `m` must point to live objects, and the current thread must hold `m`.
 pub unsafe fn k_cond_var_wait(cv: *mut KCondVar, m: *mut KMutex) {
-    if cv.is_null() || m.is_null() {
-        return;
-    }
-    let current = unsafe { current_object() };
-    if current.is_null() || unsafe { (*m).owner != current } {
-        return;
-    }
-    unsafe {
-        k_mutex_unlock(m);
-        let _ = k_thr_queue_block(ptr::addr_of_mut!(COND_WAIT_QUEUE), cv as usize as u32);
-        k_mutex_lock(m);
-    }
+    unsafe { cond_var_wait(cv, m, None) };
 }
 
 /// # Safety
@@ -1133,26 +1148,40 @@ pub unsafe fn k_cond_var_wait_timeout_ticks(
     m: *mut KMutex,
     timeout_ticks: u64,
 ) -> bool {
-    if cv.is_null() || m.is_null() || timeout_ticks == 0 {
+    timeout_ticks != 0 && unsafe { cond_var_wait(cv, m, Some(timeout_ticks)) }
+}
+
+unsafe fn cond_var_wait(cv: *mut KCondVar, mutex: *mut KMutex, ticks: Option<u64>) -> bool {
+    if cv.is_null() || mutex.is_null() {
         return false;
     }
-    let current = unsafe { current_object() };
-    if current.is_null() || unsafe { (*m).owner != current } {
+    let irq = lwp::critical_enter();
+    let owner = unsafe { current_object() };
+    if owner.is_null() || unsafe { (*mutex).owner != owner } {
+        lwp::critical_exit(irq);
         return false;
     }
     let mut timeout = KCondVarTimeout {
         task: KTickTask::default(),
-        thread: current,
+        thread: owner,
     };
-    unsafe {
-        k_mutex_unlock(m);
-        k_tick_task_start(&mut timeout.task, Some(cond_var_timeout), timeout_ticks, 0);
+    // Cover release, timer arm, and queue/scheduler publication with one IRQ
+    // guard. Inherited-priority changes must not switch the owner away early.
+    let signaled = unsafe {
+        release_mutex_locked(mutex, owner, PriorityDispatch::Deferred);
+        if let Some(ticks) = ticks {
+            k_tick_task_start(&mut timeout.task, Some(cond_var_timeout), ticks, 0);
+        }
         let signaled =
             k_thr_queue_block(ptr::addr_of_mut!(COND_WAIT_QUEUE), cv as usize as u32) != 0;
-        k_tick_task_stop(&mut timeout.task);
-        k_mutex_lock(m);
+        if ticks.is_some() {
+            k_tick_task_stop(&mut timeout.task);
+        }
+        mutex_lock(mutex, PriorityDispatch::Deferred);
         signaled
-    }
+    };
+    lwp::critical_exit(irq);
+    signaled
 }
 
 /// # Safety
@@ -1358,7 +1387,11 @@ mod tests {
     }
     #[test]
     fn tick_conversions_match_tuxedo_clock_helpers() {
-        let expected_hz = if cfg!(gamecube) { 40_500_000 } else { 60_750_000 };
+        let expected_hz = if cfg!(gamecube) {
+            40_500_000
+        } else {
+            60_750_000
+        };
         assert_eq!(ns_to_ticks(1_000_000_000), expected_hz);
         assert_eq!(us_to_ticks(1_000_000), expected_hz);
         assert_eq!(ms_to_ticks(1_000), expected_hz);

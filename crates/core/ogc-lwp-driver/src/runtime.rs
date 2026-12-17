@@ -2735,6 +2735,17 @@ pub fn thread_is_suspended(thread: LwpThread) -> bool {
 }
 
 pub fn set_thread_priority(thread: LwpThread, priority: u32) {
+    set_thread_priority_inner(thread, priority, true);
+}
+
+/// Updates priority without switching or nominating an interrupt successor.
+/// Native synchronization uses this while publishing a wait under its IRQ guard.
+#[doc(hidden)]
+pub fn set_thread_priority_deferred(thread: LwpThread, priority: u32) {
+    set_thread_priority_inner(thread, priority, false);
+}
+
+fn set_thread_priority_inner(thread: LwpThread, priority: u32, dispatch: bool) {
     ensure_initialized();
     let irq = arch::disable_interrupts();
     let index = if thread == LWP_THREAD_NULL {
@@ -2754,6 +2765,10 @@ pub fn set_thread_priority(thread: LwpThread, priority: u32) {
         let old_priority = THREADS[current].effective_priority;
         THREADS[index].base_priority = decode_priority(priority);
         recompute_priority_chain_locked(index);
+        if !dispatch {
+            arch::restore_interrupts(irq);
+            return;
+        }
 
         if arch::in_exception() || ogc_sys::in_irq_dispatch() {
             // KThreadSwitchTo keeps the first nominee on equal priority.
