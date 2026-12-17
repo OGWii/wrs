@@ -342,3 +342,32 @@ fn full_matrix_inverse_checks_off_diagonal_cofactors() {
     unsafe { assert_eq!(mtx44_inverse(pointer, pointer), 1) };
     close(out, expected);
 }
+
+#[test]
+fn affine_point_transform_keeps_stock_paired_precision() {
+    let mat = [
+        [4096., f32::from_bits(0x3980_0000), -4096., 0.],
+        [-1., 0., f32::from_bits(0x3f80_0001), 0.],
+        [2., 3., 4., 5.],
+    ];
+    let mut out = GuVector::default();
+    let mut first = GuVector {
+        x: 1.,
+        y: 1.,
+        z: 1.,
+    };
+    unsafe { vec_multiply(&mat, &first, &mut out) };
+    assert_eq!(out.x.to_bits(), 0x3980_0000);
+    assert_eq!(out.z.to_bits(), 14.0_f32.to_bits());
+    let first_ptr = &mut first as *mut GuVector;
+    unsafe { vec_multiply(&mat, first_ptr.cast_const(), first_ptr) };
+    assert_eq!(first, out);
+
+    let near = GuVector {
+        x: 1.,
+        y: 1.,
+        z: f32::from_bits(0x3f7f_fffe),
+    };
+    unsafe { vec_multiply(&mat, &near, &mut out) };
+    assert_eq!(out.y.to_bits(), 0xa880_0000);
+}

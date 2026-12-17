@@ -375,12 +375,12 @@ pub unsafe fn vec_normalize_api(v: *mut GuVector) {
 /// overlap the destination.
 pub unsafe fn vec_multiply(mt: *const Mtx, src: *const GuVector, dst: *mut GuVector) {
     unsafe {
-        let mt = &*mt;
         let src = *src;
-        let dst = &mut *dst;
-        dst.x = mt[0][0] * src.x + mt[0][1] * src.y + mt[0][2] * src.z + mt[0][3];
-        dst.y = mt[1][0] * src.x + mt[1][1] * src.y + mt[1][2] * src.z + mt[1][3];
-        dst.z = mt[2][0] * src.x + mt[2][1] * src.y + mt[2][2] * src.z + mt[2][3];
+
+        // Stock GU adds the two fused paired-single lane results.
+        let row = |[x, y, z, t]: [f32; 4]| fma(z, src.z, x * src.x) + fma(t, 1.0, y * src.y);
+        let [x, y, z] = (*mt).map(row);
+        *dst = GuVector { x, y, z };
     }
 }
 
@@ -1271,6 +1271,29 @@ pub unsafe fn mtx44_inverse(src: *const Mtx44, inv: *mut Mtx44) -> u32 {
 
         1
     }
+}
+
+#[inline]
+fn fma(a: f32, b: f32, c: f32) -> f32 {
+    #[cfg(target_arch = "powerpc")]
+    {
+        let out: f32;
+        // SAFETY: The operands are FPR values; fmadds does not access memory.
+        unsafe {
+            core::arch::asm!(
+                "fmadds {out}, {a}, {b}, {c}",
+                out = lateout(freg) out,
+                a = in(freg) a,
+                b = in(freg) b,
+                c = in(freg) c,
+                options(nomem, nostack)
+            );
+        }
+        out
+    }
+
+    #[cfg(not(target_arch = "powerpc"))]
+    libm::fmaf(a, b, c)
 }
 
 #[cfg(test)]
