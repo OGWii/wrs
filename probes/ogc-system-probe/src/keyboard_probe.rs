@@ -16,6 +16,12 @@ pub fn run(logger: &mut ProbeLogger) {
         start_result == -6 && stdin_device == 0x1234,
     );
 
+    // SAFETY: no USB keyboard worker or device has been opened by this probe.
+    let (compose, altgr, keypad) = unsafe { keyboard::dolphin_symbol_probe() };
+    logger.record("dead key and Compose", compose);
+    logger.record("AltGr and matched releases", altgr);
+    logger.record("NumLock and Shift keypad selection", keypad);
+
     probe_usb_hid(logger);
 
     logger.record("usb keyboard init", keyboard::initialize() == 0);

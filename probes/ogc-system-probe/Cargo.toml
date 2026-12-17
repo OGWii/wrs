@@ -64,7 +64,7 @@ mp3player-sys = { path = "../../crates/media/mp3player-sys", features = ["sndlib
 ogc-input-sys = { path = "../../crates/services/ogc-input-sys" }
 tinysmb-sys = { path = "../../crates/compatibility/tinysmb-sys" }
 tuxedo-sys = { path = "../../crates/compatibility/tuxedo-sys" }
-wiikeyboard-sys = { path = "../../crates/compatibility/wiikeyboard-sys" }
+wiikeyboard-sys = { path = "../../crates/compatibility/wiikeyboard-sys", features = ["dolphin-probe-hooks"] }
 wpad-sys = { path = "../../crates/services/wpad-sys" }
 
 # ogc
