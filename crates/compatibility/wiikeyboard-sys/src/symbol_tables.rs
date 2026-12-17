@@ -1,7 +1,28 @@
 // Derived from NetBSD wscons tables in libogc 635e9e02.
 // License and copyright notices: see ../LICENSE-NetBSD.
 
+pub(super) const fn base_layout(layout: u8) -> u8 {
+    if layout == super::LAYOUT_DE_NODEAD {
+        1
+    } else {
+        layout
+    }
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
+    if layout == super::LAYOUT_DE_NODEAD {
+        // NetBSD wscons de-nodead overrides only these three HID usages.
+        let overlay = match key {
+            46 => Some([0x0027, 0x0060, 0x0027, 0x0060]),
+            48 => Some([0x002b, 0x002a, 0x007e, 0x007e]),
+            53 => Some([0x005e, 0x00b0, 0x005e, 0x00b0]),
+            _ => None,
+        };
+        if overlay.is_some() {
+            return overlay;
+        }
+    }
+    let layout = base_layout(layout);
     Some(match (layout, key) {
         (0, 230) => [0xf108, 0xf109, 0xf108, 0xf109],
         (1, 16) => [0x006d, 0x004d, 0x00b5, 0x00b5],

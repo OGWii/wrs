@@ -138,6 +138,7 @@ static HOST_DEVICE_PRESENT: AtomicBool = AtomicBool::new(false);
 static LED_BITS: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_MODIFIERS: AtomicU16 = AtomicU16::new(0);
 static CALLBACK_PRESENT: AtomicBool = AtomicBool::new(false);
+const LAYOUT_DE_NODEAD: u8 = 7;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -580,6 +581,7 @@ fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
         return symbol;
     }
 
+    let layout = symbol_tables::base_layout(layout);
     let is_letter = ((4..=29).contains(&key_code) && !(layout == 2 && key_code == 16))
         || (matches!(layout, 2 | 3) && key_code == 51);
     let use_shifted = if is_letter { shift ^ caps } else { shift };
@@ -742,7 +744,7 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
     match name {
         b"us" => Some(0),
         b"de" | b"de-de" => Some(1),
-        b"de-nodead" | b"de-de-nodead" => Some(1),
+        b"de-nodead" | b"de-de-nodead" => Some(LAYOUT_DE_NODEAD),
         b"fr" | b"fr-fr" | b"fr-azerty" => Some(2),
         b"es" | b"es-es" => Some(3),
         b"it" | b"it-it" => Some(4),
@@ -2628,5 +2630,98 @@ pub unsafe fn dolphin_symbol_probe() -> (bool, bool, bool) {
         compose,
         altgr,
         navigation && number && digit_release && shifted,
+    )
+}
+
+/// Check German no-dead-key selection and the production event FIFO.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_de_nodead_probe() -> (bool, bool, bool, bool) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (false, false, false, false);
+    }
+    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
+    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
+    let event = |kind, key, symbol| {
+        queue_pop().is_some_and(|e| e.type_ == kind && e.keycode == key && e.symbol == symbol)
+    };
+    let modifier_pair = |key, column, symbol| {
+        reset_scan_state();
+        queue_flush();
+        if column >= 2 {
+            press(230);
+        }
+        if column % 2 != 0 {
+            press(225);
+        }
+        queue_flush();
+        press(key);
+        let pressed = event(KEYBOARD_PRESSED, key, symbol);
+        if column % 2 != 0 {
+            release(225);
+        }
+        if column >= 2 {
+            release(230);
+        }
+        queue_flush();
+        release(key);
+        let released = event(KEYBOARD_RELEASED, key, symbol);
+        pressed && released
+    };
+    let german = layout_from_map_contents(b"de\n");
+    let nodead = layout_from_map_contents(b"de-nodead\n");
+    let selected =
+        nodead.is_some() && nodead != german && layout_from_name(b"de-de-nodead") == nodead;
+    KEYBOARD_LAYOUT.store(nodead.unwrap_or(0), Ordering::Release);
+    let mut overrides = true;
+    for (key, expected) in [
+        (46, [0x0027, 0x0060, 0x0027, 0x0060]),
+        (48, [0x002b, 0x002a, 0x007e, 0x007e]),
+        (53, [0x005e, 0x00b0, 0x005e, 0x00b0]),
+    ] {
+        for (column, symbol) in expected.into_iter().enumerate() {
+            overrides &= modifier_pair(key, column, symbol);
+        }
+    }
+
+    let mut inherited = true;
+    for (key, column, symbol) in [(28, 0, 0x007a), (29, 1, 0x0059), (20, 2, 0x0040)] {
+        inherited &= modifier_pair(key, column, symbol);
+    }
+    reset_scan_state();
+    queue_flush();
+    press(46);
+    inherited &= event(KEYBOARD_PRESSED, 46, 0x0027);
+    release(46);
+    inherited &= event(KEYBOARD_RELEASED, 46, 0x0027);
+    press(4);
+    inherited &= event(KEYBOARD_PRESSED, 4, 0x0061);
+    release(4);
+    inherited &= event(KEYBOARD_RELEASED, 4, 0x0061);
+
+    KEYBOARD_LAYOUT.store(german.unwrap_or(0), Ordering::Release);
+    reset_scan_state();
+    queue_flush();
+    press(46);
+    release(46);
+    let suppressed = queue_pop().is_none();
+    press(4);
+    let accented = event(KEYBOARD_PRESSED, 4, 0x00e1);
+    release(4);
+    let accent_release = event(KEYBOARD_RELEASED, 4, 0x00e1);
+
+    reset_scan_state();
+    queue_flush();
+    KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (
+        selected,
+        overrides,
+        inherited,
+        suppressed && accented && accent_release,
     )
 }
