@@ -34,7 +34,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
             0
         }
         super::LAYOUT_PT | super::LAYOUT_PT_APPLE | super::LAYOUT_LA => 0,
-        layout if nordic_parent(layout).is_some() => 0,
+        layout if nordic_parent(layout).is_some() || is_swiss_layout(layout) => 0,
         _ => layout,
     }
 }
@@ -293,6 +293,66 @@ fn latin_american_symbols(key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Swiss wscons rows: pinned libogc 635e9e02, libwiikeyboard/ukbdmap.c:716–758.
+const fn is_swiss_layout(layout: u8) -> bool {
+    matches!(
+        layout,
+        super::LAYOUT_SG | super::LAYOUT_SG_NODEAD | super::LAYOUT_SF | super::LAYOUT_SF_NODEAD
+    )
+}
+
+fn swiss_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
+    if !is_swiss_layout(layout) {
+        return None;
+    }
+    if matches!(layout, super::LAYOUT_SG_NODEAD | super::LAYOUT_SF_NODEAD) {
+        // These three keys are the same overlay on each respective parent.
+        match key {
+            45 => return Some([0x0027, 0x003f, 0x00b4, 0x00b4]),
+            46 => return Some([0x005e, 0x0060, 0x007e, 0x007e]),
+            48 => return Some([0x00a8, 0x0021, 0x005d, 0x005d]),
+            _ => {}
+        }
+    }
+    if matches!(layout, super::LAYOUT_SF | super::LAYOUT_SF_NODEAD) {
+        match key {
+            47 => return Some([0x00e8, 0x00fc, 0x005b, 0x005b]),
+            51 => return Some([0x00e9, 0x00f6, 0x00e9, 0x00f6]),
+            52 => return Some([0x00e0, 0x00e4, 0x007b, 0x007b]),
+            _ => {}
+        }
+    }
+    Some(match key {
+        8 => [0x0065, 0x0045, 0x00a4, 0x00a4],
+        28 => [0x007a, 0x005a, 0x007a, 0x005a],
+        29 => [0x0079, 0x0059, 0x0079, 0x0059],
+        30 => [0x0031, 0x002b, 0x007c, 0x007c],
+        31 => [0x0032, 0x0022, 0x0040, 0x0040],
+        32 => [0x0033, 0x002a, 0x0023, 0x0023],
+        33 => [0x0034, 0x00e7, 0x0034, 0x00e7],
+        35 => [0x0036, 0x0026, 0x00ac, 0x00ac],
+        36 => [0x0037, 0x002f, 0x00a6, 0x00a6],
+        37 => [0x0038, 0x0028, 0x00a2, 0x00a2],
+        38 => [0x0039, 0x0029, 0x0039, 0x0029],
+        39 => [0x0030, 0x003d, 0x0030, 0x003d],
+        45 => [0x0027, 0x003f, 0x0301, 0x0301],
+        46 => [0x0302, 0x0300, 0x0303, 0x0303],
+        47 => [0x00fc, 0x00e8, 0x005b, 0x005b],
+        48 => [0x0308, 0x0021, 0x005d, 0x005d],
+        49 => [0x0024, 0x00a3, 0x007d, 0x007d],
+        50 => [0x0024, 0x00a3, 0x007d, 0x007d],
+        51 => [0x00f6, 0x00e9, 0x00f6, 0x00e9],
+        52 => [0x00e4, 0x00e0, 0x007b, 0x007b],
+        53 => [0x00a7, 0x00b0, 0x030a, 0x030a],
+        54 => [0x002c, 0x003b, 0x002c, 0x003b],
+        55 => [0x002e, 0x003a, 0x002e, 0x003a],
+        56 => [0x002d, 0x005f, 0x002d, 0x005f],
+        100 => [0x003c, 0x003e, 0x005c, 0x005c],
+        230 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -311,6 +371,9 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_LA
         && let Some(groups) = latin_american_symbols(key)
     {
+        return Some(groups);
+    }
+    if let Some(groups) = swiss_symbols(layout, key) {
         return Some(groups);
     }
     let logical = modifier_keycode(layout, key);
