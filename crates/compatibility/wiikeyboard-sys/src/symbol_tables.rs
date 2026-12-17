@@ -811,7 +811,7 @@ fn cyrillic_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
 }
 
 fn us_child_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
-    let local = match layout {
+    match layout {
         super::LAYOUT_US_IOPENER => iopener_symbols(key),
         super::LAYOUT_LT => lithuanian_symbols(key),
         super::LAYOUT_LV => latvian_symbols(key),
@@ -819,19 +819,8 @@ fn us_child_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
         super::LAYOUT_SI => slovenian_symbols(key),
         super::LAYOUT_HU => hungarian_symbols(key),
         super::LAYOUT_RU | super::LAYOUT_UA => cyrillic_symbols(layout, key),
-        _ => return None,
-    };
-    // These selected US children expose inherited real modifier symbols,
-    // not C command metadata. The old US and other legacy paths stay put.
-    local.or_else(|| {
-        let symbol = match key {
-            224 => super::KS_CONTROL_L,
-            226 => super::KS_ALT_L,
-            228 => super::KS_CONTROL_R,
-            _ => return None,
-        };
-        Some([symbol; 4])
-    })
+        _ => None,
+    }
 }
 
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {

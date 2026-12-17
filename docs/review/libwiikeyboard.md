@@ -111,7 +111,7 @@ Validation: `cargo check -p wiikeyboard-sys --target powerpc-unknown-linux-gnu` 
 ### Confirmed mismatches and open findings
 
 1. **Historical function-key finding (corrected below).** The old review treated the C map's command tag as a group symbol. C's runtime lookup strips that tag before it fills the symbol groups (wskbdutil.c:349–371), so the former Rust command-looking output was not C parity. The original implementation and test results in this section are historical.
-2. **Modifier-key event symbols are lost, including the lock symbols whose state was fixed.** C's US map defines Caps Lock, Hold Screen, and Num Lock (`ukbdmap.c:104,117-130`); `keyboard.c` writes the chosen keysym into `event.symbol` after modifier handling (`:211-230,257-268,270-290,367-370`). Rust has no mappings for keycodes 57, 71, 83, or the modifier keycodes in `translate_symbol`; the US table ends at 56 and the only later special mappings are F1-F12, so the resulting `KeyboardEvent.symbol` is zero (`lib.rs:385-423,721-726`). For example, C emits `KS_Caps_Lock` (`wsksymdef.h:488`) while Rust emits zero for keycode 57. Lock state and LED transitions now match on press, but the event symbol and corresponding stdin byte do not.
+2. **Historical modifier-key finding (see current status below).** C's US map defines Caps Lock, Hold Screen, and Num Lock (`ukbdmap.c:104,117-130`); `keyboard.c` writes the chosen keysym into `event.symbol` after modifier handling (`:211-230,257-268,270-290,367-370`). Rust has no mappings for keycodes 57, 71, 83, or the modifier keycodes in `translate_symbol`; the US table ends at 56 and the only later special mappings are F1-F12, so the resulting `KeyboardEvent.symbol` is zero (`lib.rs:385-423,721-726`). For example, C emits `KS_Caps_Lock` (`wsksymdef.h:488`) while Rust emits zero for keycode 57. Lock state and LED transitions now match on press, but the event symbol and corresponding stdin byte do not.
 3. **The Rust stdin bridge does not consume events from the public event FIFO as C does.** When C `KEYBOARD_Init` receives a keypress callback, it creates `_kbd_buf_thread` (`keyboard.c:576-599`). That worker removes each next event from the same `_queue` via `KEYBOARD_GetEvent`, subject to stdin-buffer space, and enqueues only pressed symbols (`:433-446`). Rust instead enqueues a public `KeyboardEvent` and independently pushes the pressed symbol to `STDIN_KEY_QUEUE` from `submit_usb_event` (`lib.rs:721-731`); the stdin reader drains only that second queue (`:266-289`). With stdin enabled, Rust therefore lets `get_event` observe events that C's stdin worker consumes, and it has different event ordering/competition semantics. The queue-growth tests do not cover this behavior.
 4. **Keyboard discovery omits C's connection LED flash.** After a successful open, C turns on the Num/Caps/Scroll LEDs, waits 200 ms, turns them off, resets modifier/held state, and queues a connected event (`keyboard.c:375-404`). Rust's `powerpc_find_keyboard` resets state and emits a connected event, but it does not perform the LED on/off sequence (`lib.rs:980-1006`). This changes the visible connection behavior and delays the first scan differently. No regression covers the startup feedback sequence.
 5. **A failed poll-thread creation can leave stdin replaced when C would not install it.** C installs `std_in` only after the polling thread and optional buffer thread have both been created successfully (`keyboard.c:560-600`). Rust replaces stdin before `start_keyboard_thread` and returns on a thread-creation error after clearing its callback/init flag, without restoring the previous stdin device (`lib.rs:1393-1407`). A failing `create_thread` can therefore leave `STDIN_DEVICE` installed with no keyboard worker; C returns `-6` before changing stdin. No regression injects this failure.
@@ -365,3 +365,19 @@ and UK/Nordic/Dvorak controls passed. A clean rebuild matched the green DOL.
 
 Independent source review is pending. The test did not access a map file,
 a USB keyboard, or a physical Wii. This result covers one layout variant.
+
+
+## Native inherited Ctrl/Alt event symbols
+
+Pinned C strips command metadata from usages 224, 226 and 228 before
+event selection. Legacy fallback command-like event values are not C
+semantics. Native Control_L (f103), Alt_L (f107) and Control_R (f104)
+now come from the shared inherited symbol fallback. Explicit layout
+entries and the physical Ctrl/Caps swap still take precedence; where
+physical 224 maps to Caps its symbol remains f105. Modifier flags are
+unchanged. This changes the existing stdin bridge's low byte for
+affected presses to 03, 07 or 04, as in C; it does not implement terminal
+commands or any system action. Older fixtures that explicitly expected
+f10e/f10f describe previous Rust behavior. Right Alt/Compose, GUI,
+usage 120, general modifier overflow, stdin lifecycle and physical
+devices are not closed by this correction.

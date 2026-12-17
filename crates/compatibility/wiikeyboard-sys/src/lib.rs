@@ -76,7 +76,6 @@ const KS_ALT_L: u16 = 0xf107;
 const KS_ALT_R: u16 = 0xf108;
 const KS_NUM_LOCK: u16 = 0xf10b;
 const KS_HOLD_SCREEN: u16 = 0xf10c;
-const KS_CMD1: u16 = 0xf10e;
 const KS_CMD2: u16 = 0xf10f;
 const KS_META_L: u16 = 0xf110;
 const KS_META_R: u16 = 0xf111;
@@ -548,29 +547,12 @@ fn modifier_lock_key_symbol(key_code: u8, modifiers: u16) -> Option<u16> {
         57 => KS_CAPS_LOCK,
         71 => KS_HOLD_SCREEN,
         83 => KS_NUM_LOCK,
-        224 => {
-            if shifted {
-                KS_CONTROL_L
-            } else {
-                KS_CMD1
-            }
-        }
+        // Pinned wscons strips Cmd1/Cmd2 metadata before selecting these inherited symbols.
+        224 => KS_CONTROL_L,
         225 => KS_SHIFT_L,
-        226 => {
-            if shifted {
-                KS_ALT_L
-            } else {
-                KS_CMD2
-            }
-        }
+        226 => KS_ALT_L,
         227 => KS_META_L,
-        228 => {
-            if shifted {
-                KS_CONTROL_R
-            } else {
-                KS_CMD1
-            }
-        }
+        228 => KS_CONTROL_R,
         229 => KS_SHIFT_R,
         230 => {
             if shifted {
