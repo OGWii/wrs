@@ -230,3 +230,21 @@ the actual ring after a wake, rejects empty/oversized backing storage
 and returns an error if a blocking wait is attempted in exception
 context or with interrupts disabled. The typed borrowing API does not
 export C struct layout or symbols. No physical hardware result is claimed.
+
+## 2026-12-17: GameCube duration wrappers
+
+**Open implementation difference (source-confirmed).** The pinned C
+`KThreadSleepUs/Ms` and `KCondVarWaitNs/Us/Ms` use the target-specific
+timebase rate: 40.5 MHz on GameCube and 60.75 MHz on Wii
+(`635e9e02`, `gc/tuxedo/thread.h:82–90`, `gc/tuxedo/sync.h:75–85`,
+`gc/tuxedo/ppc/clock.h:5–13,72–94`). The Rust wrappers share fixed Wii
+conversions (`6a17c60f`,
+`crates/compatibility/tuxedo-sys/src/lib.rs:487–506,790–796,1147–1162`).
+On GameCube a 100 ms sleep or timed wait requests 6,075,000 ticks
+instead of 4,050,000. This is an existing API with incorrect GameCube
+duration conversion, not a missing scheduler or a raw-tick discrepancy.
+
+Next: select the target timebase for these conversions. Verify elapsed
+ticks via a real timed call in GameCube-mode Dolphin, with a Wii control
+and unit coverage for conversion boundaries. No runtime or hardware
+verification was performed in this audit.

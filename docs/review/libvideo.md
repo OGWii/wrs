@@ -175,3 +175,21 @@ timed-out selection retirement requires idle hardware and release by the
 previous software owner, and the bounded queue-policy test confirms
 that timeout release notifies all old waiters instead of the normal one.
 No physical Gecko or stuck MMIO test was run.
+
+## 2026-12-17: ANSI truecolor framebuffer chroma
+
+**Open implementation difference (source-confirmed).** The pinned C
+console clamps RGB inputs and uses signed intermediate arithmetic for
+Cb and Cr before division and bias (`635e9e02`,
+`libogc/console.c:46–73,717–805`). Rust already parses ANSI truecolor
+foreground and background escapes, but its framebuffer conversion uses
+unsigned subtraction (`6a17c60f`,
+`crates/hardware/ogc-video/src/lib.rs:1587–1613,1654–1719`). Valid colors
+with negative chroma numerators can overflow in checked builds or
+produce wrong packed pixel bytes in wrapping builds.
+
+Next: match the signed conversion, then compare representative ANSI
+foreground/background pixel words to the pinned C output using a
+disposable framebuffer in Dolphin. This finding concerns truecolor
+output, not palette colors or the Gecko stream. No runtime or hardware
+verification was performed in this audit.
