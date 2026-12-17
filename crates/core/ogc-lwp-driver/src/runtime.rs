@@ -4022,8 +4022,8 @@ const fn requests_timeslice(priority: u8) -> bool {
 /// Set the interval for same-priority thread rotation.
 ///
 /// A value of 0 disables rotation. A value of 1 keeps the current interval or
-/// selects 10 milliseconds when no interval is active, matching
-/// `SYS_SetTimeslice` in libogc.
+/// selects 10 milliseconds when no interval is active. Effective interval
+/// changes clear the native switch callback, matching `SYS_SetTimeslice`.
 pub fn set_timeslice(ticks: u32) -> i32 {
     ensure_initialized();
     let irq = arch::disable_interrupts();
@@ -4033,7 +4033,7 @@ pub fn set_timeslice(ticks: u32) -> i32 {
         arch::restore_interrupts(irq);
         return LWP_SUCCESSFUL;
     }
-
+    unsafe { NATIVE_SWITCH_CALLBACK = None };
     if next == 0 {
         TIMESLICE_EXPIRED.store(false, Ordering::Release);
         unsafe {
