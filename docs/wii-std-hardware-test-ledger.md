@@ -26,17 +26,16 @@ Wii models. Keep the deliberate stall deferred.
 
 ## October 2026 hardware and evidence
 
-The combined readiness and network runs below used the Wii at `10.0.0.242`.
+The combined readiness and network runs below used one Wii.
 Its native settings reported `RVL-001(USA)`, IOS 58 revision 6176, and
 Hollywood revision `0x11`. The printed motherboard field was `unknown`; no PCB
 label was available for these runs. The probe had a supplied display label of
-`RVL-001 (USA)`, which is not a separate hardware measurement. The host was
-`10.0.0.238`.
+`RVL-001 (USA)`, which is not a separate hardware measurement.
 
 The user also reported a 54-check thread/runtime DOL pass on an RVL-101 with an
 RVK-CPU-01 board. A separate older thread DOL pass was reported on an
 RVL-CPU-20 console, likely an RVL-001. These are separate reports and do not
-identify the motherboard of the console at `10.0.0.242`. See the
+identify the motherboard of the console used for the combined runs. See the
 [thread evidence](wii-std-thread-evidence.txt) and its linked photos.
 
 ## Completed probe runs
@@ -64,8 +63,7 @@ The final network pass has its own
 [structured report](hardware-evidence/wii-std-network-rvl001-20261015.json),
 [screen](hardware-evidence/wii-std-network-rvl001-20261015.png), and
 [host peer log](hardware-evidence/wii-std-network-peer-rvl001-20261015.log).
-Additional raw reports and screenshots are in each run directory under
-`target/wii-runs/` while those build artifacts remain available.
+Use the original run IDs to identify additional raw evidence when it is available.
 
 The network-only runs used `--focus=network`. The presence of `--media=both`
 in their launch arguments does not mean the SD or USB suites ran. They provide
