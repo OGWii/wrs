@@ -314,3 +314,33 @@ No physical hardware was used. The doc-hidden driver critical-exit
 helper requires the caller's live scheduler critical section and
 consumes its saved IRQ state exactly once. This helper is exercised
 through the direct queue calls, not verified as a standalone API.
+
+## 2026-12-17 ordinary mutex unlock handoff
+
+Pinned C `635e9e02` prepares the handoff without switching, publishes the
+new owner, and only then checks global strictly higher-priority runnable
+work if the old owner's effective priority dropped
+(`tuxedo/sync.c:10–78,134–155`, `tuxedo/thread_priv.h:120–126`).
+The previous Rust path could dispatch an unrelated ready thread during
+priority restoration while the old owner was still published. With no
+other ready thread it could instead fail to dispatch the transferred
+waiter before returning.
+
+Rust ordinary unlock now defers the donation updates through the wait-list
+handoff, publishes the new owner and wakes it under the existing IRQ
+mask, then uses the driver's ordinary self-demotion selection. It keeps
+the strict comparison and does not nominate only the new owner: an
+unrelated eligible thread can run after handoff if the new owner is
+suspended. Ordinary lock, native condition sequencing, direct queues
+and mailboxes retain their existing policies.
+
+Identical inert Wii and GameCube Dolphin probes improved from 4/7 to
+7/7. The donated waiter now runs before return when eligible; the
+observer sees the new suspended owner (not the old owner), and with
+both runnable the transferred higher-priority waiter runs first.
+Uncontended, equal, lower and suspended-without-observer controls and
+interrupt state restoration passed on both versions. The prior direct
+queue and condition-order witnesses continue to pass in both modes. The
+stock registered Wii-mode LWP probe passed 301 checks.
+This does not qualify IRQ-return ordering, reentry, transitive multiple
+mutex scenarios, or physical hardware.
