@@ -1585,28 +1585,14 @@ unsafe fn resolve_bg(console: &PrintConsole) -> u32 {
 }
 
 fn rgb8_to_ycbcr(r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> u32 {
-    let clamp = |value: u8| value.clamp(16, 240);
-    let (r1, g1, b1, r2, g2, b2) = (
-        clamp(r1),
-        clamp(g1),
-        clamp(b1),
-        clamp(r2),
-        clamp(g2),
-        clamp(b2),
-    );
-    let y1 = (77 * u32::from(r1) + 150 * u32::from(g1) + 29 * u32::from(b1)) / 256;
-    let y2 = (77 * u32::from(r2) + 150 * u32::from(g2) + 29 * u32::from(b2)) / 256;
-    let cb = (112 * (u32::from(b1) + u32::from(b2))
-        - 74 * (u32::from(g1) + u32::from(g2))
-        - 38 * (u32::from(r1) + u32::from(r2)))
-        / 512
-        + 128;
-    let cr = (112 * (u32::from(r1) + u32::from(r2))
-        - 94 * (u32::from(g1) + u32::from(g2))
-        - 18 * (u32::from(b1) + u32::from(b2)))
-        / 512
-        + 128;
-    (y1 << 24) | (cb << 16) | (y2 << 8) | cr
+    let [r1, g1, b1, r2, g2, b2] = [r1, g1, b1, r2, g2, b2].map(|v| i32::from(v.clamp(16, 240)));
+    let y1 = (77 * r1 + 150 * g1 + 29 * b1) / 256;
+    let y2 = (77 * r2 + 150 * g2 + 29 * b2) / 256;
+    // C promotes these channels to signed ints; negative chroma truncates
+    // toward zero before the bias. Keep each component in its output byte.
+    let cb = (112 * (b1 + b2) - 74 * (g1 + g2) - 38 * (r1 + r2)) / 512 + 128;
+    let cr = (112 * (r1 + r2) - 94 * (g1 + g2) - 18 * (b1 + b2)) / 512 + 128;
+    u32::from_be_bytes([y1 as u8, cb as u8, y2 as u8, cr as u8])
 }
 
 fn single_rgb8_to_ycbcr(r: u8, g: u8, b: u8) -> u32 {
