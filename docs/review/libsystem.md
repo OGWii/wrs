@@ -237,3 +237,32 @@ C floors of 121,500 and 81,000 ticks respectively. The final builds
 reproduced the tested DOLs byte for byte on the current integration base.
 No physical test ran. The broad source audit retained nine pre-existing
 findings outside this diff, with byte-identical output against baseline.
+
+## 2026-12-17 reset callback queue capacity
+
+Pinned libogc `635e9e02` traverses the entire reset callback queue in
+ascending priority order, FIFO for equal priorities, and always checks
+SRAM once after callback processing (`libogc/system.c:354–373,1267–1289`).
+Rust's prior 64-entry snapshot missed remaining callbacks and returned
+not ready even if every registered callback would have succeeded.
+
+Rust now advances a protected cursor through the existing intrusive
+queue without allocating. Callbacks and diagnostic hooks execute outside
+the queue lock. Unregistering a pending node advances the cursor before
+the node can be released, while an already-selected callback retains its
+documented in-flight lifetime. New registrations are deferred to the
+next pass and merged stably. Nested diagnostic passes return not ready
+without dispatching; they do not authorize reentrant system reset.
+Normal startup clears an idle queue but cannot invalidate an active
+diagnostic cursor.
+
+The identical inert diagnostic DOL went from 3/5 to 5/5 in both Wii
+and GameCube modes in private headless Dolphin. It dispatched 65 ready
+callbacks and all 66 with a final-position rejection, and preserved
+enabled and disabled external-interrupt states through registration,
+dispatch, and removal. These DOLs ran a non-final diagnostic pass with
+WPAD disabled, not a real reset. The extracted C traversal passed six
+inert cases, and the extracted Rust host fixture separately exercised
+the final flag, SRAM failure, deferred insertion ordering, cursor repair,
+and reentry. Actual shutdown, physical interrupt timing and controller
+shutdown were not tested.
