@@ -221,3 +221,19 @@ for both kinds. The unchanged probe source did not compile against the
 baseline because the Rust API was absent. The registered runtime probe
 also includes this case. This is not an accuracy or RTC availability claim,
 a physical result, or a C/Newlib export or null/errno contract.
+
+## 2026-12-17 non-yielding microsecond delay
+
+The public Rust `busy_wait_us` covers C `udelay` from
+`gc/ogc/lwp_watchdog.h` and its timebase loop in `tuxedo/tick.c:135`.
+It floors fractional ticks using the nominal target rates (60.75 MHz
+Wii, 40.5 MHz GameCube). It reads the wrapping timebase without yielding,
+masking interrupts, or writing a clock. Rust returns immediately for zero.
+This typed API is not a raw clock-setting or Newlib ABI change.
+
+Seven host clock tests passed. Independently reviewed Wii and GameCube
+Dolphin builds observed 121,502 and 81,002 ticks for the 2 ms call, against
+C floors of 121,500 and 81,000 ticks respectively. The final builds
+reproduced the tested DOLs byte for byte on the current integration base.
+No physical test ran. The broad source audit retained nine pre-existing
+findings outside this diff, with byte-identical output against baseline.
