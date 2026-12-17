@@ -1,5 +1,12 @@
 # Development results
 
+## 2026-12-17 physical Wii raw IPC vector preparation
+
+A read-only /dev/es title-count probe ran on real Wii with the shared
+synchronous and asynchronous IOS vector preparation. The
+[live IPC evidence](docs/review/libipc-core.md#2026-12-17-physical-wii-read-only-vector-probe)
+records the scoped transport pass and the separate final report interruption.
+
 ## 2026-12-16 physical Wii diagnostics
 
 The [hardware ledger](docs/wii-std-hardware-test-ledger.md) records 66/66

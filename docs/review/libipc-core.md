@@ -2,6 +2,31 @@
 
 Status: the 2026-11-27 independent source review found no request-retirement or deferred-callback ownership mismatch. The later lifecycle guard serializes public IOS launch/reload calls, and the ES close path restores descriptor state after a rejected submission; the competing-close probe passed in Dolphin. A broader independent concurrency review remains open. Actual IOS launch and `/dev/es` failure behavior, physical cache/DMA, loader, and Wii behavior also remain open.
 
+## 2026-12-17 physical Wii read-only vector probe
+
+The sync and async loops use one private helper to flush and convert an
+already validated vector. Validation remains before preparation. Pointer
+backup, debug marks, reply invalidation, restoration, callback ownership,
+and rejected-submission rollback remain in their original paths.
+
+On a physical Wii, one aligned four-byte /dev/es title-count query through
+the raw synchronous API returned zero and restored the vector. The raw
+asynchronous query submitted successfully. The live identity-bound log
+recorded one callback at the result checkpoint, a zero IOS result, output
+matching the synchronous query, restoration of the original vector
+pointer and length, and all 28 trailing guard bytes unchanged. The test
+made no storage writes. Four numbered pages were captured. Fresh video
+and a separate Wiiload readiness check confirmed HBC return.
+
+The exact test DOL SHA-256 was
+`5ae687f07bf92a7d490852da395ee72166dd3399fd44cb85ad5e97942e986c42`.
+It used SDK base `1c76521133a8faf4b477ee2f2383ca1f7ee11aee`, the same IPC
+change, and a local probe. This is a physical runtime result for one
+ordinary read-only request, not Dolphin evidence or a broader DMA,
+concurrency, rejection, or forced recovery qualification. The connection
+reset before the final WIR2 report arrived. Its cause remains unverified;
+the end-to-end reporting run is incomplete.
+
 ## Scope and source map
 
 Reviewed Rust production source in `ogc-ipc`, `ogc-sys`, and `ogc-sysbase`:
