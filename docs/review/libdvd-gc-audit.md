@@ -106,3 +106,38 @@ Mount now follows the C GameCube sequence more closely. It performs the hard res
 Successful read callbacks now receive the transferred byte count, and successful disk-ID/mount callbacks receive `DVD_DISKIDSIZE`, matching the C callback contract. Completion marks the block terminal and clears the active request before invoking the user callback; scheduler waiters are released after the callback, matching C's observable callback/state order without calling user code under the Rust queue mutex.
 
 The Rust transport still polls GameCube DI completion rather than reproducing libogc's interrupt implementation. Under the project parity rule this is an implementation difference, not a remaining source blocker: the named externally observable state, retry/remount, progress, result, and callback-order mismatches are now represented. Runtime timing and hardware behavior still require re-review.
+
+## 2026-12-16: GameCube cover interrupt handoff
+
+Scope: the cover wait only. At C revision
+`635e9e02878dbdc11a5077089e973df33a93fea5`, `libogc/dvd.c` stops
+the motor and arms the cover interrupt (1040–1049, 1661–1667,
+2084–2094). The interrupt handler acknowledges the cover event
+(1359–1366). The state machine reports state 3 and result -4 for
+command 4 (987–995, 1632–1646).
+
+The earlier audit accepted polling as an implementation difference.
+Both Rust builds still complete the failed BS read once with -4 in
+state 3. The difference measured here is the wait itself. The GameCube
+worker now arms the DI cover interrupt and sleeps on an LWP queue.
+The Wii IOS path still checks for removal before its wait ioctl.
+Command completion and user callbacks still run on the worker.
+
+Safety differences: a pending event with the lid open is acknowledged
+and rearmed, not reported as a closure. This prevents premature recovery
+when the emulator signals both edges. A pre-existing DI handler or
+enabled IRQ causes the wait to fail instead of replacing the owner.
+The ownership check covers the interrupt registration and mask, not
+concurrent use of the command/status registers by a second driver.
+
+Dolphin 2609b-dirty, private headless profiles, two generated GameCube
+discs, AutoDiscChange enabled. At `d40af32c` the cover register went
+4 → 5 → 4 without arming the IRQ. At `73887486` it went 4 → 2 → 3 → 0.
+The reinitialization check kept the wait armed. The second failed BS
+request with another handler installed returned a fatal error without
+replacing the handler. The separate Wii-mode no-disc `dvd_probe` DOL
+passed 186/186 in NoGUI using its emulated Gecko log. This was a direct
+run, not an xtask suite result. Evidence: `sdk-gcdvd-cover-20261216`.
+
+This does not prove physical behavior, all retry/remount paths, or the
+timing of C callbacks. The C reference was inspected, not executed.

@@ -484,3 +484,13 @@ requested-value assertions remain intact. The C Wii `net_getsockopt`
 implementation returns -EINVAL without issuing an IOS request, so the
 working Rust readback is additional functionality. No production network
 code changed. Full graphical runtime and physical Wii evidence remain open.
+
+## 2026-12-16: GameCube build prerequisite
+
+At `48d8383a`, the PowerPC backend compiled a call to
+`wc24_startup::may_recover` on GameCube but excluded the module (E0433).
+Commit `d40af32c` gives the pure classifier the same PowerPC condition
+as its caller. Both DVD comparison builds use that prerequisite.
+The classifier host test passed and the GameCube probe built and
+launched in Dolphin. No WC24 service was exercised on GameCube.
+Evidence: `sdk-gcdvd-cover-20261216`.
