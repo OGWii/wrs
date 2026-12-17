@@ -101,14 +101,12 @@ pub(crate) fn ir_aspect_vres(aspect: i32) -> (i32, [u32; 2]) {
 }
 
 pub(crate) fn ir_position_offset(aspect: i32, sensor_bar_bottom: bool) -> [i32; 2] {
-    let y = if aspect == 1 {
-        if sensor_bar_bottom { -70 } else { 70 }
-    } else if sensor_bar_bottom {
-        -100
+    let above = if aspect == 1 {
+        WM_ASPECT_16_9_Y as i32 / 2 - 70
     } else {
-        100
+        WM_ASPECT_4_3_Y as i32 / 2 - 100
     };
-    [0, y]
+    [0, if sensor_bar_bottom { -above } else { above }]
 }
 
 pub(crate) fn apply_read_report_buttons(current: &mut WpadData, report: &[u8]) -> bool {
@@ -1043,6 +1041,42 @@ pub(crate) fn decode_expansion_calibration(data: &[u8], exp: &mut Expansion) -> 
 
 #[cfg(all(test, target_arch = "powerpc"))]
 mod tests {
+    #[test]
+    fn ir_sensor_bar_offsets_match_pinned_wiiuse() {
+        use super::ir_position_offset;
+        assert_eq!(ir_position_offset(0, false), [0, 110]);
+        assert_eq!(ir_position_offset(0, true), [0, -110]);
+        assert_eq!(ir_position_offset(1, false), [0, 115]);
+        assert_eq!(ir_position_offset(1, true), [0, -115]);
+    }
+
+    #[test]
+    fn ir_sensor_bar_bounds_and_projection_match_pinned_wiiuse() {
+        use super::{ir_convert_to_vres, ir_correct_for_bounds, ir_position_offset};
+        for (aspect, bottom, first, last) in [
+            (0, false, 284.0, 704.0),
+            (0, true, 64.0, 484.0),
+            (1, false, 314.0, 684.0),
+            (1, true, 84.0, 454.0),
+        ] {
+            let [ox, oy] = ir_position_offset(aspect, bottom);
+            for (mut y, valid, projected_y) in [
+                (first - 1.0, false, 0.0),
+                (first, true, 0.0),
+                (last, true, 479.0),
+                (last + 1.0, false, 0.0),
+            ] {
+                let mut x = 512.0;
+                assert_eq!(ir_correct_for_bounds(&mut x, &mut y, aspect, ox, oy), valid);
+                if valid {
+                    ir_convert_to_vres(&mut x, &mut y, aspect, 639, 479);
+                    assert_eq!(x, 319.5);
+                    assert_eq!(y, projected_y);
+                }
+            }
+        }
+    }
+
     use super::*;
     use crate::WPAD_BUTTON_A;
     use crate::WPAD_MAX_IR_DOTS;
