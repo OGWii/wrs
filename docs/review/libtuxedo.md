@@ -259,3 +259,29 @@ Extracted production conversion unit tests also passed under both
 configurations on the host. The focused DOL source, run receipts, and
 registered result are retained in the workspace verification archive
 `sdk-tuxedo-duration-20261217`. No physical hardware was used.
+
+## Native condition wait publication, 2026-12-17
+
+Pinned C 635e9e02 disables interrupts from mutex release through condition
+enqueue and, for a timed wait, through timer start and stop. Reacquisition
+also precedes restoring the caller's interrupt state (tuxedo/sync.c:168–220).
+The native Rust wait now follows that ordering. Priority inheritance still
+updates both owners, but the condition-specific handoff defers switching
+or interrupt nomination until the block is published. Ordinary native mutex
+calls and the legacy LWP condition wait path are unchanged.
+
+The focused emulator probe used the same public production calls in Wii and
+GameCube modes, without injected hooks. At fe482327 the native one-tick
+wait lost its timeout and returned as signaled only when a separate rescue
+timer ran at 300,918 ticks. In the candidate it timed out at 1,343 ticks,
+reacquired the mutex and did not use the rescue signal. In both modes
+the contention case now waits until queue enrollment and mutex handoff
+before the medium-priority notifier can signal. Both runs retained owner,
+priority, and join checks. Zero, ordinary timeout, ordinary IRQ signal and
+untimed control paths passed. The registered Wii-mode LWP probe passed
+301/301. The unchanged in-tree focused source rebuilds to the same tested
+DOL bytes. Independent source review approved this specific change.
+
+See probes/tuxedo-cond-order and the workspace verification archive
+sdk-native-cond-order-20261217. Physical hardware, timer-slot exhaustion,
+and broader native synchronization parity remain unverified.
