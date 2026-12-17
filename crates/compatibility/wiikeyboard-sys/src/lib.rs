@@ -144,6 +144,12 @@ const LAYOUT_US_DVORAK_SWAPCTRLCAPS: u8 = 9;
 const LAYOUT_US_SWAPCTRLCAPS: u8 = 10;
 const LAYOUT_FR_SWAPCTRLCAPS: u8 = 11;
 const LAYOUT_JP_SWAPCTRLCAPS: u8 = 12;
+const LAYOUT_DK: u8 = 13;
+const LAYOUT_DK_NODEAD: u8 = 14;
+const LAYOUT_SV: u8 = 15;
+const LAYOUT_SV_NODEAD: u8 = 16;
+const LAYOUT_NO: u8 = 17;
+const LAYOUT_NO_NODEAD: u8 = 18;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -760,6 +766,12 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"nl" | b"nl-nl" => Some(5),
         b"jp" | b"jp-jp" => Some(6),
         b"jp-swapctrlcaps" => Some(LAYOUT_JP_SWAPCTRLCAPS),
+        b"dk" => Some(LAYOUT_DK),
+        b"dk-nodead" => Some(LAYOUT_DK_NODEAD),
+        b"sv" => Some(LAYOUT_SV),
+        b"sv-nodead" => Some(LAYOUT_SV_NODEAD),
+        b"no" => Some(LAYOUT_NO),
+        b"no-nodead" => Some(LAYOUT_NO_NODEAD),
         _ => None,
     }
 }
@@ -3036,4 +3048,133 @@ pub unsafe fn dolphin_parent_swapctrlcaps_probe() -> (u8, u8, u8, u8, bool) {
         inherited,
         name && control && caps && map && ordinary,
     )
+}
+
+#[cfg(feature = "dolphin-probe-hooks")]
+mod nordic_probe_vectors;
+
+/// Compare the named Nordic maps through production keyboard translation.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_nordic_probe() -> (u8, u16, u16, u8, u8, u8) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (0, 0, 0, 0, 0, 0);
+    }
+    let original = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let names: [&[u8]; 6] = [
+        b"dk\n",
+        b"dk-nodead\n",
+        b"sv\n",
+        b"sv-nodead\n",
+        b"no\n",
+        b"no-nodead\n",
+    ];
+    let reset = || {
+        reset_scan_state();
+        queue_flush();
+    };
+    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
+    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
+    let event = |kind, key, symbol| {
+        queue_pop().is_some_and(|e| e.type_ == kind && e.keycode == key && e.symbol == symbol)
+    };
+    let pair = |key, symbol| {
+        press(key);
+        let down = event(KEYBOARD_PRESSED, key, symbol);
+        release(key);
+        event(KEYBOARD_RELEASED, key, symbol) && down && queue_pop().is_none()
+    };
+    let (mut selected, mut cells, mut total, mut modes, mut caps, mut inherited) =
+        (0, 0, 0, 0, 0, 0);
+    let mut seen = [None; 6];
+    for (i, name) in names.into_iter().enumerate() {
+        let layout = layout_from_map_contents(name);
+        let bit = 1 << i;
+        if layout.is_some() && !seen[..i].contains(&layout) {
+            selected |= bit;
+        }
+        seen[i] = layout;
+        KEYBOARD_LAYOUT.store(layout.unwrap_or(0), Ordering::Release);
+
+        for &(key, groups) in nordic_probe_vectors::ROWS[i] {
+            for (column, expected) in groups.into_iter().enumerate() {
+                reset();
+                if column & 2 != 0 {
+                    press(230);
+                }
+                if column & 1 != 0 {
+                    press(225);
+                }
+                queue_flush();
+                let composed = match expected {
+                    0x0300 => Some(0x00e0),
+                    0x0301 => Some(0x00e1),
+                    0x0302 => Some(0x00e2),
+                    0x0303 => Some(0x00e3),
+                    0x0308 => Some(0x00e4),
+                    _ => None,
+                };
+                let matched = if let Some(output) = composed {
+                    press(key);
+                    let silent_press = queue_pop().is_none();
+                    release(key);
+                    let silent_release = queue_pop().is_none();
+                    if column & 1 != 0 {
+                        release(225);
+                    }
+                    if column & 2 != 0 {
+                        release(230);
+                    }
+                    queue_flush();
+                    pair(4, output) && silent_press && silent_release
+                } else {
+                    pair(key, expected)
+                };
+                total += 1;
+                if matched {
+                    cells += 1;
+                }
+            }
+        }
+
+        reset();
+        press(230);
+        let mode = queue_pop().is_some_and(|e| {
+            e.type_ == KEYBOARD_PRESSED && e.symbol == 0xf10a && e.modifiers == MOD_MODESHIFT
+        });
+        let group_two = pair(31, 0x0040);
+        press(224);
+        queue_flush();
+        let ctrl_base = pair(31, 0x0032);
+        release(224);
+        queue_flush();
+        let restored = pair(31, 0x0040);
+        release(230);
+        let released_mode = queue_pop().is_some_and(|e| {
+            e.type_ == KEYBOARD_RELEASED && e.symbol == 0xf10a && e.modifiers == 0
+        });
+        if mode && group_two && ctrl_base && restored && released_mode {
+            modes |= bit;
+        }
+
+        reset();
+        press(57);
+        release(57);
+        queue_flush();
+        if pair(51, [0x00c6, 0x00c6, 0x00d6, 0x00d6, 0x00d8, 0x00d8][i]) {
+            caps |= bit;
+        }
+
+        reset();
+        if pair(4, 0x0061) && pair(40, 0x000d) && pair(44, 0x0020) {
+            inherited |= bit;
+        }
+    }
+    reset();
+    KEYBOARD_LAYOUT.store(original, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (selected, cells, total, modes, caps, inherited)
 }

@@ -11,6 +11,17 @@ const fn swap_ctrl_caps_parent(layout: u8) -> Option<u8> {
     })
 }
 
+const fn nordic_parent(layout: u8) -> Option<u8> {
+    Some(match layout {
+        super::LAYOUT_DK => 0,
+        super::LAYOUT_SV | super::LAYOUT_NO => super::LAYOUT_DK,
+        super::LAYOUT_DK_NODEAD => super::LAYOUT_DK,
+        super::LAYOUT_SV_NODEAD => super::LAYOUT_SV,
+        super::LAYOUT_NO_NODEAD => super::LAYOUT_NO,
+        _ => return None,
+    })
+}
+
 pub(super) const fn base_layout(layout: u8) -> u8 {
     let layout = match swap_ctrl_caps_parent(layout) {
         Some(parent) => parent,
@@ -19,6 +30,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
     match layout {
         super::LAYOUT_DE_NODEAD => 1,
         super::LAYOUT_US_DVORAK => 0,
+        layout if nordic_parent(layout).is_some() => 0,
         _ => layout,
     }
 }
@@ -81,7 +93,63 @@ pub(super) const fn modifier_keycode(layout: u8, key: u8) -> u8 {
     }
 }
 
+// Expanded from each nearest complete C Nordic row. Omitted columns in a
+// local C row repeat or uppercase that local row rather than the parent's.
+fn nordic_symbols(mut layout: u8, key: u8) -> Option<[u16; 4]> {
+    use super::{
+        LAYOUT_DK, LAYOUT_DK_NODEAD, LAYOUT_NO, LAYOUT_NO_NODEAD, LAYOUT_SV, LAYOUT_SV_NODEAD,
+    };
+    while let Some(parent) = nordic_parent(layout) {
+        return Some(match (layout, key) {
+            (LAYOUT_DK, 31) => [0x0032, 0x0022, 0x0040, 0x0040],
+            (LAYOUT_DK, 32) => [0x0033, 0x0023, 0x00a3, 0x00a3],
+            (LAYOUT_DK, 33) => [0x0034, 0x00a4, 0x0024, 0x0024],
+            (LAYOUT_DK, 35) => [0x0036, 0x0026, 0x0036, 0x0026],
+            (LAYOUT_DK, 36) => [0x0037, 0x002f, 0x007b, 0x007b],
+            (LAYOUT_DK, 37) => [0x0038, 0x0028, 0x005b, 0x005b],
+            (LAYOUT_DK, 38) => [0x0039, 0x0029, 0x005d, 0x005d],
+            (LAYOUT_DK, 39) => [0x0030, 0x003d, 0x007d, 0x007d],
+            (LAYOUT_DK, 45) => [0x002b, 0x003f, 0x002b, 0x003f],
+            (LAYOUT_DK, 46) => [0x0301, 0x0300, 0x007c, 0x007c],
+            (LAYOUT_DK, 47) => [0x00e5, 0x00c5, 0x00e5, 0x00c5],
+            (LAYOUT_DK, 48) => [0x0308, 0x0302, 0x0303, 0x0303],
+            (LAYOUT_DK, 49 | 50) => [0x0027, 0x002a, 0x0027, 0x002a],
+            (LAYOUT_DK, 51) => [0x00e6, 0x00c6, 0x00e6, 0x00c6],
+            (LAYOUT_DK, 52) => [0x00f8, 0x00d8, 0x00f8, 0x00d8],
+            (LAYOUT_DK, 53) => [0x00bd, 0x00b6, 0x00bd, 0x00b6],
+            (LAYOUT_DK, 54) => [0x002c, 0x003b, 0x002c, 0x003b],
+            (LAYOUT_DK, 55) => [0x002e, 0x003a, 0x002e, 0x003a],
+            (LAYOUT_DK, 56) => [0x002d, 0x005f, 0x002d, 0x005f],
+            (LAYOUT_DK, 100) => [0x003c, 0x003e, 0x005c, 0x005c],
+            (LAYOUT_DK, 230) => [0xf10a, 0xf109, 0xf10a, 0xf109],
+            (LAYOUT_SV, 45) => [0x002b, 0x003f, 0x005c, 0x005c],
+            (LAYOUT_SV, 51) => [0x00f6, 0x00d6, 0x00f6, 0x00d6],
+            (LAYOUT_SV, 52) => [0x00e4, 0x00c4, 0x00e4, 0x00c4],
+            (LAYOUT_SV, 53) => [0x00a7, 0x00bd, 0x00a7, 0x00bd],
+            (LAYOUT_SV, 100) => [0x003c, 0x003e, 0x007c, 0x007c],
+            (LAYOUT_NO, 46) => [0x005c, 0x0300, 0x0301, 0x0301],
+            (LAYOUT_NO, 51) => [0x00f8, 0x00d8, 0x00f8, 0x00d8],
+            (LAYOUT_NO, 52) => [0x00e6, 0x00c6, 0x00e6, 0x00c6],
+            (LAYOUT_NO, 53) => [0x007c, 0x00b6, 0x007c, 0x00b6],
+            (LAYOUT_NO, 100) => [0x003c, 0x003e, 0x003c, 0x003e],
+            (LAYOUT_DK_NODEAD | LAYOUT_SV_NODEAD, 46) => [0x0027, 0x0060, 0x007c, 0x007c],
+            (LAYOUT_NO_NODEAD, 46) => [0x005c, 0x0060, 0x00b4, 0x00b4],
+            (LAYOUT_DK_NODEAD | LAYOUT_SV_NODEAD | LAYOUT_NO_NODEAD, 48) => {
+                [0x00a8, 0x005e, 0x007e, 0x007e]
+            }
+            _ => {
+                layout = parent;
+                continue;
+            }
+        });
+    }
+    None
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
+    if let Some(groups) = nordic_symbols(layout, key) {
+        return Some(groups);
+    }
     let logical = modifier_keycode(layout, key);
     if logical != key {
         // The wscons command field is not an event symbol. The same logical
