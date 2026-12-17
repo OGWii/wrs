@@ -142,23 +142,20 @@ unsafe impl Send for Mount {}
 
 static MOUNTS: SpinLock<BTreeMap<Vec<u8>, Box<Mount>>> = SpinLock::new(BTreeMap::new());
 
+const MAX_MOUNT_NAME_BYTES: usize = 8;
+
 fn normalize_mount_name(name: &CStr) -> Option<Vec<u8>> {
-    let bytes = name.to_bytes();
-    if bytes.is_empty() || bytes.len() > 8 {
+    // Keep the existing limit on the mount call's raw input.
+    if name.to_bytes().len() > MAX_MOUNT_NAME_BYTES {
         return None;
     }
-
-    let mut normalized = Vec::with_capacity(bytes.len() + 1);
-    normalized.extend_from_slice(bytes);
-    if bytes.last().copied() != Some(b':') {
-        normalized.push(b':');
-    }
-    Some(normalized)
+    normalize_lookup_name(name)
 }
 
 fn normalize_lookup_name(name: &CStr) -> Option<Vec<u8>> {
     let bytes = name.to_bytes();
-    if bytes.is_empty() || bytes.len() > 8 {
+    let device = bytes.strip_suffix(b":").unwrap_or(bytes);
+    if bytes.is_empty() || device.len() > MAX_MOUNT_NAME_BYTES {
         return None;
     }
 
@@ -1306,15 +1303,25 @@ mod tests {
         };
         clear_mounts();
         prepare_image(b"TESTVOL");
-        let name = c"disc";
+        let name = c"eightchr";
+        let alias = c"eightchr:";
         let disc = test_disc();
 
+        assert!(!mount(alias, &disc));
         assert!(mount(name, &disc));
-        let label = volume_label(name);
-        assert!(!label.is_null());
-        assert_eq!(unsafe { CStr::from_ptr(label).to_bytes() }, b"TESTVOL");
-        assert!(unmount(name));
+        for spelling in [name, alias] {
+            let label = volume_label(spelling);
+            assert!(!label.is_null());
+            assert_eq!(unsafe { CStr::from_ptr(label).to_bytes() }, b"TESTVOL");
+        }
+        for invalid in [c"", c"ninechars", c"ninechars:"] {
+            assert!(normalize_lookup_name(invalid).is_none());
+            assert!(volume_label(invalid).is_null());
+            assert!(!unmount(invalid));
+        }
+        assert!(unmount(alias));
         assert!(volume_label(name).is_null());
+        assert!(volume_label(alias).is_null());
     }
 
     #[test]
