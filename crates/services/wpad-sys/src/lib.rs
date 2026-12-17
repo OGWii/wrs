@@ -1785,6 +1785,9 @@ pub fn rumble(chan: i32, status: i32) -> i32 {
         let Some(chan) = valid_chan(chan) else {
             return WPAD_ERR_BAD_CHANNEL as i32;
         };
+        if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED {
+            return WPAD_ERR_NOT_READY as i32;
+        }
         return powerpc_backend::rumble_if_present(chan, status != 0);
     }
     if !wpad_host_compatibility_enabled() {
