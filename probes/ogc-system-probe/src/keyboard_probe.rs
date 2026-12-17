@@ -30,6 +30,13 @@ pub fn run(logger: &mut ProbeLogger) {
     logger.record("German inherited keys and literal apostrophe", inherited);
     logger.record("normal German acute composition", de_compose);
 
+    // SAFETY: no USB keyboard worker or device has been opened by this probe.
+    let (selected, matched, inherited, us_control) = unsafe { keyboard::dolphin_us_dvorak_probe() };
+    logger.record("US Dvorak named layout selection", selected);
+    logger.record("US Dvorak 198 press and release pairs", matched == 198);
+    logger.record("US Dvorak inherited keys", inherited);
+    logger.record("ordinary US layout unchanged by Dvorak", us_control);
+
     probe_usb_hid(logger);
 
     logger.record("usb keyboard init", keyboard::initialize() == 0);

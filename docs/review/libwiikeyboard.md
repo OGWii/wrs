@@ -236,3 +236,21 @@ Independent source review matched the exact tested patch. The registered
 keyboard DOL compiled and linked but did not run. The focused run did not
 open a real map file or keyboard, exercise CRLF input, or verify Dvorak or
 other maps. Physical Wii verification remains open.
+
+## 2026-12-17 plain US Dvorak
+
+The pinned C plain US Dvorak map inherits US and overrides 33 HID usages
+(`libwiikeyboard/ukbdmap.c:572-607,1091`). The Rust event path now uses
+the same overlay, preserving the existing US fallback and letter-versus-
+punctuation Caps Lock behavior. This does not add the combined
+`us-dvorak-swapctrlcaps` layout.
+
+Exact matched Wii-mode Dolphin runs used the production event FIFO without
+opening a USB device. Baseline mapped zero of 198 override cases; the integrated
+candidate mapped all 198 press/release cases. The inherited/unlisted and
+ordinary US controls also passed. The six modifier combinations include
+Right Alt held, not a physical AltGr group-switch test; release used the
+same modifiers as press. Integrated green DOL SHA-256:
+`6fbade49c2f627760177e65c93d5d3f56e66728eb404f3e02820c0e0a881d6da`.
+Independent source review checked the C symbol and inheritance table. No
+actual keyboard, config-file opening, or physical Wii verification occurred.
