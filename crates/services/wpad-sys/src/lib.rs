@@ -637,6 +637,38 @@ static mut REPORT_RING: [[WpadData; WPAD_REPORT_RING_LEN]; WPAD_MAX_DEVICES] =
     [EMPTY_REPORT_RING; WPAD_MAX_DEVICES];
 static mut REPORT_RING_HEAD: [usize; WPAD_MAX_DEVICES] = [0; WPAD_MAX_DEVICES];
 static mut REPORT_RING_TAIL: [usize; WPAD_MAX_DEVICES] = [0; WPAD_MAX_DEVICES];
+// The first N frames in the active FIFO precede the latest IR configuration.
+static mut STALE_IR_PREFIX: [usize; WPAD_MAX_DEVICES] = [0; WPAD_MAX_DEVICES];
+
+fn invalidate_ir_sample(data: &mut WpadData) {
+    data.ir.valid = 0;
+    data.ir.smooth_valid = 0;
+    data.ir.raw_valid = 0;
+    data.ir.error_cnt = wii_remote::ERROR_MAX_COUNT as f32;
+    data.ir.x = 0.0;
+    data.ir.y = 0.0;
+    data.data_present &= !WPAD_DATA_IR;
+}
+
+// Caller holds the IRQ guard on Wii.
+fn stale_queued_ir(chan: usize) {
+    unsafe {
+        STALE_IR_PREFIX[chan] = if !EVENT_BUFS[chan].is_null() && EVENT_BUF_COUNTS[chan] != 0 {
+            EVENT_BUF_QUEUED[chan] as usize
+        } else {
+            REPORT_RING_COUNT[chan]
+        };
+    }
+}
+
+fn consume_stale_ir(chan: usize) -> bool {
+    unsafe {
+        let stale = STALE_IR_PREFIX[chan] != 0;
+        STALE_IR_PREFIX[chan] = STALE_IR_PREFIX[chan].saturating_sub(1);
+        stale
+    }
+}
+
 static mut REPORT_RING_COUNT: [usize; WPAD_MAX_DEVICES] = [0; WPAD_MAX_DEVICES];
 
 #[inline]
@@ -726,6 +758,8 @@ fn valid_chan(chan: i32) -> Option<usize> {
 }
 
 fn reset_data(chan: usize) {
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
     WPAD_BATTERY_CRITICAL[chan].store(false, Ordering::Release);
     unsafe {
         WPAD_DATA_STATE[chan].err = if WPAD_CONNECTED[chan].load(Ordering::Acquire) {
@@ -749,6 +783,9 @@ fn reset_data(chan: usize) {
         REPORT_RING_TAIL[chan] = 0;
         REPORT_RING_COUNT[chan] = 0;
     }
+    stale_queued_ir(chan);
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
     WPAD_DROPPED[chan].store(0, Ordering::Release);
     WPAD_CONSUMED_BUTTONS[chan].store(0, Ordering::Release);
 }
@@ -811,7 +848,10 @@ unsafe fn pop_event(chan: usize) -> Option<WpadData> {
             if EVENT_BUF_QUEUED[chan] == 0 {
                 return None;
             }
-            let event = *bufs.add(EVENT_BUF_HEAD[chan] as usize);
+            let mut event = *bufs.add(EVENT_BUF_HEAD[chan] as usize);
+            if consume_stale_ir(chan) {
+                invalidate_ir_sample(&mut event);
+            }
             EVENT_BUF_HEAD[chan] = (EVENT_BUF_HEAD[chan] + 1) % capacity;
             EVENT_BUF_QUEUED[chan] -= 1;
             return Some(event);
@@ -819,7 +859,10 @@ unsafe fn pop_event(chan: usize) -> Option<WpadData> {
         if REPORT_RING_COUNT[chan] == 0 {
             return None;
         }
-        let event = REPORT_RING[chan][REPORT_RING_HEAD[chan]];
+        let mut event = REPORT_RING[chan][REPORT_RING_HEAD[chan]];
+        if consume_stale_ir(chan) {
+            invalidate_ir_sample(&mut event);
+        }
         REPORT_RING_HEAD[chan] = (REPORT_RING_HEAD[chan] + 1) % WPAD_REPORT_RING_LEN;
         REPORT_RING_COUNT[chan] -= 1;
         Some(event)
@@ -847,7 +890,7 @@ fn set_connected(chan: usize, connected: bool) {
     }
 }
 
-fn push_event(chan: usize) {
+fn enqueue_event(chan: usize, event: WpadData) {
     unsafe {
         let bufs = EVENT_BUFS[chan];
         let count = EVENT_BUF_COUNTS[chan];
@@ -855,34 +898,43 @@ fn push_event(chan: usize) {
             let tail = EVENT_BUF_WRITE[chan] % count;
             if EVENT_BUF_QUEUED[chan] == count {
                 EVENT_BUF_HEAD[chan] = (EVENT_BUF_HEAD[chan] + 1) % count;
+                consume_stale_ir(chan);
                 WPAD_DROPPED[chan].fetch_add(1, Ordering::AcqRel);
             } else {
                 EVENT_BUF_QUEUED[chan] += 1;
             }
-            *bufs.add(tail as usize) = WPAD_DATA_STATE[chan];
+            *bufs.add(tail as usize) = event;
             EVENT_BUF_WRITE[chan] = (tail + 1) % count;
         } else {
             if REPORT_RING_COUNT[chan] == WPAD_REPORT_RING_LEN {
                 REPORT_RING_HEAD[chan] = (REPORT_RING_HEAD[chan] + 1) % WPAD_REPORT_RING_LEN;
+                consume_stale_ir(chan);
                 WPAD_DROPPED[chan].fetch_add(1, Ordering::AcqRel);
             } else {
                 REPORT_RING_COUNT[chan] += 1;
             }
-            REPORT_RING[chan][REPORT_RING_TAIL[chan]] = WPAD_DATA_STATE[chan];
+            REPORT_RING[chan][REPORT_RING_TAIL[chan]] = event;
             REPORT_RING_TAIL[chan] = (REPORT_RING_TAIL[chan] + 1) % WPAD_REPORT_RING_LEN;
         }
-        if !cfg!(target_arch = "powerpc")
-            && WPAD_CONNECTED[chan].load(Ordering::Acquire)
-            && WPAD_DATA_STATE[chan].battery_level <= 5
-            && let Some(cb) = BATTERY_CB
-        {
-            cb(chan as i32);
-        }
     }
-    if cfg!(target_arch = "powerpc") {
-        let current = unsafe { WPAD_DATA_STATE[chan] };
-        powerpc_backend::mark_activity_for_data(chan, &current);
+}
+
+fn push_event(chan: usize) {
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
+    let event = unsafe { WPAD_DATA_STATE[chan] };
+    enqueue_event(chan, event);
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
+    if !cfg!(target_arch = "powerpc")
+        && WPAD_CONNECTED[chan].load(Ordering::Acquire)
+        && event.battery_level <= 5
+        && let Some(cb) = unsafe { BATTERY_CB }
+    {
+        unsafe { cb(chan as i32) };
     }
+    #[cfg(target_arch = "powerpc")]
+    powerpc_backend::mark_activity_for_data(chan, &event);
 }
 
 #[cfg(all(test, target_arch = "powerpc"))]
@@ -1064,6 +1116,7 @@ pub unsafe fn read_event(chan: i32, data: *mut WpadData) -> i32 {
         if !data.is_null() {
             powerpc_backend::finish_event_orientation(chan, &mut entry);
         }
+        powerpc_backend::retain_ir_config(chan, &mut entry);
         unsafe { WPAD_DATA_STATE[chan] = entry };
         ogc_lwp_driver::critical_exit(irq);
         if !data.is_null() {
@@ -1156,6 +1209,8 @@ pub fn flush(chan: i32) -> i32 {
         if powerpc_backend::native_handshake_pending(index) {
             return WPAD_ERR_NOT_READY as i32;
         }
+        #[cfg(target_arch = "powerpc")]
+        let irq = ogc_lwp_driver::critical_enter();
         // Move only the selected queue's read cursor. Do not publish discarded
         // reports through read_event or reset the producer's drop counter.
         unsafe {
@@ -1169,6 +1224,9 @@ pub fn flush(chan: i32) -> i32 {
                 REPORT_RING_COUNT[index] = 0;
             }
         }
+        stale_queued_ir(index);
+        #[cfg(target_arch = "powerpc")]
+        ogc_lwp_driver::critical_exit(irq);
     }
     total
 }
@@ -1401,6 +1459,8 @@ pub(crate) fn probe_expansion_type_for_wii(exp_type: i32) -> u32 {
 }
 
 fn retire_event_bufs(chan: usize) {
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
     // SAFETY: the application thread processes the final disconnect for this
     // channel. Discard only the registration; never touch the caller's storage.
     unsafe {
@@ -1410,6 +1470,9 @@ fn retire_event_bufs(chan: usize) {
         EVENT_BUF_HEAD[chan] = 0;
         EVENT_BUF_QUEUED[chan] = 0;
     }
+    stale_queued_ir(chan);
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
 }
 
 /// Installs a caller-owned event queue for a channel, including before connection.
@@ -1429,6 +1492,8 @@ pub unsafe fn set_event_bufs(chan: i32, bufs: *mut WpadData, cnt: u32) -> i32 {
     if bufs.is_null() || cnt == 0 {
         return WPAD_ERR_BADVALUE as i32;
     }
+    #[cfg(target_arch = "powerpc")]
+    let irq = ogc_lwp_driver::critical_enter();
     unsafe {
         EVENT_BUFS[chan] = bufs;
         EVENT_BUF_COUNTS[chan] = cnt;
@@ -1439,6 +1504,9 @@ pub unsafe fn set_event_bufs(chan: i32, bufs: *mut WpadData, cnt: u32) -> i32 {
         REPORT_RING_TAIL[chan] = 0;
         REPORT_RING_COUNT[chan] = 0;
     }
+    stale_queued_ir(chan);
+    #[cfg(target_arch = "powerpc")]
+    ogc_lwp_driver::critical_exit(irq);
     WPAD_ERR_NONE as i32
 }
 

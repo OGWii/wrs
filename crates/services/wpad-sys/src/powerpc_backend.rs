@@ -24,7 +24,7 @@ use crate::{
     WPAD_EXP_UNKNOWN, WPAD_FMT_BTNS_ACC_IR, WPAD_FORMAT, WPAD_GLOBAL_STATUS, WPAD_IDLE_ACCEL,
     WPAD_IDLE_BTNS, WPAD_IDLE_IR, WPAD_IDLE_JS, WPAD_IDLE_MP, WPAD_IDLE_WB, WPAD_MAX_DEVICES,
     WPAD_RUMBLE, WPAD_SPEAKER, WPAD_STATE_DISABLED, WPAD_STATE_ENABLED, WPAD_STREAM_LEN, WpadData,
-    push_event, reset_data, set_connected, valid_chan,
+    reset_data, set_connected, valid_chan,
     wii_remote::{
         ReadAssembly, ReadFragmentResult, apply_read_report_buttons, decode_ack_report,
         decode_expansion_calibration, finish_nunchuk_orientation, ir_aspect_vres,
@@ -291,6 +291,9 @@ const STREAM_SLOT_MASK: usize = (1 << STREAM_SLOT_BITS) - 1;
 const STREAM_GENERATION_MASK: u32 = (1 << (usize::BITS as usize - STREAM_SLOT_BITS)) - 1;
 
 const MAX_POWERPC_SLOTS: usize = WPAD_MAX_DEVICES;
+static IR_GENERATION: [AtomicU32; MAX_POWERPC_SLOTS] =
+    [const { AtomicU32::new(0) }; MAX_POWERPC_SLOTS];
+
 static IR_RESOLUTION_SET: [AtomicBool; MAX_POWERPC_SLOTS] =
     [const { AtomicBool::new(false) }; MAX_POWERPC_SLOTS];
 static IR_RESOLUTION_X: [AtomicU32; MAX_POWERPC_SLOTS] =
@@ -1551,6 +1554,9 @@ pub(super) fn set_ir_resolution(slot_idx: usize, width: u32, height: u32) -> i32
     IR_RESOLUTION_X[slot_idx].store(width, Ordering::Relaxed);
     IR_RESOLUTION_Y[slot_idx].store(height, Ordering::Relaxed);
     IR_RESOLUTION_SET[slot_idx].store(true, Ordering::Release);
+    IR_GENERATION[slot_idx].fetch_add(1, Ordering::Relaxed);
+    crate::stale_queued_ir(slot_idx);
+    crate::invalidate_ir_sample(unsafe { &mut WPAD_DATA_STATE[slot_idx] });
     unsafe {
         WPAD_DATA_STATE[slot_idx].ir.vres = [width, height];
         WPAD_DATA_STATE[slot_idx].data_present |= crate::WPAD_DATA_IR;
@@ -1559,24 +1565,49 @@ pub(super) fn set_ir_resolution(slot_idx: usize, width: u32, height: u32) -> i32
     WPAD_ERR_NONE as i32
 }
 
+// Keep configuration out of the FIFO's authority. Called under the IRQ guard.
+pub(super) fn retain_ir_config(chan: usize, sample: &mut crate::WpadData) {
+    let live = unsafe { WPAD_DATA_STATE[chan].ir };
+    sample.ir.vres = if IR_RESOLUTION_SET[chan].load(Ordering::Relaxed) {
+        [
+            IR_RESOLUTION_X[chan].load(Ordering::Relaxed),
+            IR_RESOLUTION_Y[chan].load(Ordering::Relaxed),
+        ]
+    } else {
+        live.vres
+    };
+    sample.ir.aspect = live.aspect;
+    sample.ir.offset = live.offset;
+    sample.ir.pos = live.pos;
+}
+
 fn sync_ir_config(slot_idx: usize) {
     let aspect = current_ir_aspect();
     let (aspect, default_vres) = ir_aspect_vres(aspect);
     // WPAD_SetVRes configures the caller's coordinate system before a Remote
     // connects. Camera/connection setup must not replace it with aspect defaults.
-    let vres = if IR_RESOLUTION_SET[slot_idx].load(Ordering::Acquire) {
+    let offset = ir_position_offset(aspect, current_sensorbar_bottom());
+    publish_ir_geometry(slot_idx, aspect, default_vres, offset);
+}
+
+fn publish_ir_geometry(slot: usize, aspect: i32, default_vres: [u32; 2], offset: [i32; 2]) {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    let vres = if IR_RESOLUTION_SET[slot].load(Ordering::Relaxed) {
         [
-            IR_RESOLUTION_X[slot_idx].load(Ordering::Relaxed),
-            IR_RESOLUTION_Y[slot_idx].load(Ordering::Relaxed),
+            IR_RESOLUTION_X[slot].load(Ordering::Relaxed),
+            IR_RESOLUTION_Y[slot].load(Ordering::Relaxed),
         ]
     } else {
         default_vres
     };
-    let offset = ir_position_offset(aspect, current_sensorbar_bottom());
-    unsafe {
-        WPAD_DATA_STATE[slot_idx].ir.aspect = aspect;
-        WPAD_DATA_STATE[slot_idx].ir.vres = vres;
-        WPAD_DATA_STATE[slot_idx].ir.offset = offset;
+    let state = unsafe { &mut WPAD_DATA_STATE[slot] };
+    if (state.ir.aspect, state.ir.vres, state.ir.offset) != (aspect, vres, offset) {
+        IR_GENERATION[slot].fetch_add(1, Ordering::Relaxed);
+        crate::stale_queued_ir(slot);
+        crate::invalidate_ir_sample(state);
+        state.ir.aspect = aspect;
+        state.ir.vres = vres;
+        state.ir.offset = offset;
     }
 }
 
@@ -2060,6 +2091,14 @@ fn handle_wii_read_report(slot_idx: usize, report: &[u8]) -> bool {
 }
 
 fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
+    handle_wii_remote_report_guarded(slot_idx, report, None)
+}
+
+fn handle_wii_remote_report_guarded(
+    slot_idx: usize,
+    report: &[u8],
+    held: Option<&ServiceGuard>,
+) -> bool {
     let Some(report_type) = report.first().copied() else {
         return false;
     };
@@ -2093,7 +2132,16 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
             let Some(chan) = valid_chan(slot_idx as i32) else {
                 return false;
             };
-            let prev = unsafe { WPAD_DATA_STATE[chan] };
+            let (prev, generation, explicit) = {
+                let _guard = held.is_none().then(|| ServiceGuard(lwp::critical_enter()));
+                let mut prev = unsafe { WPAD_DATA_STATE[chan] };
+                retain_ir_config(chan, &mut prev);
+                (
+                    prev,
+                    IR_GENERATION[chan].load(Ordering::Relaxed),
+                    IR_RESOLUTION_SET[chan].load(Ordering::Relaxed),
+                )
+            };
             let mut current = prev;
             let Some((accel_calib, nunchuk_seed)) = with_slot(slot_idx, |slot| {
                 (slot.accel_calib, slot.nunchuk_calibration_seed)
@@ -2101,23 +2149,39 @@ fn handle_wii_remote_report(slot_idx: usize, report: &[u8]) -> bool {
                 return false;
             };
             if shape_wiimote_input_report(&prev, &mut current, &accel_calib, report) {
-                unsafe {
-                    if current.exp.type_ == WPAD_EXP_NUNCHUK as i32
-                        && current.data_present & WPAD_DATA_EXPANSION != 0
-                    {
-                        // A delivered event can write back its filter result to
-                        // the data snapshot. Never reuse it as a packet seed.
-                        let calibration = &mut current.exp.u.nunchuk.accel_calib;
-                        (
-                            calibration.st_roll,
-                            calibration.st_pitch,
-                            calibration.st_alpha,
-                        ) = nunchuk_seed;
-                    }
-                    WPAD_DATA_STATE[chan] = current;
+                if explicit && current.data_present & crate::WPAD_DATA_IR != 0 {
+                    let maxima = current.ir.vres.map(|size| size.saturating_sub(1));
+                    crate::wii_remote::project_ir(&mut current.ir, maxima);
                 }
-                if wii_handshake_complete(chan) {
-                    push_event(chan);
+                let queued = {
+                    let _guard = held.is_none().then(|| ServiceGuard(lwp::critical_enter()));
+                    if IR_GENERATION[chan].load(Ordering::Relaxed) != generation {
+                        crate::invalidate_ir_sample(&mut current);
+                    }
+                    retain_ir_config(chan, &mut current);
+                    unsafe {
+                        if current.exp.type_ == WPAD_EXP_NUNCHUK as i32
+                            && current.data_present & WPAD_DATA_EXPANSION != 0
+                        {
+                            // A delivered event can write back its filter result to
+                            // the data snapshot. Never reuse it as a packet seed.
+                            let calibration = &mut current.exp.u.nunchuk.accel_calib;
+                            (
+                                calibration.st_roll,
+                                calibration.st_pitch,
+                                calibration.st_alpha,
+                            ) = nunchuk_seed;
+                        }
+                        WPAD_DATA_STATE[chan] = current;
+                    }
+                    let queued = wii_handshake_complete(chan);
+                    if queued {
+                        crate::enqueue_event(chan, current);
+                    }
+                    queued
+                };
+                if queued {
+                    mark_activity_for_data(chan, &current);
                 }
             }
             true
@@ -2923,8 +2987,8 @@ fn poll_eeprom(slot_idx: usize) -> Result<(), i32> {
     })
     .ok_or(WPAD_ERR_NOT_READY as i32)??;
     if let Some(bt::HidEvent::Report { data, .. }) = event {
-        let _guard = ServiceGuard(lwp::critical_enter());
-        if !handle_wii_remote_report(slot_idx, &data) {
+        let guard = ServiceGuard(lwp::critical_enter());
+        if !handle_wii_remote_report_guarded(slot_idx, &data, Some(&guard)) {
             return Err(WPAD_ERR_TRANSFER as i32);
         }
     }

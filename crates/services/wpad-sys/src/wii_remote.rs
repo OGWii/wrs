@@ -38,7 +38,7 @@ const SB_DOT_WIDTH_RATIO: f32 = SB_DOT_WIDTH / SB_WIDTH;
 const SB_DOT_HEIGHT_RATIO: f32 = SB_DOT_HEIGHT / SB_WIDTH;
 const SB_Z_COEFFICIENT: f32 = 256.0;
 const WIIMOTE_FOV_COEFFICIENT: f32 = 0.39;
-const ERROR_MAX_COUNT: u32 = 8;
+pub(crate) const ERROR_MAX_COUNT: u32 = 8;
 const GLITCH_MAX_COUNT: u32 = 5;
 const GLITCH_DIST: f32 = 150.0 * 150.0;
 
@@ -584,11 +584,15 @@ pub(crate) fn interpret_ir_data(ir: &mut Ir, orient: &mut Orient) {
         ir.error_cnt += 1.0;
     }
 
+    project_ir(ir, ir.vres);
+}
+
+pub(crate) fn project_ir(ir: &mut Ir, [vx, vy]: [u32; 2]) {
     if ir.smooth_valid != 0 {
         let mut x = ir.sx;
         let mut y = ir.sy;
         if ir_correct_for_bounds(&mut x, &mut y, ir.aspect, ir.offset[0], ir.offset[1]) {
-            ir_convert_to_vres(&mut x, &mut y, ir.aspect, ir.vres[0], ir.vres[1]);
+            ir_convert_to_vres(&mut x, &mut y, ir.aspect, vx, vy);
             ir.x = x;
             ir.y = y;
             ir.valid = 1;
