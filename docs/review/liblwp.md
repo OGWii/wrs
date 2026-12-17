@@ -432,3 +432,31 @@ and joined. The [run record](../dolphin-runs/2026-11-27-lwp-workspace-public-set
 contains the DOL hash and logs. The failed allocation happens before the
 allocator returns a stack, so later thread-creation cleanup remains open.
 Physical Wii behavior remains open.
+
+## Priority changes in ordinary thread context (2026-12-16)
+
+C reference `635e9e02878dbdc11a5077089e973df33a93fea5`:
+`libogc/lwpcompat/lwpc_thread.c::LWP_SetThreadPriority` calls
+`tuxedo/thread.c::KThreadSetPrio`. For another runnable thread, C nominates
+that thread. On self-demotion, it selects the highest runnable priority.
+`tuxedo/thread_priv.h::KThreadReschedule` requires a strict advantage.
+Rust now compares effective priorities after inheritance updates and switches
+before returning. Equal priority does not rotate the queue.
+
+Dolphin NoGUI 2609b-dirty, fresh profiles, SDK base `57e9c76a`:
+`lwp_probe::probe_priority_preemption` samples the worker count before
+joining, with external interrupts masked. Before the fix, the equal case
+passed but both switch cases failed (286 passed, 2 failed). With the fix,
+all 288 checks passed. DOL SHA-256:
+`855d8d0183d89dba7de0f9059eb6d1caf098da98f450b7a91bb08c8fbaae0f02`.
+
+A separate focused DOL with timeslicing off ran eight trials per case.
+Equal (32 to 64 against 64) stayed at 0 immediate executions. Promotion
+(32 to 96) and self-demotion (64 to 32 against 48) each improved from
+0 to 8. All workers started pending, ran once and joined. Green SHA-256:
+`fc1a7cf0ac2c746de30795321acb942e0dca894ec44431bf5f2e6998ac6f5a08`.
+
+This compares C source with Rust execution, not a C binary run. Rust leaves
+exception scheduling to interrupt return. Exact exception target ordering,
+multiple higher-priority candidates, independent re-review, and physical
+Wii behavior remain open.
