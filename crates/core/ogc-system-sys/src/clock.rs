@@ -64,6 +64,21 @@ pub(crate) fn ticks_duration(ticks: u64, frequency: u64) -> Result<Duration, Clo
     Ok(Duration::new(seconds, nanos as u32))
 }
 
+/// Convert a libogc-sized microsecond interval by truncating fractional ticks.
+pub(crate) fn micros_to_wait_ticks(micros: u32, frequency: u64) -> u64 {
+    u64::from(micros) * frequency / 1_000_000
+}
+
+pub(crate) fn busy_wait_ticks(ticks: u64, mut read_ticks: impl FnMut() -> u64) {
+    if ticks == 0 {
+        return;
+    }
+    let start = read_ticks();
+    while read_ticks().wrapping_sub(start) < ticks {
+        core::hint::spin_loop();
+    }
+}
+
 impl ClockState {
     pub(crate) const fn new(frequency: u64) -> Self {
         Self {
@@ -191,6 +206,25 @@ impl ClockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c_integer_conversion_and_wrap() {
+        assert_eq!(micros_to_wait_ticks(0, 40_500_000), 0);
+        assert_eq!(micros_to_wait_ticks(1, 40_500_000), 40);
+        assert_eq!(micros_to_wait_ticks(1, 60_750_000), 60);
+        assert_eq!(micros_to_wait_ticks(7, 40_500_000), 283);
+        assert_eq!(micros_to_wait_ticks(7, 60_750_000), 425);
+        assert_eq!(micros_to_wait_ticks(1_000, 40_500_000), 40_500);
+        assert_eq!(micros_to_wait_ticks(1_000, 60_750_000), 60_750);
+        assert_eq!(micros_to_wait_ticks(u32::MAX, 40_500_000), 173_946_175_447);
+        assert_eq!(micros_to_wait_ticks(u32::MAX, 60_750_000), 260_919_263_171);
+
+        let mut samples = [u64::MAX - 2, u64::MAX, 0, 3, 4].into_iter();
+        busy_wait_ticks(6, || samples.next().expect("unexpected extra sample"));
+        assert_eq!(samples.next(), Some(4));
+
+        busy_wait_ticks(0, || panic!("zero must not read the timebase"));
+    }
 
     #[test]
     fn tick_conversion_uses_fixed_independent_values() {

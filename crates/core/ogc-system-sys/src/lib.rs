@@ -5766,11 +5766,18 @@ mod tests {
     }
 }
 
+#[cfg(gamecube)]
+const NOMINAL_TIMEBASE_HZ: u64 = GAMECUBE_TICKS_PER_SECOND;
+#[cfg(not(gamecube))]
+const NOMINAL_TIMEBASE_HZ: u64 = ogc_lwp_driver::TICKS_PER_SECOND;
+
+/// Busy-wait on the raw timebase for the requested microseconds.
+pub fn sys_busy_wait_us(micros: u32) {
+    let ticks = clock::micros_to_wait_ticks(micros, NOMINAL_TIMEBASE_HZ);
+    clock::busy_wait_ticks(ticks, read_timebase);
+}
+
 /// Nominal PowerPC timebase tick rounded down to whole nanoseconds.
 pub const fn sys_clock_resolution() -> core::time::Duration {
-    #[cfg(gamecube)]
-    let ticks_per_second = GAMECUBE_TICKS_PER_SECOND;
-    #[cfg(not(gamecube))]
-    let ticks_per_second = ogc_lwp_driver::TICKS_PER_SECOND;
-    core::time::Duration::from_nanos(1_000_000_000 / ticks_per_second)
+    core::time::Duration::from_nanos(1_000_000_000 / NOMINAL_TIMEBASE_HZ)
 }

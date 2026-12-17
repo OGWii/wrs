@@ -3251,3 +3251,13 @@ pub const fn clock_resolution(clock: ClockKind) -> core::time::Duration {
         ClockKind::Monotonic | ClockKind::Realtime => sys::sys_clock_resolution(),
     }
 }
+
+/// Busy-wait on the console timebase, like libogc `udelay`.
+///
+/// This does not yield to the scheduler, mask interrupts, or modify the clock.
+/// Zero returns immediately. Use only for short delays that must not yield;
+/// use a thread sleep for longer delays. Interrupt or preemption latency may
+/// make the elapsed time longer.
+pub fn busy_wait_us(micros: u32) {
+    sys::sys_busy_wait_us(micros)
+}
