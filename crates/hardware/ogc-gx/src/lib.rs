@@ -8173,7 +8173,9 @@ pub unsafe fn init_light_attn_k(lit_obj: *mut GxLightObj, k0: f32, k1: f32, k2: 
 /// # Safety
 /// The caller must ensure `lit_obj` points to a valid GX light object.
 pub unsafe fn init_light_spot(lit_obj: *mut GxLightObj, cut_off: f32, mut spot_fn: u8) {
-    if !(0.0..=90.0).contains(&cut_off) {
+    // C disables the mode only when the cutoff compares outside the bounds.
+    #[allow(clippy::manual_range_contains)]
+    if cut_off < 0.0 || cut_off > 90.0 {
         spot_fn = GX_SP_OFF;
     }
 

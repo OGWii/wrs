@@ -532,3 +532,16 @@ cases each recorded one overflow. GameCube GX abort passed 12 checks and
 LWP passed 282, both with zero failures. The suite captured 32 valid
 report pages. This run used the registered Dolphin runner with its private
 profile and OpenGL. No physical console test ran.
+
+## 2026-12-16: Unordered spotlight cutoff
+
+C `GX_InitLightSpot` disables the selected mode only when the cutoff
+compares below zero or above 90. With a quiet NaN cutoff and FLAT mode,
+the extracted C fixture returns NaN, 1000, and zero. The Rust range test
+previously disabled that mode and returned 1, zero, and zero.
+
+A focused PowerPC DOL failed the unordered check before the fix and passed
+after it. Both runs passed the finite in-range and out-of-range controls.
+Green SHA-256: `144824d2cad45a59664612334841135529e58273a9ffbec85e176a027f56e5e0`.
+The registered video probe retains the regression and its DOL compiled.
+This tests object coefficients, not FIFO writes, rendering, or Wii hardware.

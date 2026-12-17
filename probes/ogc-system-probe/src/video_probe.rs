@@ -1608,6 +1608,13 @@ fn probe_light_falloff(logger: &mut ProbeLogger) {
         let invalid =
             gx::light_obj_snapshot(&light).is_some_and(|s| s.attenuation == [1.0, 0.0, 0.0]);
         logger.record("GX light spotlight cutoff", flat && invalid);
+
+        gx::init_light_spot(&mut light, f32::NAN, gx::GX_SP_FLAT);
+        let [a0, a1, a2] = gx::light_obj_snapshot(&light).unwrap().attenuation;
+        logger.record(
+            "GX spotlight propagates unordered cutoff in flat mode",
+            a0.is_nan() && a1 == 1000.0 && a2 == 0.0,
+        );
         let cases = [
             (gx::GX_SP_COS, [0.0, 1.0, 0.0]),
             (gx::GX_SP_COS2, [0.0, 0.0, 1.0]),
