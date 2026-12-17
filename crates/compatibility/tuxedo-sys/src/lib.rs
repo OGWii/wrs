@@ -488,22 +488,33 @@ fn mul_div_u64(value: u64, numerator: u64, denominator: u64) -> u64 {
     value.wrapping_mul(numerator) / denominator
 }
 
+// Match the native C build's PPC_TIMER_CLOCK selection. The GameCube
+// target sets cfg(gamecube); raw tick callers bypass these conversions.
 #[inline]
 fn ns_to_ticks(ns: u64) -> u64 {
-    // 60_750_000 / 1_000_000_000 reduces by 250_000.
-    mul_div_u64(ns, 243, 4_000)
+    if cfg!(gamecube) {
+        mul_div_u64(ns, 81, 2_000)
+    } else {
+        mul_div_u64(ns, 243, 4_000)
+    }
 }
 
 #[inline]
 fn us_to_ticks(us: u64) -> u64 {
-    // 60_750_000 / 1_000_000 reduces by 250_000.
-    mul_div_u64(us, 243, 4)
+    if cfg!(gamecube) {
+        mul_div_u64(us, 81, 2)
+    } else {
+        mul_div_u64(us, 243, 4)
+    }
 }
 
 #[inline]
 fn ms_to_ticks(ms: u64) -> u64 {
-    // 60_750_000 / 1_000 reduces by 250.
-    mul_div_u64(ms, 243_000, 4)
+    if cfg!(gamecube) {
+        mul_div_u64(ms, 40_500, 1)
+    } else {
+        mul_div_u64(ms, 243_000, 4)
+    }
 }
 
 unsafe extern "C" fn thread_adapter(argument: *mut c_void) -> *mut c_void {
@@ -1347,11 +1358,16 @@ mod tests {
     }
     #[test]
     fn tick_conversions_match_tuxedo_clock_helpers() {
-        assert_eq!(ns_to_ticks(1_000_000_000), 60_750_000);
-        assert_eq!(us_to_ticks(1_000_000), 60_750_000);
-        assert_eq!(ms_to_ticks(1_000), 60_750_000);
-        assert_eq!(us_to_ticks(1), 60);
-        assert_eq!(ms_to_ticks(1), 60_750);
+        let expected_hz = if cfg!(gamecube) { 40_500_000 } else { 60_750_000 };
+        assert_eq!(ns_to_ticks(1_000_000_000), expected_hz);
+        assert_eq!(us_to_ticks(1_000_000), expected_hz);
+        assert_eq!(ms_to_ticks(1_000), expected_hz);
+        assert_eq!(us_to_ticks(1), expected_hz / 1_000_000);
+        assert_eq!(ms_to_ticks(1), expected_hz / 1_000);
+        assert_eq!(ns_to_ticks(0), 0);
+        let first_tick_ns = if cfg!(gamecube) { 25 } else { 17 };
+        assert_eq!(ns_to_ticks(first_tick_ns - 1), 0);
+        assert_eq!(ns_to_ticks(first_tick_ns), 1);
     }
 
     #[test]
