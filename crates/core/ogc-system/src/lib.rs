@@ -3223,3 +3223,5 @@ mod tests {
         assert!(sys::snapshot_progressive_scan_probe().set_called);
     }
 }
+
+pub mod exception_diagnostics;
