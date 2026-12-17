@@ -1299,6 +1299,74 @@ pub fn mod_process_state(mod_: &mut Mod) -> u32 {
     retval
 }
 
+/// Failure before changing caller output or playback state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MixError {
+    /// The requested sample count exceeds the mixer's signed index range.
+    FrameCountTooLarge,
+    /// The destination does not hold the requested number of PCM words.
+    OutputTooShort,
+}
+
+fn direct_mix_output(
+    output: &mut [i16],
+    frames: usize,
+    channels: usize,
+) -> Result<&mut [i16], MixError> {
+    let words = frames
+        .checked_mul(channels)
+        .filter(|&words| words <= i32::MAX as usize)
+        .ok_or(MixError::FrameCountTooLarge)?;
+    output.get_mut(..words).ok_or(MixError::OutputTooShort)
+}
+
+/// Mixes signed 16-bit mono PCM directly without advancing the song sequencer.
+///
+/// On success returns the number of frames and writes only their output prefix.
+/// On failure leaves the output and the module unchanged. An empty request
+/// changes neither. A non-looping voice does not replay after its final sample.
+///
+/// # Safety
+/// The caller must exclusively own an initialized mixer state for the duration
+/// of the call; no playback worker or callback may access it concurrently.
+/// The voice/channel/instrument counts, instrument indices, shift and note
+/// fields must be valid for signed-16 mixing, including the effective shift
+/// and fixed-point playback/loop geometry. Every sample and increment-table
+/// access reached as playback advances (including through loops) must be
+/// initialized, live, properly aligned, and in bounds. That backing storage
+/// must not overlap the mutable module state or the destination. Loading a
+/// MOD from caller storage requires keeping that storage alive and unmodified.
+pub unsafe fn mix_mono_16bit(
+    module: &mut Mod,
+    output: &mut [i16],
+    frames: usize,
+) -> Result<usize, MixError> {
+    let output = direct_mix_output(output, frames, 1)?;
+    if output.is_empty() {
+        return Ok(0);
+    }
+    Ok(mix_mono_16bit_state(module, output, frames))
+}
+
+/// Mixes signed 16-bit interleaved stereo PCM directly without advancing the
+/// song sequencer. Requires two destination words per frame and returns frames.
+/// Success and failure have the same state rules as [mix_mono_16bit].
+///
+/// # Safety
+/// The same module ownership, mixer-state, pointer, and non-aliasing
+/// requirements as [mix_mono_16bit] apply.
+pub unsafe fn mix_stereo_16bit(
+    module: &mut Mod,
+    output: &mut [i16],
+    frames: usize,
+) -> Result<usize, MixError> {
+    let output = direct_mix_output(output, frames, 2)?;
+    if output.is_empty() {
+        return Ok(0);
+    }
+    Ok(mix_stereo_16bit_state(module, output, frames))
+}
+
 const PREFILL_WORD: i16 = 0;
 
 fn mix_mono_16bit_state(mod_: &mut Mod, buf: &mut [i16], num_samples: usize) -> usize {
