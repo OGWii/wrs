@@ -1583,6 +1583,13 @@ fn probe_light_falloff(logger: &mut ProbeLogger) {
         gx::init_light_dist_attn(&mut light, 2.0, 0.5, gx::GX_DA_MEDIUM);
         let medium = gx::light_obj_snapshot(&light)
             .is_some_and(|s| s.attenuation_coeff == [1.0, 0.25, 0.125]);
+        gx::init_light_dist_attn(&mut light, 3.0, 0.1, gx::GX_DA_MEDIUM);
+        logger.record(
+            "GX medium distance attenuation matches C coefficient bits",
+            gx::light_obj_snapshot(&light).is_some_and(|s| {
+                s.attenuation_coeff.map(f32::to_bits) == [0x3f80_0000, 0x3fbf_ffff, 0x3eff_ffff]
+            }),
+        );
         gx::init_light_dist_attn(&mut light, 2.0, 0.5, gx::GX_DA_STEEP);
         let steep =
             gx::light_obj_snapshot(&light).is_some_and(|s| s.attenuation_coeff == [1.0, 0.0, 0.25]);

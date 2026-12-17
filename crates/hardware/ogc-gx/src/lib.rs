@@ -8113,11 +8113,13 @@ pub unsafe fn init_light_dist_attn(
     let (k0, k1, k2) = match dist_fn {
         GX_DA_GENTLE => (1.0, (1.0 - ref_brite) / (ref_brite * ref_dist), 0.0),
         GX_DA_MEDIUM => {
-            let base = (1.0 - ref_brite) / ref_brite;
+            // Keep libogc's grouping for the single-precision division.
+            let numerator = 0.5 * (1.0 - ref_brite);
+            let linear_denom = ref_brite * ref_dist;
             (
                 1.0,
-                0.5 * base / ref_dist,
-                0.5 * base / (ref_dist * ref_dist),
+                numerator / linear_denom,
+                numerator / (linear_denom * ref_dist),
             )
         }
         GX_DA_STEEP => (
