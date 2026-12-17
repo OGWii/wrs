@@ -177,3 +177,34 @@ frame. Keep interrupts disabled in terminal dispatch. Preserve and restore
 only the vectors the runtime owns; keep caller and debugger overrides.
 Qualify a bounded exception-safe sink and a recovery path without invoking
 ordinary blocking display or reset services in exception context.
+
+## Developer-loader qualification — 2026-12-17
+
+**Complete for the disposable Wii-mode Dolphin developer loader only.**
+The loader runs a separately linked built-in diagnostic child. The child
+accepts a versioned grant for the known Program exception slot. One
+controlled software trap records the expected PC, LR and original stack
+pointer. The handler uses a separate aligned stack and does not enable
+interrupts. The renderer paints the dedicated framebuffer that the loader
+prepared before the trap. The diagnostic child then returns to the loader;
+this controlled continuation does not define general crash recovery.
+
+The accepted grant passed all 11 checks, including both emulated VI field
+address registers and framebuffer readback. The original Program vector
+and both adjacent slots matched on loader return. A missing grant ran the
+ordinary child without a trap. A separately controlled foreign owner was
+also left untouched; the ordinary child still ran. The reproducible
+sources, DOLs, receipts, and framebuffer readback are retained in the
+workspace evidence archive `sdk-developer-exception-loader-20261217`.
+The accepted DOL SHA-256 is
+`7dd08ae6fa4527e1c09452916fe9f0c994677f7328e32e2bf0def9f89bd5ae32`.
+Do not run these DOLs on physical hardware.
+
+This is a developer-only verification result, not a default SDK or retail
+feature. The developer fixture is not compiled into ordinary builds.
+Stock Homebrew Channel and HBC Reborn were not modified. Current startup
+does not enable diagnostics without this cooperating developer loader.
+The host ownership model tested debugger precedence; no live debugger,
+general exception delivery, arbitrary app launch, or hardware recovery
+was tested. Full libogc default exception screen parity remains open,
+outside the selected developer-loader scope.
