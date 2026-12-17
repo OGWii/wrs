@@ -81,6 +81,7 @@ ogc-usb-sys,crates/services/ogc-usb-sys,services,usb-ios-driver,input,true,rejec
 ogc-usbgecko,crates/services/ogc-usbgecko,services,usb-gecko-service,debug,true,reject,hardware,debugger-probe
 ogc-ui,crates/services/ogc-ui,services,retained-ui-toolkit,ui,true,abi-only,pure,system-probe
 ogc-home-overlay,crates/services/ogc-home-overlay,services,app-home-overlay,ui,true,abi-only,pure,host-tests
+ogc-mii,crates/services/ogc-mii,services,mii-sdk,ui,true,abi-only,protocol,mii-probe
 ogc-usbstorage,crates/services/ogc-usbstorage,services,usb-storage-wrapper,storage,true,reject,compatibility-forwarder,storage-probe
 ogc-usbstorage-lifecycle,crates/services/ogc-usbstorage-lifecycle,services,usb-storage-lifecycle,storage,true,abi-only,protocol,storage-probe
 ogc-usbstorage-sys,crates/services/ogc-usbstorage-sys,services,usb-storage-driver,storage,true,reject,hardware,storage-probe

@@ -462,6 +462,7 @@ const GAMECUBE_PROBE_BINARIES: &[&str] = &["card_probe", "gx_gamecube_abort_prob
 
 const PROBE_BINARIES: &[&str] = &[
     "arena_probe",
+    "mii_probe",
     "bus_probe",
     "callback_probe",
     "general_probe",
@@ -692,6 +693,7 @@ mod probe_artifact_tests {
                 "aesnd_native_probe",
                 "usbstorage_transport_probe",
                 "bluetooth_probe",
+                "mii_probe",
                 "exfat_sd_probe",
                 "libdb_diagnostics_probe",
                 "loader_formats_probe",
@@ -715,9 +717,9 @@ mod probe_artifact_tests {
                 );
             }
             let expected_count = match mode {
-                Plain => 48,
-                MountedLog | Dolphin => 58,
-                AgentReport => 43,
+                Plain => 49,
+                MountedLog | Dolphin => 59,
+                AgentReport => 44,
             };
             assert_eq!(binaries.len(), expected_count, "output count in {mode:?}");
         }

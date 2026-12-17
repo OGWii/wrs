@@ -22,6 +22,8 @@ mod aesnd_stream_probe;
 pub mod aram_probe;
 #[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
 pub mod arena_probe;
+#[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
+pub mod mii_probe;
 #[cfg(target_arch = "powerpc")]
 pub mod bluetooth_probe;
 #[cfg(target_arch = "powerpc")]
@@ -680,6 +682,15 @@ pub fn run_arena_probe_bin() -> i32 {
     configure_probe_app_dir("arena-probe");
     let mut logger = init_probe_logger();
     arena_probe::run(&mut logger);
+    logger.summary();
+    finish_probe()
+}
+
+#[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
+pub fn run_mii_probe_bin() -> i32 {
+    configure_probe_app_dir("mii-probe");
+    let mut logger = init_probe_logger();
+    mii_probe::run(&mut logger);
     logger.summary();
     finish_probe()
 }

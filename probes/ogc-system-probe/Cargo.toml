@@ -42,6 +42,7 @@ es-set-uid-probe = []
 ui-input-probe = ["agent-report", "dep:ogc-ui", "ogc-ui/controller-input", "ogc-ui/gx-backend"]
 
 [dependencies]
+ogc-mii = { path = "../../crates/services/ogc-mii" }
 ogc-controller = { path = "../../crates/services/ogc-controller" }
 # core
 libmad-rs = { path = "../../vendor/libmad-rs" }
@@ -134,6 +135,10 @@ path = "src/bus_probe/main.rs"
 [[bin]]
 name = "arena_probe"
 path = "src/arena_probe/main.rs"
+
+[[bin]]
+name = "mii_probe"
+path = "src/mii_probe/main.rs"
 
 [[bin]]
 name = "callback_probe"

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ogc-mii = { path = "../crates/services/ogc-mii" }
 ogc-home-overlay = { path = "../crates/services/ogc-home-overlay" }
 ogc-controller = { path = "../crates/services/ogc-controller" }
 # core
@@ -89,3 +90,7 @@ required-features = ["letter-flip-hardware-probe"]
 [lib]
 name = "letter_flip"
 path = "letter-flip/lib.rs"
+
+[[example]]
+name = "mii_sdk"
+path = "mii_sdk/mii_sdk.rs"

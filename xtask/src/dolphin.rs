@@ -101,7 +101,7 @@ impl ProbeSpec {
     }
 
     fn headless_backend(self) -> Result<&'static str, String> {
-        if self.is_thread_probe() || self.name == "network_probe" {
+        if self.is_thread_probe() || matches!(self.name, "network_probe" | "mii_probe") {
             Ok("Null")
         } else if cfg!(target_os = "macos") && self.name == "ogc_system_probe" {
             // The system probe reads rendered pixels from the embedded framebuffer.
@@ -116,7 +116,7 @@ impl ProbeSpec {
         !self.is_thread_probe()
             && !matches!(
                 self.name,
-                "loader_formats_probe" | "exfat_write_fixture_probe"
+                "loader_formats_probe" | "exfat_write_fixture_probe" | "mii_probe"
             )
     }
 }
@@ -205,6 +205,11 @@ const PROBES: &[ProbeSpec] = &[
     ProbeSpec {
         name: "libmad_probe",
         timeout_seconds: 45,
+        input_pipe: false,
+    },
+    ProbeSpec {
+        name: "mii_probe",
+        timeout_seconds: 90,
         input_pipe: false,
     },
     ProbeSpec {
@@ -1315,6 +1320,7 @@ mod wpad_probe_selection_tests {
         for (name, supported, nand) in [
             ("ogc_system_probe", cfg!(target_os = "macos"), true),
             ("network_probe", true, true),
+            ("mii_probe", true, false),
             ("lwp_probe", true, false),
             ("wii_std_thread_probe", true, false),
             ("runtime_probe", false, true),
@@ -1329,6 +1335,7 @@ mod wpad_probe_selection_tests {
     fn headless_frontend_selects_the_probe_backend_without_batch() {
         for (name, backend) in [
             ("network_probe", "Null"),
+            ("mii_probe", "Null"),
             ("lwp_probe", "Null"),
             ("wii_std_thread_probe", "Null"),
             #[cfg(target_os = "macos")]
@@ -1417,6 +1424,7 @@ mod usb_read_selection_tests {
                     spec.name,
                     "loader_formats_probe"
                         | "exfat_write_fixture_probe"
+                        | "mii_probe"
                         | "lwp_probe"
                         | "wii_std_thread_probe"
                 )
