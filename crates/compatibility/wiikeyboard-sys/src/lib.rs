@@ -156,6 +156,7 @@ const LAYOUT_CF: u8 = 21;
 const LAYOUT_CF_NODEAD: u8 = 22;
 const LAYOUT_PT: u8 = 23;
 const LAYOUT_PT_APPLE: u8 = 24;
+const LAYOUT_LA: u8 = 25;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -784,6 +785,7 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
         b"cf-nodead" => Some(LAYOUT_CF_NODEAD),
         b"pt" => Some(LAYOUT_PT),
         b"pt-apple" => Some(LAYOUT_PT_APPLE),
+        b"la" => Some(LAYOUT_LA),
         _ => None,
     }
 }

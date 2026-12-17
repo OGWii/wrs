@@ -33,7 +33,7 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
         super::LAYOUT_US_DVORAK | super::LAYOUT_UK | super::LAYOUT_CF | super::LAYOUT_CF_NODEAD => {
             0
         }
-        super::LAYOUT_PT | super::LAYOUT_PT_APPLE => 0,
+        super::LAYOUT_PT | super::LAYOUT_PT_APPLE | super::LAYOUT_LA => 0,
         layout if nordic_parent(layout).is_some() => 0,
         _ => layout,
     }
@@ -263,6 +263,36 @@ fn portuguese_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Latin American wscons rows: pinned libogc 635e9e02, libwiikeyboard/ukbdmap.c:793–818.
+fn latin_american_symbols(key: u8) -> Option<[u16; 4]> {
+    Some(match key {
+        20 => [0x0071, 0x0051, 0x0040, 0x0040],
+        30 => [0x0031, 0x0021, 0x0031, 0x0021],
+        31 => [0x0032, 0x0022, 0x0032, 0x0022],
+        32 => [0x0033, 0x0023, 0x0033, 0x0023],
+        35 => [0x0036, 0x0026, 0x0036, 0x0026],
+        36 => [0x0037, 0x002f, 0x0037, 0x002f],
+        37 => [0x0038, 0x0028, 0x0038, 0x0028],
+        38 => [0x0039, 0x0029, 0x0039, 0x0029],
+        39 => [0x0030, 0x003d, 0x0030, 0x003d],
+        45 => [0x0027, 0x003f, 0x005c, 0x005c],
+        46 => [0x00bf, 0x00a1, 0x00bf, 0x00a1],
+        47 => [0x0301, 0x0308, 0x0301, 0x0308],
+        48 => [0x002b, 0x002a, 0x007e, 0x007e],
+        49 => [0x007d, 0x005d, 0x0300, 0x0300],
+        50 => [0x007d, 0x005d, 0x0300, 0x0300],
+        51 => [0x00f1, 0x00d1, 0x00f1, 0x00d1],
+        52 => [0x007b, 0x005b, 0x0302, 0x0302],
+        53 => [0x007c, 0x00b0, 0x00ac, 0x00ac],
+        54 => [0x002c, 0x003b, 0x002c, 0x003b],
+        55 => [0x002e, 0x003a, 0x002e, 0x003a],
+        56 => [0x002d, 0x005f, 0x002d, 0x005f],
+        100 => [0x003c, 0x003e, 0x003c, 0x003e],
+        230 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -276,6 +306,11 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         return Some(groups);
     }
     if let Some(groups) = portuguese_symbols(layout, key) {
+        return Some(groups);
+    }
+    if layout == super::LAYOUT_LA
+        && let Some(groups) = latin_american_symbols(key)
+    {
         return Some(groups);
     }
     let logical = modifier_keycode(layout, key);
