@@ -270,3 +270,20 @@ The plain Dvorak control still passed 198/198. Exact candidate DOL SHA-256
 `6400e7e3cf7c74fc0fa5536444046913a98ac2dc723a3ebc421d1a3d3a964867`.
 Inventory validation passed at 4,117 entries. No physical hardware,
 config-file I/O, or USB LED transport was verified.
+
+## 2026-12-17 shared US, French and Japanese Control/Caps variants
+
+Pinned C selects the same two-key overlay for `us-swapctrlcaps`,
+`fr-swapctrlcaps`, and `jp-swapctrlcaps` (`ukbdmap.c:1092–1095`).
+Rust now selects each canonical name and shares the logical remap with
+the existing Dvorak variant. Physical keycodes remain unchanged.
+
+The exact Wii Dolphin baseline did not select the three variants or
+apply the swapped events. The passing candidate selected all three,
+checked both logical key effects and retained inherited US text,
+French AZERTY/AltGr, Japanese punctuation and the Dvorak control.
+The integrated DOL reproduced the tested SHA-256
+`ac81c34741edfab07da9d31be54e6dd74d80c4031eeb96b292cc3b5fb8ed4eaf`.
+Inventory passed at 4,120 entries. This preserves existing parent-layout
+behavior, not full parent-map parity. No file loading, physical USB,
+or LED-report timing was qualified.
