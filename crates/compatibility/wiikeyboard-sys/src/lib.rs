@@ -140,6 +140,7 @@ static ACTIVE_MODIFIERS: AtomicU16 = AtomicU16::new(0);
 static CALLBACK_PRESENT: AtomicBool = AtomicBool::new(false);
 const LAYOUT_DE_NODEAD: u8 = 7;
 const LAYOUT_US_DVORAK: u8 = 8;
+const LAYOUT_US_DVORAK_SWAPCTRLCAPS: u8 = 9;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -745,6 +746,7 @@ fn layout_from_name(name: &[u8]) -> Option<u8> {
     match name {
         b"us" => Some(0),
         b"us-dvorak" => Some(LAYOUT_US_DVORAK),
+        b"us-swapctrlcaps-dvorak" => Some(LAYOUT_US_DVORAK_SWAPCTRLCAPS),
         b"de" | b"de-de" => Some(1),
         b"de-nodead" | b"de-de-nodead" => Some(LAYOUT_DE_NODEAD),
         b"fr" | b"fr-fr" | b"fr-azerty" => Some(2),
@@ -828,7 +830,9 @@ fn submit_usb_event(type_: i32, key_code: u8) {
     }
 
     let mut modifiers = ACTIVE_MODIFIERS.load(Ordering::Acquire);
-    let mod_mask = modifier_mask_for_keycode(key_code);
+    let layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let modifier_key = symbol_tables::modifier_keycode(layout, key_code);
+    let mod_mask = modifier_mask_for_keycode(modifier_key);
     let keyboard_type = match type_ {
         USBKEYBOARD_PRESSED => KEYBOARD_PRESSED,
         USBKEYBOARD_RELEASED => KEYBOARD_RELEASED,
@@ -853,7 +857,7 @@ fn submit_usb_event(type_: i32, key_code: u8) {
             }
             if keyboard_type == KEYBOARD_PRESSED
                 && let Some((next_modifiers, led, led_on)) =
-                    toggle_lock_modifier(modifiers, key_code)
+                    toggle_lock_modifier(modifiers, modifier_key)
             {
                 modifiers = next_modifiers;
                 ACTIVE_MODIFIERS.store(modifiers, Ordering::Release);
@@ -2764,8 +2768,7 @@ pub unsafe fn dolphin_us_dvorak_probe() -> (bool, u16, bool, bool) {
     };
     let us = layout_from_name(b"us");
     let dvorak = layout_from_map_contents(b"us-dvorak\n");
-    let selected =
-        dvorak.is_some() && dvorak != us && layout_from_name(b"us-dvorak-swapctrlcaps").is_none();
+    let selected = dvorak.is_some() && dvorak != us;
 
     KEYBOARD_LAYOUT.store(dvorak.unwrap_or(0), Ordering::Release);
     let mut matched = 0;
@@ -2832,4 +2835,90 @@ pub unsafe fn dolphin_us_dvorak_probe() -> (bool, u16, bool, bool) {
     KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
     KEYBOARD_INITIALIZED.store(false, Ordering::Release);
     (selected, matched, inherited, us_control)
+}
+
+/// Check the two wscons Dvorak Control and Caps Lock overrides.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_dvorak_swapctrlcaps_probe() -> (bool, bool, bool, bool, bool) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (false, false, false, false, false);
+    }
+
+    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let us = layout_from_name(b"us");
+    let dvorak = layout_from_name(b"us-dvorak");
+    let swap = layout_from_map_contents(b"us-swapctrlcaps-dvorak\n");
+    let selected = swap.is_some() && swap != dvorak && swap != us;
+    let reset = |layout: Option<u8>| {
+        KEYBOARD_LAYOUT.store(layout.unwrap_or(0), Ordering::Release);
+        reset_scan_state();
+        queue_flush();
+    };
+    let press = |key| submit_usb_event(USBKEYBOARD_PRESSED, key);
+    let release = |key| submit_usb_event(USBKEYBOARD_RELEASED, key);
+    let event = |kind, key, symbol, modifiers| {
+        queue_pop().is_some_and(|e| {
+            e.type_ == kind && e.keycode == key && e.symbol == symbol && e.modifiers == modifiers
+        })
+    };
+    let pair = |key, symbol, modifiers| {
+        press(key);
+        let down = event(KEYBOARD_PRESSED, key, symbol, modifiers);
+        release(key);
+        event(KEYBOARD_RELEASED, key, symbol, modifiers) && down
+    };
+    let swap = swap.or(dvorak);
+
+    reset(swap);
+    press(57);
+    let mut caps_to_control = event(KEYBOARD_PRESSED, 57, 0xf103, MOD_CONTROL_L);
+    caps_to_control &= pair(5, 0x0078, MOD_CONTROL_L);
+    release(57);
+    caps_to_control &= event(KEYBOARD_RELEASED, 57, 0xf103, 0);
+    caps_to_control &= pair(5, 0x0078, 0);
+    press(225);
+    queue_flush();
+    press(57);
+    caps_to_control &= event(KEYBOARD_PRESSED, 57, 0xf103, MOD_CONTROL_L | MOD_SHIFT_L);
+    caps_to_control &= pair(5, 0x0058, MOD_CONTROL_L | MOD_SHIFT_L);
+    release(57);
+    caps_to_control &= event(KEYBOARD_RELEASED, 57, 0xf103, MOD_SHIFT_L);
+
+    reset(swap);
+    let mut control_to_caps = pair(224, 0xf105, MOD_CAPSLOCK);
+    control_to_caps &= pair(5, 0x0058, MOD_CAPSLOCK);
+    press(57);
+    control_to_caps &= event(KEYBOARD_PRESSED, 57, 0xf103, MOD_CONTROL_L | MOD_CAPSLOCK);
+    control_to_caps &= pair(20, 0x0027, MOD_CONTROL_L | MOD_CAPSLOCK);
+    release(57);
+    control_to_caps &= event(KEYBOARD_RELEASED, 57, 0xf103, MOD_CAPSLOCK);
+    control_to_caps &= pair(224, 0xf105, 0);
+    control_to_caps &= pair(5, 0x0078, 0);
+
+    reset(swap);
+    let inherited = pair(5, 0x0078, 0) && pair(20, 0x0027, 0) && pair(40, 0x000d, 0);
+    reset(dvorak);
+    let dvorak_control = pair(5, 0x0078, 0)
+        && pair(57, 0xf105, MOD_CAPSLOCK)
+        && pair(5, 0x0058, MOD_CAPSLOCK)
+        && pair(57, 0xf105, 0);
+    reset(us);
+    let us_control = pair(5, 0x0062, 0)
+        && pair(57, 0xf105, MOD_CAPSLOCK)
+        && pair(5, 0x0042, MOD_CAPSLOCK)
+        && pair(57, 0xf105, 0);
+
+    reset(Some(original_layout));
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (
+        selected,
+        caps_to_control,
+        control_to_caps,
+        inherited,
+        dvorak_control && us_control,
+    )
 }

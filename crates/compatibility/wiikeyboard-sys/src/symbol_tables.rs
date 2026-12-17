@@ -4,7 +4,7 @@
 pub(super) const fn base_layout(layout: u8) -> u8 {
     match layout {
         super::LAYOUT_DE_NODEAD => 1,
-        super::LAYOUT_US_DVORAK => 0,
+        super::LAYOUT_US_DVORAK | super::LAYOUT_US_DVORAK_SWAPCTRLCAPS => 0,
         _ => layout,
     }
 }
@@ -55,7 +55,26 @@ fn us_dvorak_pair(key: u8) -> Option<[u16; 2]> {
     Some([u16::from(plain), u16::from(shifted)])
 }
 
+pub(super) const fn modifier_keycode(layout: u8, key: u8) -> u8 {
+    match (layout, key) {
+        (super::LAYOUT_US_DVORAK_SWAPCTRLCAPS, 57) => 224,
+        (super::LAYOUT_US_DVORAK_SWAPCTRLCAPS, 224) => 57,
+        _ => key,
+    }
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
+    let logical = modifier_keycode(layout, key);
+    if logical != key {
+        // The wscons command field is not an event symbol. The same logical
+        // key drives both the event symbol and the modifier/LED actions.
+        let symbol = if logical == 57 {
+            super::KS_CAPS_LOCK
+        } else {
+            super::KS_CONTROL_L
+        };
+        return Some([symbol; 4]);
+    }
     if layout == super::LAYOUT_DE_NODEAD {
         // NetBSD wscons de-nodead overrides only these three HID usages.
         let overlay = match key {
@@ -68,8 +87,10 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
             return overlay;
         }
     }
-    if layout == super::LAYOUT_US_DVORAK
-        && let Some([plain, shifted]) = us_dvorak_pair(key)
+    if matches!(
+        layout,
+        super::LAYOUT_US_DVORAK | super::LAYOUT_US_DVORAK_SWAPCTRLCAPS
+    ) && let Some([plain, shifted]) = us_dvorak_pair(key)
     {
         // C leaves both AltGr columns equal to the normal columns.
         return Some([plain, shifted, plain, shifted]);
