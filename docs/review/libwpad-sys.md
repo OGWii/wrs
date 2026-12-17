@@ -1079,3 +1079,25 @@ flush, and slot reuse. The pinned C dynamics fixture passes seven cases.
 The registered Wii probe builds; it was not run. The test uses no adapter
 or physical Wii, and does not qualify expansion attach I/O, stock Wiiuse's
 private smoothing flag controls, or other expansion types.
+
+### WPAD virtual resolution: channel dispatch and disabled state
+
+C `wiiuse/wpad.c:1569–1595` validates the channel before the disabled
+check and visits each slot for `WPAD_CHAN_ALL`. The Rust public setter
+uses the existing all-channel iterator and applies the disabled check
+with interrupts held on PowerPC. Disabled calls do not write dimensions,
+flags, or input activity. Initialized calls still store the requested
+dimensions before a Remote connects.
+
+A focused Wii Dolphin probe compared SDK baseline `3e034efe` with the
+production patch. The six cases check disabled single and ALL, invalid
+channel priority, unchanged disabled state, updates to all six slots
+while enabling, and isolation of a single pre-connect setting. The
+baseline passed only invalid channel priority. The candidate passed all
+six. Source and replay evidence accompany the parity handoff. The
+registered broader WPAD DOL is build-only for this change.
+
+The pinned C Wiiuse setter stores inclusive coordinate maxima
+(`width - 1`, `height - 1`); Rust currently stores the requested
+dimensions. This change does not settle that representation or scale
+difference. A sensor-bar and Remote hardware test was not run.
