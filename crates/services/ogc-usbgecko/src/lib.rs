@@ -439,6 +439,73 @@ fn transfer_bytes(chn: i32, buffer: *mut c_void, size: i32, retries: i32, safe: 
     result
 }
 
+fn select_bounded<T>(channel: i32, speed: i32, operation: impl FnOnce() -> Option<T>) -> Option<T> {
+    if exi::select(channel, exi::EXI_DEVICE_0, speed) == 0 {
+        return None;
+    }
+    let result = operation();
+    (exi::deselect(channel) != 0).then_some(result).flatten()
+}
+
+fn bounded_command(channel: i32, command: u16) -> Option<u16> {
+    select_bounded(channel, exi::EXI_SPEED32MHZ, || {
+        exi::immediate_word_bounded(channel, u32::from(command) << 16, 2, exi::EXI_READWRITE)
+            .map(|word| (word >> 16) as u16)
+    })
+}
+
+fn console_gecko_present_locked(channel: i32) -> bool {
+    let id = select_bounded(channel, exi::EXI_SPEED1MHZ, || {
+        exi::immediate_word_bounded(channel, 0, 2, exi::EXI_WRITE)?;
+        exi::immediate_word_bounded(channel, 0, 4, exi::EXI_READ)
+    });
+    is_gecko_alive_for_id(id, |word| {
+        let Some(reply) = bounded_command(channel, *word) else {
+            return false;
+        };
+        *word = reply;
+        true
+    }) != 0
+}
+
+/// Identify a USB Gecko without waiting for an EXI lock or using a DMA buffer.
+pub fn try_probe_console_gecko(channel: i32) -> bool {
+    if !matches!(channel, 0 | 1) || unsafe { exi::lock(channel, exi::EXI_DEVICE_0, None) } == 0 {
+        return false;
+    }
+    let _guard = GeckoLock(channel);
+    console_gecko_present_locked(channel)
+}
+
+/// Send a console write without a scheduler wait or retrying a full FIFO.
+/// Safe mode checks FIFO space before each byte. The return is the number
+/// accepted by the device; a partial write can be retried by the caller.
+pub fn try_write_console_gecko(channel: i32, data: &[u8], safe: bool) -> usize {
+    if data.is_empty()
+        || !matches!(channel, 0 | 1)
+        || unsafe { exi::lock(channel, exi::EXI_DEVICE_0, None) } == 0
+    {
+        return 0;
+    }
+    let _guard = GeckoLock(channel);
+    // A selected slot may have been unplugged or changed after enable.
+    if !console_gecko_present_locked(channel) {
+        return 0;
+    }
+    let mut written = 0;
+    for &byte in data {
+        if safe && !bounded_command(channel, 0xc000).is_some_and(|reply| reply & 0x0400 != 0) {
+            break;
+        }
+        let command = 0xb000 | (u16::from(byte) << 4);
+        if !bounded_command(channel, command).is_some_and(|reply| reply & 0x0400 != 0) {
+            break;
+        }
+        written += 1;
+    }
+    written
+}
+
 fn send_bytes(chn: i32, buffer: *const c_void, size: i32, retries: i32, safe: bool) -> i32 {
     if buffer.is_null() || size < 0 {
         return 0;

@@ -1031,6 +1031,51 @@ pub fn deselect(chn: i32) -> i32 {
     }
 }
 
+/// Exchange a register value without leaving a pointer or callback in EXI.
+/// Input and output words are left-aligned as in the hardware data register.
+/// The caller owns the channel lock and selection. A timeout leaves no
+/// software transfer pending, and subsequent calls refuse a busy register.
+pub fn immediate_word_bounded(channel: i32, data: u32, length: u32, mode: u32) -> Option<u32> {
+    if !chan_valid(channel) || !(1..=4).contains(&length) || mode > EXI_READWRITE {
+        return None;
+    }
+    let _guard = EXI_LOCK.lock();
+    let bus = unsafe { &EXI_BUS[channel as usize] };
+    if bus.selected_dev != bus.lockeddev
+        || bus.flags & (EXI_FLAG_SELECT | EXI_FLAG_LOCKED) != (EXI_FLAG_SELECT | EXI_FLAG_LOCKED)
+        || bus.flags & (EXI_FLAG_IMM | EXI_FLAG_DMA) != 0
+    {
+        return None;
+    }
+    let register = channel as usize * 5;
+    unsafe {
+        if read(register + 3) & 1 != 0 {
+            return None;
+        }
+        if mode != EXI_READ {
+            write(register + 4, data);
+        }
+        #[cfg(target_arch = "powerpc")]
+        let start = read_probe_timebase();
+        #[cfg(target_arch = "powerpc")]
+        let timeout = probe_timebase_hz() / 4000;
+        write(register + 3, ((length - 1) << 4) | (mode << 2) | 1);
+        // A four-byte 1 MHz transaction needs at least 32 microseconds.
+        // Bound both elapsed time and reads, even if the time base stalls.
+        for _ in 0..65_536 {
+            if read(register + 3) & 1 == 0 {
+                return Some(read(register + 4));
+            }
+            #[cfg(target_arch = "powerpc")]
+            if read_probe_timebase().wrapping_sub(start) >= timeout {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    None
+}
+
 pub fn sync(chn: i32) -> i32 {
     if !exi_runtime_enabled() {
         let _ = chn;
@@ -1088,6 +1133,11 @@ pub unsafe fn imm(
     let _guard = EXI_LOCK.lock();
     let bus = unsafe { &mut EXI_BUS[chn as usize] };
     if bus.flags & (EXI_FLAG_DMA | EXI_FLAG_IMM) != 0 || bus.flags & EXI_FLAG_SELECT == 0 {
+        return 0;
+    }
+    // A timed-out by-value transaction keeps no software transfer state.
+    // Do not program another transfer while that hardware command is busy.
+    if unsafe { read(chn as usize * 5 + 3) } & 1 != 0 {
         return 0;
     }
     bus.flags |= EXI_FLAG_IMM;
@@ -1176,6 +1226,11 @@ pub unsafe fn dma(
     let _guard = EXI_LOCK.lock();
     let bus = unsafe { &mut EXI_BUS[chn as usize] };
     if bus.flags & (EXI_FLAG_DMA | EXI_FLAG_IMM) != 0 || bus.flags & EXI_FLAG_SELECT == 0 {
+        return 0;
+    }
+    // A timed-out by-value transaction keeps no software transfer state.
+    // Do not program another transfer while that hardware command is busy.
+    if unsafe { read(chn as usize * 5 + 3) } & 1 != 0 {
         return 0;
     }
     bus.flags |= EXI_FLAG_DMA;

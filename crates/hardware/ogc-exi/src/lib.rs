@@ -90,6 +90,8 @@ pub fn try_deselect(channel: i32) -> Result<()> {
     ogc_sys::unit_from_bool_status(deselect(channel))
 }
 
+pub use sys::immediate_word_bounded;
+
 pub fn sync(chn: i32) -> i32 {
     sys::sync(chn)
 }
