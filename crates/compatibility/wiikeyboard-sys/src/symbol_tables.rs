@@ -2,11 +2,57 @@
 // License and copyright notices: see ../LICENSE-NetBSD.
 
 pub(super) const fn base_layout(layout: u8) -> u8 {
-    if layout == super::LAYOUT_DE_NODEAD {
-        1
-    } else {
-        layout
+    match layout {
+        super::LAYOUT_DE_NODEAD => 1,
+        super::LAYOUT_US_DVORAK => 0,
+        _ => layout,
     }
+}
+
+// The NetBSD wscons US Dvorak overlay inherits unlisted US keys.
+fn us_dvorak_pair(key: u8) -> Option<[u16; 2]> {
+    let (plain, shifted) = match key {
+        8 => (b'.', b'>'),
+        20 => (b'\'', b'"'),
+        26 => (b',', b'<'),
+        29 => (b';', b':'),
+        45 => (b'[', b'{'),
+        46 => (b']', b'}'),
+        47 => (b'/', b'?'),
+        48 => (b'=', b'+'),
+        52 => (b'-', b'_'),
+        _ => {
+            let letter: u8 = match key {
+                5 => b'x',
+                6 => b'j',
+                7 => b'e',
+                9 => b'u',
+                10 => b'i',
+                11 => b'd',
+                12 => b'c',
+                13 => b'h',
+                14 => b't',
+                15 => b'n',
+                17 => b'b',
+                18 => b'r',
+                19 => b'l',
+                21 => b'p',
+                22 => b'o',
+                23 => b'y',
+                24 => b'g',
+                25 => b'k',
+                27 => b'q',
+                28 => b'f',
+                51 => b's',
+                54 => b'w',
+                55 => b'v',
+                56 => b'z',
+                _ => return None,
+            };
+            (letter, letter.to_ascii_uppercase())
+        }
+    };
+    Some([u16::from(plain), u16::from(shifted)])
 }
 
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
@@ -21,6 +67,12 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
         if overlay.is_some() {
             return overlay;
         }
+    }
+    if layout == super::LAYOUT_US_DVORAK
+        && let Some([plain, shifted]) = us_dvorak_pair(key)
+    {
+        // C leaves both AltGr columns equal to the normal columns.
+        return Some([plain, shifted, plain, shifted]);
     }
     let layout = base_layout(layout);
     Some(match (layout, key) {

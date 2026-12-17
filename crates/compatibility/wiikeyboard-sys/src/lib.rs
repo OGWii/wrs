@@ -139,6 +139,7 @@ static LED_BITS: AtomicU8 = AtomicU8::new(0);
 static ACTIVE_MODIFIERS: AtomicU16 = AtomicU16::new(0);
 static CALLBACK_PRESENT: AtomicBool = AtomicBool::new(false);
 const LAYOUT_DE_NODEAD: u8 = 7;
+const LAYOUT_US_DVORAK: u8 = 8;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(target_arch = "powerpc")]
@@ -743,6 +744,7 @@ fn layout_symbol(layout: u8, key: u8, shifted: bool) -> Option<u16> {
 fn layout_from_name(name: &[u8]) -> Option<u8> {
     match name {
         b"us" => Some(0),
+        b"us-dvorak" => Some(LAYOUT_US_DVORAK),
         b"de" | b"de-de" => Some(1),
         b"de-nodead" | b"de-de-nodead" => Some(LAYOUT_DE_NODEAD),
         b"fr" | b"fr-fr" | b"fr-azerty" => Some(2),
@@ -2724,4 +2726,110 @@ pub unsafe fn dolphin_de_nodead_probe() -> (bool, bool, bool, bool) {
         inherited,
         suppressed && accented && accent_release,
     )
+}
+
+/// Compare the named Dvorak variant with the pinned C wscons input outcomes.
+///
+/// # Safety
+/// Call with exclusive keyboard subsystem access before starting its worker.
+#[cfg(feature = "dolphin-probe-hooks")]
+#[doc(hidden)]
+pub unsafe fn dolphin_us_dvorak_probe() -> (bool, u16, bool, bool) {
+    if KEYBOARD_INITIALIZED.swap(true, Ordering::AcqRel) {
+        return (false, 0, false, false);
+    }
+    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    let check = |key, shift, caps, alt, expected| {
+        reset_scan_state();
+        queue_flush();
+        if caps {
+            ACTIVE_MODIFIERS.store(MOD_CAPSLOCK, Ordering::Release);
+        }
+        if alt {
+            submit_usb_event(USBKEYBOARD_PRESSED, 230);
+        }
+        if shift {
+            submit_usb_event(USBKEYBOARD_PRESSED, 225);
+        }
+        queue_flush();
+        submit_usb_event(USBKEYBOARD_PRESSED, key);
+        submit_usb_event(USBKEYBOARD_RELEASED, key);
+        [KEYBOARD_PRESSED, KEYBOARD_RELEASED]
+            .into_iter()
+            .all(|kind| {
+                queue_pop()
+                    .is_some_and(|e| e.keycode == key && e.type_ == kind && e.symbol == expected)
+            })
+            && queue_pop().is_none()
+    };
+    let us = layout_from_name(b"us");
+    let dvorak = layout_from_map_contents(b"us-dvorak\n");
+    let selected =
+        dvorak.is_some() && dvorak != us && layout_from_name(b"us-dvorak-swapctrlcaps").is_none();
+
+    KEYBOARD_LAYOUT.store(dvorak.unwrap_or(0), Ordering::Release);
+    let mut matched = 0;
+    // Input/output fixture extracted from ukbd_keydesc_us_dvorak at
+    // libogc 635e9e02; fourth column is the C Caps-only ksym_upcase result.
+    for (usage, plain, shifted, caps) in [
+        (5, 0x0078, 0x0058, 0x0058),
+        (6, 0x006a, 0x004a, 0x004a),
+        (7, 0x0065, 0x0045, 0x0045),
+        (8, 0x002e, 0x003e, 0x002e),
+        (9, 0x0075, 0x0055, 0x0055),
+        (10, 0x0069, 0x0049, 0x0049),
+        (11, 0x0064, 0x0044, 0x0044),
+        (12, 0x0063, 0x0043, 0x0043),
+        (13, 0x0068, 0x0048, 0x0048),
+        (14, 0x0074, 0x0054, 0x0054),
+        (15, 0x006e, 0x004e, 0x004e),
+        (17, 0x0062, 0x0042, 0x0042),
+        (18, 0x0072, 0x0052, 0x0052),
+        (19, 0x006c, 0x004c, 0x004c),
+        (20, 0x0027, 0x0022, 0x0027),
+        (21, 0x0070, 0x0050, 0x0050),
+        (22, 0x006f, 0x004f, 0x004f),
+        (23, 0x0079, 0x0059, 0x0059),
+        (24, 0x0067, 0x0047, 0x0047),
+        (25, 0x006b, 0x004b, 0x004b),
+        (26, 0x002c, 0x003c, 0x002c),
+        (27, 0x0071, 0x0051, 0x0051),
+        (28, 0x0066, 0x0046, 0x0046),
+        (29, 0x003b, 0x003a, 0x003b),
+        (45, 0x005b, 0x007b, 0x005b),
+        (46, 0x005d, 0x007d, 0x005d),
+        (47, 0x002f, 0x003f, 0x002f),
+        (48, 0x003d, 0x002b, 0x003d),
+        (51, 0x0073, 0x0053, 0x0053),
+        (52, 0x002d, 0x005f, 0x002d),
+        (54, 0x0077, 0x0057, 0x0057),
+        (55, 0x0076, 0x0056, 0x0056),
+        (56, 0x007a, 0x005a, 0x005a),
+    ] {
+        for (shift, locked, alt, expected) in [
+            (false, false, false, plain),
+            (true, false, false, shifted),
+            (false, true, false, caps),
+            (true, true, false, shifted),
+            (false, false, true, plain),
+            (true, false, true, shifted),
+        ] {
+            if check(usage, shift, locked, alt, expected) {
+                matched += 1;
+            }
+        }
+    }
+    let inherited = check(4, false, false, false, 0x0061)
+        && check(16, true, false, false, 0x004d)
+        && check(30, true, false, false, 0x0021)
+        && check(40, false, false, false, 0x000d);
+    KEYBOARD_LAYOUT.store(us.unwrap_or(0), Ordering::Release);
+    let us_control = check(20, false, false, false, 0x0071)
+        && check(20, true, false, false, 0x0051)
+        && check(52, false, true, false, 0x0027);
+    reset_scan_state();
+    queue_flush();
+    KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (selected, matched, inherited, us_control)
 }
