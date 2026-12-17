@@ -16,6 +16,7 @@ ogc-core = { path = "../../core/ogc-core" }
 ogc-ipc = { path = "../../core/ogc-ipc" }
 ogc-lwp-driver = { path = "../../core/ogc-lwp-driver" }
 lwip-sys = { path = "../lwip-sys" }
+ogc-sysbase = { path = "../../core/ogc-sysbase" }
 
 [lib]
 path = "src/lib.rs"
