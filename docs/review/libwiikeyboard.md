@@ -191,3 +191,30 @@ The two non-safety findings from the full-scope classification are now fixed in 
 After a successful PowerPC keyboard open, Rust now performs C's observable LED sequence before publishing `KEYBOARD_CONNECTED`: all Num/Caps/Scroll LEDs on, wait 200 ms, all three off, then enqueue the connected event. LED transport failures are deliberately ignored in this sequence because C ignores those `USBKeyboard_SetLed` results.
 
 No confirmed non-safety parity blocker remains in the recorded `wiikeyboard-sys` scope. The crate moves to `needs_re_review` pending PowerPC compilation and independent validation of event competition/backpressure and connection-event ordering.
+
+## 2026-12-17 extended USB keyboard symbols
+
+The production event queue now applies the pinned C layout's alternate symbol
+group and dead accents for the seven existing layouts. A mode-switch key
+selects group 2 unless Control is held. Releases keep the translated symbol
+from the matching press. The numeric keypad selects navigation or digit
+symbols from Num Lock and Shift; it no longer emits symbol zero for those
+keys. Disconnect and scan reset clear the compose and held-key state.
+
+The C reference is `635e9e02878dbdc11a5077089e973df33a93fea5`:
+`libwiikeyboard/keyboard.c:249-370`, `ukbdmap.c:131-146,172-199`,
+and `wskbdutil.c:42-175`. Rust uses `src/symbol_tables.rs` and the
+production keyboard event path in `src/lib.rs`. Rust uses the C
+composition data but does not feed the Compose initiator into its own pair,
+nor emit zero-symbol release events for its consumed operands. The pinned C
+branch appears to feed its initiator through to the generic pending-key path;
+this behavior is not claimed as identical.
+
+Matched synthetic PowerPC DOLs called production event processing with no
+USB keyboard opened. All three checks failed at baseline and passed after the
+change: German acute-plus-letter and explicit Compose, AltGr output and release
+ordering, and keypad navigation/digit selection with Shift. The checks include
+disconnect/reset and the AltGr alternate-symbol override during pending
+Compose. This evidence does not establish behavior on a physical keyboard.
+Additional layout variants, including Dvorak and German nodead, remain open;
+this change does not add them.
