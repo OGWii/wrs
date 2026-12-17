@@ -1052,6 +1052,53 @@ mod wii {
         }
     }
 
+    fn probe_priority_preemption(logger: &mut ProbeLogger) {
+        for (label, initial, priority, change_self, expected) in [
+            ("Equal priority does not preempt", 32, 64, false, 0),
+            ("Ready worker preempts on promotion", 32, 96, false, 1),
+            ("Ready worker preempts on self-demotion", 48, 32, true, 1),
+        ] {
+            lwp::set_thread_priority(lwp::LWP_THREAD_NULL, 64);
+            PRIORITY_ORDER.store(0, Ordering::Release);
+            PRIORITY_POSITION.store(0, Ordering::Release);
+            let mut worker = lwp::LWP_THREAD_NULL;
+            let rc = create_with_stack(
+                &mut worker,
+                Some(priority_worker),
+                core::ptr::dangling_mut::<c_void>(),
+                core::ptr::addr_of_mut!(STACK_A),
+                0x80 | initial,
+            );
+            if rc != 0 {
+                logger.record(label, false);
+                continue;
+            }
+            // An unrelated interrupt must not supply the missing preemption.
+            let irq = driver::critical_enter();
+            let pending = PRIORITY_POSITION.load(Ordering::Acquire) == 0;
+            let target = if change_self {
+                lwp::LWP_THREAD_NULL
+            } else {
+                worker
+            };
+            lwp::set_thread_priority(target, priority);
+            let immediate = PRIORITY_POSITION.load(Ordering::Acquire);
+            driver::critical_exit(irq);
+            let result = join(worker);
+            lwp::set_thread_priority(lwp::LWP_THREAD_NULL, 64);
+            logger.record(
+                label,
+                pending
+                    && immediate == expected
+                    && result == Ok(1)
+                    && PRIORITY_POSITION.load(Ordering::Acquire) == 1,
+            );
+            if result.is_err() {
+                return;
+            }
+        }
+    }
+
     fn probe_priority_order(logger: &mut ProbeLogger) {
         for mode in 0..3 {
             let abi = mode == 1;
@@ -2465,6 +2512,7 @@ mod wii {
         run_interrupt_frame_integrity(&mut logger);
         run_switch_and_join(&mut logger);
         probe_priority_order(&mut logger);
+        probe_priority_preemption(&mut logger);
         probe_reschedule_rotation(&mut logger);
         probe_scheduler_critical_sections(&mut logger);
         probe_reentrancy_storage(&mut logger);

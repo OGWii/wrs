@@ -1086,7 +1086,14 @@ unsafe fn context_for_restore_locked(index: usize) -> *const Context {
 unsafe fn switch_locked(previous: usize, irq: u32) {
     unsafe {
         validate_stack_guard_locked(previous);
-        let next = select_next_locked();
+        switch_to_locked(previous, select_next_locked(), irq);
+    }
+}
+
+// The caller holds the scheduler lock, checked the outgoing stack guard,
+// and selected a runnable thread. Restore the caller's IRQ state on return.
+unsafe fn switch_to_locked(previous: usize, next: usize, irq: u32) {
+    unsafe {
         if next == previous {
             THREADS[previous].state = ThreadState::Running;
             arch::restore_interrupts(irq);
@@ -2592,8 +2599,36 @@ pub fn set_thread_priority(thread: LwpThread, priority: u32) {
         return;
     };
     unsafe {
+        let current = CURRENT;
+        let old_priority = THREADS[current].effective_priority;
         THREADS[index].base_priority = decode_priority(priority);
         recompute_priority_chain_locked(index);
+
+        // Never save an exception stack as a cooperative thread context.
+        // Interrupt return checks the updated effective priorities.
+        if THREADS[current].state == ThreadState::Running
+            && !arch::in_exception()
+            && !ogc_sys::in_irq_dispatch()
+        {
+            let running = THREADS[current].effective_priority;
+            if index == current {
+                // KThreadSetPrio only searches the run queue on self-demotion.
+                if running < old_priority && has_higher_priority_ready_locked(running) {
+                    THREADS[current].state = ThreadState::Ready;
+                    switch_locked(current, irq);
+                    return;
+                }
+            } else if THREADS[index].state == ThreadState::Ready
+                && THREADS[index].effective_priority > running
+            {
+                // C nominates this specific worker, not an unrelated peer.
+                THREADS[current].state = ThreadState::Ready;
+                validate_stack_guard_locked(current);
+                LAST_SELECTED_BY_PRIORITY[THREADS[index].effective_priority as usize] = index;
+                switch_to_locked(current, index, irq);
+                return;
+            }
+        }
     }
     arch::restore_interrupts(irq);
 }
