@@ -287,3 +287,22 @@ The integrated DOL reproduced the tested SHA-256
 Inventory passed at 4,120 entries. This preserves existing parent-layout
 behavior, not full parent-map parity. No file loading, physical USB,
 or LED-report timing was qualified.
+
+## 2026-12-17 Nordic layouts
+
+The pinned C maps place Danish on US, Swedish and Norwegian on Danish,
+and each no-dead variant on its own locale. Rust now accepts the six
+canonical names `dk`, `sv`, `no`, and their `-nodead` variants.
+A child replaces the complete key row. The same C rules fill missing
+columns, including Latin-1 uppercase, without borrowing individual
+columns from a parent. The Right Alt row selects the alternate group;
+the Norwegian row that replaces Danish backslash is not a partial overlay.
+
+A pinned C table oracle supplied 504 expected columns for the affected
+key positions. Matched synthetic Wii Dolphin probes through the
+production event queue improved from 96/504 at baseline to 504/504.
+The candidate also passed six-name selection, Right Alt, Caps alone,
+and inherited US controls. This is not a complete test of every inherited
+key or modifier, including Caps+Shift. No physical keyboard, file loading,
+or USB/LED transport was tested. The registered keyboard DOL compiled
+and linked; only the focused DOL ran.

@@ -70,6 +70,18 @@ pub fn run(logger: &mut ProbeLogger) {
     );
     logger.record("Dvorak Control/Caps remains unchanged", dvorak);
 
+    // SAFETY: no USB keyboard worker or device has been opened by this probe.
+    let (selected, cells, total, mode, caps, inherited) =
+        unsafe { keyboard::dolphin_nordic_probe() };
+    logger.record("Six exact Nordic keyboard map names", selected == 63);
+    logger.record(
+        "Nordic inherited and local 504 symbol cells",
+        cells == 504 && total == 504,
+    );
+    logger.record("Nordic AltGr and Ctrl suppression", mode == 63);
+    logger.record("Nordic Latin-1 Caps Lock", caps == 63);
+    logger.record("Nordic maps preserve shared base keys", inherited == 63);
+
     probe_usb_hid(logger);
 
     logger.record("usb keyboard init", keyboard::initialize() == 0);
