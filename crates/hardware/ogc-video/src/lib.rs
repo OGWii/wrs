@@ -1386,7 +1386,7 @@ unsafe fn draw_char(c: i32) {
         };
         let nextline = console.con_stride as usize / core::mem::size_of::<u32>() - 4;
         let mut fgcolor = resolve_fg(console);
-        let mut bgcolor = resolve_bg(console);
+        let mut bgcolor = resolve_bg(console, true);
         if (console.flags & CONSOLE_COLOR_REVERSE) != 0 {
             core::mem::swap(&mut fgcolor, &mut bgcolor);
         }
@@ -1476,7 +1476,7 @@ unsafe fn clear_console() {
         let console = &mut *CURRENT_CONSOLE_PTR;
         let view_height = console.window_height as usize * FONT_YSIZE;
         let line_width = console.window_width as usize * FONT_XSIZE * VI_DISPLAY_PIX_SZ;
-        let bgcolor = resolve_bg(console);
+        let bgcolor = resolve_bg(console, false);
         for line in 0..view_height {
             let p = start.add(line * console.con_stride as usize);
             for x in (0..line_width).step_by(core::mem::size_of::<u32>()) {
@@ -1541,7 +1541,7 @@ unsafe fn clear_line(line: i32, from: i32, to: i32) {
     unsafe {
         let console = &*CURRENT_CONSOLE_PTR;
         let line_width = (to - from) as usize * FONT_XSIZE * VI_DISPLAY_PIX_SZ;
-        let bgcolor = resolve_bg(console);
+        let bgcolor = resolve_bg(console, false);
         let mut p = get_window_start_ptr();
         if p.is_null() {
             return;
@@ -1572,10 +1572,10 @@ unsafe fn resolve_fg(console: &PrintConsole) -> u32 {
     }
 }
 
-unsafe fn resolve_bg(console: &PrintConsole) -> u32 {
+unsafe fn resolve_bg(console: &PrintConsole, bright_glyph: bool) -> u32 {
     if (console.flags & CONSOLE_BG_CUSTOM) == 0 {
         let mut bg = console.bg;
-        if (console.flags & CONSOLE_COLOR_BG_BRIGHT) != 0 {
+        if bright_glyph && (console.flags & CONSOLE_COLOR_BG_BRIGHT) != 0 {
             bg += 8;
         }
         COLOR_TABLE[bg as usize]
