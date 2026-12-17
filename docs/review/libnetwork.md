@@ -514,7 +514,7 @@ result is claimed.
 
 ## 2026-12-17: Public no_std IPv4 address conversion
 
-**Open implementation, Wii.** At SDK `3e83cec7`, pinned C
+**Baseline gap, Wii.** At SDK `3e83cec7`, pinned C
 `635e9e02878dbdc11a5077089e973df33a93fea5` declares
 `inet_pton`, `inet_ntop`, `inet_aton`, and `inet_ntoa`
 (`external/bsd/include/arpa/inet.h:33–37`) and implements them in
@@ -530,3 +530,20 @@ address types overlap for std callers; this is not missing socket
 support or another GameCube/BBA entry. Next: expose the public
 conversion family and compare successful conversion, invalid input,
 all-ones addresses and output-buffer limits on the Wii target.
+
+
+The new no_std `ogc-network` APIs use `CStr` and network-order octets.
+`inet_ntop` writes only to the supplied buffer and requires C's full
+16-byte capacity; `inet_ntoa` returns owned text instead of a shared
+mutable buffer. There are no new C ABI symbols or `errno` writes.
+Bad input, overflow and incomplete hexadecimal parts are rejected;
+unlike C's edge paths, short strict input never returns a partial
+address and a fifth component is never accepted. Existing `inet_addr`
+behavior is unchanged.
+
+The same focused fixture had unresolved imports on the base revision
+(no baseline DOL). After implementation it passed 12/12 in a fresh
+Dolphin profile without network initialization. The pinned C host
+fixture passed all 12 corresponding checks, and four Rust host tests
+passed, including 512 conversion round trips. This does not exercise
+socket networking, network hardware or the C ABI.

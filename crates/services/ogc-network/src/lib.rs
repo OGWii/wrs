@@ -8,6 +8,11 @@ compile_error!(
 use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+mod ipv4_text;
+pub use ipv4_text::{
+    INET_ADDRSTRLEN, InetConversionError, Ipv4Text, inet_aton, inet_ntoa, inet_ntop, inet_pton,
+};
+
 pub use ogc_network_sys as sys;
 pub use sys::{
     AF_INET, AF_UNSPEC, Bool, FD_SETSIZE, FIONBIO, FIONREAD, FdSet, HostEnt, INADDR_ANY,

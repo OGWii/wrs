@@ -500,6 +500,19 @@ pub fn run(logger: &mut ProbeLogger) {
     probe_socket_address_layout(logger);
     probe_network_error_conversion(logger);
     probe_inet_addr(logger);
+    let mut address_buffer = [0; ogc_network::INET_ADDRSTRLEN];
+    logger.record(
+        "Public no_std IPv4 conversion distinguishes valid broadcast and invalid input",
+        ogc_network::inet_aton(c"255.255.255.255") == Some([255; 4])
+            && ogc_network::inet_aton(c"invalid").is_none()
+            && ogc_network::inet_pton(ogc_network::AF_INET, c"001.2.3.4") == Ok(Some([1, 2, 3, 4]))
+            && ogc_network::inet_ntop(
+                ogc_network::AF_INET,
+                [1, 2, 3, 4],
+                &mut address_buffer,
+            ) == Ok(c"1.2.3.4")
+            && ogc_network::inet_ntoa([255; 4]).as_c_str() == c"255.255.255.255",
+    );
     probe_ipv4_values(logger);
     probe_lwp_message_queue(logger);
     probe_lwp_sync_handles(logger);
