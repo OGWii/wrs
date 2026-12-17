@@ -188,8 +188,19 @@ unsigned subtraction (`6a17c60f`,
 with negative chroma numerators can overflow in checked builds or
 produce wrong packed pixel bytes in wrapping builds.
 
-Next: match the signed conversion, then compare representative ANSI
-foreground/background pixel words to the pinned C output using a
-disposable framebuffer in Dolphin. This finding concerns truecolor
-output, not palette colors or the Gecko stream. No runtime or hardware
-verification was performed in this audit.
+Rust now promotes clamped channels to signed integers before computing
+Cb and Cr. Signed division truncates toward zero before the chroma bias,
+as in C. The result packs four bytes in Y1/Cb/Y2/Cr order.
+
+The focused `ansi_console_probe` exercised direct RGB and indexed cube
+foreground and background escapes on a guarded framebuffer. Wii-mode
+Dolphin passed 3/10 cases before and 10/10 after the change. Neutral,
+black, and white passed on both versions; saturated primaries, the
+indexed cube, and clamp boundaries match C after the fix. Each case
+checks the console color and four rendered pixel-pair words. Both
+versions preserved the surrounding guard words. Rust Anything replay of
+the extracted pinned C converter matched all nine color vectors as one
+host case after the change (the original Rust replay differed).
+
+Independent source review is pending. No physical Wii, scanout quality,
+Gecko routing, or unrelated palette behavior was tested.
