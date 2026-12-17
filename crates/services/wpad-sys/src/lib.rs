@@ -1377,7 +1377,6 @@ pub unsafe fn set_event_bufs(chan: i32, bufs: *mut WpadData, cnt: u32) -> i32 {
             REPORT_RING_HEAD[chan] = 0;
             REPORT_RING_TAIL[chan] = 0;
             REPORT_RING_COUNT[chan] = 0;
-            *bufs = WPAD_DATA_STATE[chan];
         }
         return WPAD_ERR_NONE as i32;
     }
@@ -1399,7 +1398,6 @@ pub unsafe fn set_event_bufs(chan: i32, bufs: *mut WpadData, cnt: u32) -> i32 {
         REPORT_RING_HEAD[chan] = 0;
         REPORT_RING_TAIL[chan] = 0;
         REPORT_RING_COUNT[chan] = 0;
-        *bufs = WPAD_DATA_STATE[chan];
     }
     WPAD_ERR_NONE as i32
 }

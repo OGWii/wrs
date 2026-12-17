@@ -231,7 +231,9 @@ fn probe_event_buffer_queue(logger: &mut ProbeLogger) {
             && first == wpad::WPAD_ERR_NONE as i32
             && second == wpad::WPAD_ERR_NONE as i32
             && read == wpad::WPAD_ERR_NONE as i32
-            && event.btns_h == wpad::WPAD_BUTTON_B,
+            && event.btns_h == wpad::WPAD_BUTTON_B
+            // SAFETY: The probe owns this static buffer and injected the only reports.
+            && unsafe { (*buffer).btns_h == wpad::WPAD_BUTTON_B },
     );
     logger.record(
         "WPAD caller event buffer reports one dropped event",
@@ -1120,7 +1122,7 @@ fn probe_valid_channel_argument_guards(logger: &mut ProbeLogger) {
     let event_buffer = core::ptr::addr_of_mut!(EVENT_BUFFER).cast::<wpad::WpadData>();
     let initial_event = if channel_empty {
         // SAFETY: This buffer has static storage and one writable WpadData
-        // slot. The API copies current channel state before it returns.
+        // slot. Registration must leave its contents unchanged.
         unsafe {
             event_buffer.write(wpad::WpadData {
                 err: 7,
@@ -1141,12 +1143,10 @@ fn probe_valid_channel_argument_guards(logger: &mut ProbeLogger) {
         None
     };
     logger.record(
-        "WPAD empty channel installs and initializes an event buffer",
+        "WPAD empty channel installs an event buffer without writing it",
         channel_empty
             && initial_event.is_some_and(|event| {
-                event.err == wpad::WPAD_ERR_NO_CONTROLLER
-                    && event.data_present == 0
-                    && event.battery_level == 0
+                event.err == 7 && event.data_present == 0x1234 && event.battery_level == 0
             }),
     );
 
