@@ -38,7 +38,9 @@ pub(super) const fn base_layout(layout: u8) -> u8 {
         | super::LAYOUT_PT_APPLE
         | super::LAYOUT_LA
         | super::LAYOUT_BR
-        | super::LAYOUT_BE => 0,
+        | super::LAYOUT_BE
+        | super::LAYOUT_TR
+        | super::LAYOUT_TR_NODEAD => 0,
         layout if nordic_parent(layout).is_some() || is_swiss_layout(layout) => 0,
         _ => layout,
     }
@@ -419,6 +421,52 @@ fn belgian_symbols(key: u8) -> Option<[u16; 4]> {
     })
 }
 
+// Turkish wscons rows: pinned libogc 635e9e02, libwiikeyboard/ukbdmap.c:842–878.
+// Latin-5 values are legacy wscons keysyms, not Unicode code points.
+fn turkish_symbols(layout: u8, key: u8) -> Option<[u16; 4]> {
+    if layout == super::LAYOUT_TR_NODEAD {
+        let child = match key {
+            47 => [0x00f0, 0x00d0, 0x00f0, 0x00d0],
+            49 => [0x002c, 0x003b, 0x0060, 0x0060],
+            50 => [0x002c, 0x003b, 0x0060, 0x0060],
+            51 => [0x00fe, 0x00de, 0x0027, 0x0027],
+            _ => return turkish_symbols(super::LAYOUT_TR, key),
+        };
+        return Some(child);
+    }
+    if layout != super::LAYOUT_TR {
+        return None;
+    }
+    Some(match key {
+        12 => [0x00fd, 0x0049, 0x00fd, 0x0049],
+        20 => [0x0071, 0x0051, 0x0040, 0x0040],
+        31 => [0x0032, 0x0027, 0x00a3, 0x00a3],
+        32 => [0x0033, 0x005e, 0x0023, 0x0023],
+        33 => [0x0034, 0x002b, 0x0024, 0x0024],
+        34 => [0x0035, 0x0025, 0x00bd, 0x00bd],
+        35 => [0x0036, 0x0026, 0x0036, 0x0026],
+        36 => [0x0037, 0x002f, 0x007b, 0x007b],
+        37 => [0x0038, 0x0028, 0x005b, 0x005b],
+        38 => [0x0039, 0x0029, 0x005d, 0x005d],
+        39 => [0x0030, 0x003d, 0x007d, 0x007d],
+        45 => [0x002a, 0x003f, 0x005c, 0x005c],
+        46 => [0x002d, 0x005f, 0x002d, 0x005f],
+        47 => [0x00f0, 0x00d0, 0x0308, 0x0308],
+        48 => [0x00fc, 0x00dc, 0x007e, 0x007e],
+        49 => [0x002c, 0x003b, 0x0300, 0x0300],
+        50 => [0x002c, 0x003b, 0x0300, 0x0300],
+        51 => [0x00fe, 0x00de, 0x0301, 0x0301],
+        52 => [0x0069, 0x00dd, 0x0069, 0x00dd],
+        53 => [0x0022, 0x00e9, 0x0022, 0x00e9],
+        54 => [0x00f6, 0x00d6, 0x00f6, 0x00d6],
+        55 => [0x00e7, 0x00c7, 0x00e7, 0x00c7],
+        56 => [0x002e, 0x003a, 0x002e, 0x003a],
+        100 => [0x003c, 0x003e, 0x007c, 0x007c],
+        230 => [0xf10a, 0xf109, 0xf10a, 0xf109],
+        _ => return None,
+    })
+}
+
 pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_UK
         && let Some(groups) = uk_symbols(key)
@@ -445,6 +493,9 @@ pub(super) fn extended(layout: u8, key: u8) -> Option<[u16; 4]> {
     if layout == super::LAYOUT_BR
         && let Some(groups) = brazilian_symbols(key)
     {
+        return Some(groups);
+    }
+    if let Some(groups) = turkish_symbols(layout, key) {
         return Some(groups);
     }
     let logical = modifier_keycode(layout, key);
