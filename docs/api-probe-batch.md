@@ -86,13 +86,16 @@ For example, draft a manifest for an unverified network API. Replace the
 probe function and symbol with your selection.
 
 ```sh
-python3 scripts/api-probe-batch.py manifest --crate ogc-network --probe runtime_probe --evidence-path probes/ogc-system-probe/src/runtime_probe.rs --function probe_socket_select --api-prefix net select > /Volumes/SSD/WiiDev/tmp/libogc-api-batch.json
+work=$(mktemp -d /Volumes/SSD/WiiDev/tmp/sdk-api-probe.XXXXXX)
+python3 scripts/api-probe-batch.py manifest --crate ogc-network --probe runtime_probe --evidence-path probes/ogc-system-probe/src/runtime_probe.rs --function probe_socket_select --api-prefix net select > "$work/manifest.json"
 ```
 
 After you fill in the check labels, run the batch and review the report.
+Use a new directory under `docs/dolphin-runs` for the batch evidence. The
+helper requires that location for the recorded source fingerprint.
 
 ```sh
-python3 scripts/api-probe-batch.py run /Volumes/SSD/WiiDev/tmp/libogc-api-batch.json docs/dolphin-runs/new-batch --dolphin "${DOLPHIN_NOGUI:?Set the headless Dolphin executable path}"
+python3 scripts/api-probe-batch.py run "$work/manifest.json" docs/dolphin-runs/new-batch --dolphin "${DOLPHIN_NOGUI:?Set the headless Dolphin executable path}"
 python3 scripts/api-probe-batch.py finish docs/dolphin-runs/new-batch
 ```
 
@@ -114,8 +117,11 @@ For an older run without `batch.json`, add `--manifest PATH`.
 python3 scripts/api-probe-batch.py report docs/dolphin-runs/new-batch --compare docs/dolphin-runs/previous-batch
 ```
 
-To audit an existing inventory without changing it, run
-`cargo xtask audit-stubs --json /Volumes/SSD/WiiDev/tmp/libogc-completeness.json`. Add
+To audit an existing inventory without changing it, create one task-owned
+directory under `/Volumes/SSD/WiiDev/tmp` and set `work` to its path. Run
+`cargo xtask audit-stubs --json "$work/completeness.json"`. Add
 `--refresh-inventory` to regenerate the inventory and audit the same
 snapshot. Both modes exit with status 1 if completeness entries remain.
 The JSON is written after the source audit and inventory step succeed.
+Keep the finished batch and any required audit evidence before removing
+the task-owned scratch directories.

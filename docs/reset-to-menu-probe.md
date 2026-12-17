@@ -17,7 +17,7 @@ prevents an upload's `--restart-after-probe` argument from returning to HBC
 before the DOL can request the System Menu. Other probes keep the existing
 `summary` behavior.
 
-Build from `WeeToolz/libogc-rs`:
+Build from the SDK checkout:
 
 ```sh
 cargo xtask build-dol ogc-system-probe --bin reset_to_menu_probe \
@@ -25,12 +25,12 @@ cargo xtask build-dol ogc-system-probe --bin reset_to_menu_probe \
   --output target/xtask/probes-agent/reset_to_menu_probe.dol
 ```
 
-The repository root `run-reset-to-menu.command` uses the existing
-`run-wii-probe.command` runner. Its stored addresses are obsolete. Verify the host and Wii settings
-against the workspace DEVELOPER.md before use.
-It disables the optional recovery reset and return-to-HBC options because this
-DOL performs its own explicit System Menu reset. Launch the command through
-the signed-in Terminal app, as the existing hardware workflow requires.
+This probe requests a System Menu reset and is not a routine hardware
+diagnostic. Follow the workspace `DEVELOPER.md`
+before any physical attempt. Use the shared Wii probe launcher through
+signed-in Terminal if that guide's readiness and recovery requirements are
+met. Verify that the run options agree with the probe's explicit exit. An
+upload result does not verify that the System Menu loaded.
 
 ## Evidence, 2026-10-18
 
@@ -48,18 +48,17 @@ network report was not validated in that run.
 The real-Wii attempt used run ID `1792331594-309782000`. Its report listener
 opened on the Mac, but the Wii refused TCP port 4299 throughout the five-second
 readiness wait. No data was uploaded; DOL entry and reset were not tested on
-the Wii. The report has
-run ID `1792331594-309782000`.
+the Wii. Use the original run ID when looking up the receipt.
 
-The source audit passes. The completeness audit still stops at the existing
-stale `src/lib.rs:840 mp3player-sys::init` implementation evidence.
+At the time, the source audit passed. The completeness audit stopped at
+stale implementation evidence for `mp3player-sys::init`.
 
 ### Reference Wiiload retry through Terminal
 
 The probe was retried through the devkitPro reference sender after launching the
-`.command` file in signed-in Terminal. The command used the obsolete destination `WIILOAD=tcp:10.0.0.242`
-and `target/xtask/probes-agent/reset_to_menu_probe.dol` (SHA-256
+`.command` file in signed-in Terminal. The attempted DOL was
+`target/xtask/probes-agent/reset_to_menu_probe.dol` (SHA-256
 `cc314d089a038baf16ffbca388b1098be7a0062ea3a06b9d3c3316eb7c0a4d09`).
 Reference Wiiload returned status 1 with `Connection refused` on TCP 4299.
-No DOL data was transferred. The result and command output are
-`target/send-reset-reference.status` and `target/send-reset-reference.log`.
+No DOL data was transferred. The original output files were named
+`send-reset-reference.status` and `send-reset-reference.log`.
