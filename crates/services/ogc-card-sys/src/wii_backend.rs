@@ -2150,6 +2150,19 @@ pub fn read(file: *mut CardFile, buffer: *mut c_void, len: u32, offset: u32) -> 
     read_file_chain(chn, slot, block, block_offset, len, buffer.cast::<u8>())
 }
 
+fn find_from(slot: usize, start: usize, dir: *mut CardDir, showall: Bool) -> i32 {
+    with_card_query(slot, || {
+        let Some(idx) = find_matching_index(slot, start, showall) else {
+            unsafe { (*dir).fileno = CARD_MAXFILES as u32 };
+            return CARD_ERROR_NOFILE;
+        };
+        if fill_dir(slot, idx, dir).is_none() {
+            return CARD_ERROR_BROKEN;
+        }
+        CARD_ERROR_READY
+    })
+}
+
 pub fn find_first(chn: i32, dir: *mut CardDir, showall: Bool) -> i32 {
     if dir.is_null() {
         return CARD_ERROR_FATAL_ERROR;
@@ -2159,17 +2172,7 @@ pub fn find_first(chn: i32, dir: *mut CardDir, showall: Bool) -> i32 {
     let Some(slot) = slot_index(chn) else {
         return CARD_ERROR_NOCARD;
     };
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
-    let Some(idx) = find_matching_index(slot, 0, showall) else {
-        unsafe { (*dir).fileno = CARD_MAXFILES as u32 };
-        return CARD_ERROR_NOFILE;
-    };
-    if fill_dir(slot, idx, dir).is_none() {
-        return CARD_ERROR_BROKEN;
-    }
-    CARD_ERROR_READY
+    find_from(slot, 0, dir, showall)
 }
 
 pub fn find_next(dir: *mut CardDir) -> i32 {
@@ -2182,22 +2185,13 @@ pub fn find_next(dir: *mut CardDir) -> i32 {
     let Some(slot) = slot_index(chn) else {
         return CARD_ERROR_NOCARD;
     };
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
     let start = unsafe { (*dir).fileno as usize };
+    // C recognizes an exhausted cursor before consulting the CARD result owner.
     if start >= CARD_MAXFILES {
         return CARD_ERROR_NOFILE;
     }
     let showall = unsafe { (*dir).showall };
-    let Some(idx) = find_matching_index(slot, start, showall) else {
-        unsafe { (*dir).fileno = CARD_MAXFILES as u32 };
-        return CARD_ERROR_NOFILE;
-    };
-    if fill_dir(slot, idx, dir).is_none() {
-        return CARD_ERROR_BROKEN;
-    }
-    CARD_ERROR_READY
+    find_from(slot, start, dir, showall)
 }
 
 fn init_dir_search(dir: *mut CardDir, chn: i32, showall: Bool) {
