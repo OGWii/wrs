@@ -15,6 +15,7 @@ libdb-sys,crates/compatibility/libdb-sys,compatibility,debugger-compatibility,de
 lwbt-sys,crates/compatibility/lwbt-sys,compatibility,bluetooth-compatibility,input,true,reject,compatibility-forwarder,bluetooth-probe
 lwip-sys,crates/services/lwip-sys,services,socket-compatibility,network,true,reject,ios,network-probe
 lwp-probe,probes/lwp-probe,probe,lwp-runtime-stress,probes,false,probe,pure,lwp-probe
+lwbt-name-probe,probes/lwbt-name-probe,probe,lwbt-raw-name-diagnostic,probes,false,probe,pure,lwbt-name-probe
 native-cond-order,probes/tuxedo-cond-order,probe,native-condition-order,probes,false,probe,pure,lwp-probe
 startup-ip-ram,probes/startup-ip-ram,probe,startup-ip-ram,probes,false,probe,pure,network-probe
 tuxedo-mailbox-order,probes/tuxedo-mailbox-order,probe,native-mailbox-order,probes,false,probe,pure,lwp-probe

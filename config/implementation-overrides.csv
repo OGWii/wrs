@@ -23,6 +23,7 @@ ogc-usbstorage,*,*,compatibility-forwarder,storage-probe,Safe facade delegates t
 ogc-fat,*,*,protocol,fat-probe,FAT32/devoptab mount service for Wii SD and USB with removal generations stale-handle rejection flush and shutdown
 lwbt-sys,*,*,unimplemented,bluetooth-probe,Legacy Bluetooth facade still requires forwarding through the shared Bluetooth service
 lwbt-sys,src/lib.rs,dolphin_disconnect_response_order_probe,pure,bluetooth-probe,Deterministic diagnostic for the production-shared disconnect-response state transition; not hardware acceptance evidence
+lwbt-sys,src/lib.rs,dolphin_remote_name_projection_probe,pure,lwbt-name-probe,Feature-only fixed-field parser/projection witness with inert bytes; not live transport or hardware evidence
 lwbt-sys,src/lib.rs,init,ios,bluetooth-probe,Opens and resets the shared /dev/usb/oh0 Bluetooth transport; hardware acceptance remains pending
 lwbt-sys,src/lib.rs,try_init,ios,bluetooth-probe,Opens and resets the shared /dev/usb/oh0 Bluetooth transport and returns the backend status
 lwbt-sys,src/lib.rs,init_core,ios,bluetooth-probe,Initializes the shared Bluetooth transport and reports the IOS result through the legacy callback

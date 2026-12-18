@@ -18,6 +18,13 @@ pub fn dolphin_disconnect_response_order_probe() -> bool {
     powerpc_backend::dolphin_disconnect_response_order_probe()
 }
 
+/// Feature-only inert parser and remote-name projection witness.
+#[cfg(all(feature = "dolphin-automation", target_arch = "powerpc"))]
+#[doc(hidden)]
+pub fn dolphin_remote_name_projection_probe() -> u32 {
+    powerpc_backend::dolphin_remote_name_projection_probe()
+}
+
 pub const ERR_OK: i32 = 0;
 pub const ERR_MEM: i32 = -1;
 pub const ERR_BUF: i32 = -2;
@@ -156,6 +163,7 @@ pub struct LinkKeyInfo {
 #[derive(Copy, Clone)]
 pub struct PadNameInfo {
     pub bdaddr: BdAddr,
+    /// Fixed-width raw name bytes. A full field need not end in NUL.
     pub name: [u8; BD_NAME_LEN],
 }
 

@@ -2167,6 +2167,94 @@ pub(crate) fn get_pair_mode() -> u8 {
     PAIR_MODE.load(Ordering::Acquire) as u8
 }
 
+// SAFETY: On success, output.name must be writable for its full fixed width.
+// No part of the output is accessed on failure, and its name need not be initialized.
+unsafe fn apply_remote_name(output: *mut PadNameInfo, status: u8, name: &[u8]) -> Result<(), i32> {
+    if status != 0 {
+        return Err(ERR_IF);
+    }
+    let mut projected = [0; crate::BD_NAME_LEN];
+    let count = name.len().min(projected.len());
+    projected[..count].copy_from_slice(&name[..count]);
+    // SAFETY: Only the writable field is initialized; no whole-structure reference is created.
+    unsafe { core::ptr::addr_of_mut!((*output).name).write(projected) };
+    Ok(())
+}
+
+#[cfg(feature = "dolphin-automation")]
+pub(crate) fn dolphin_remote_name_projection_probe() -> u32 {
+    fn project(output: &mut PadNameInfo, name: &[u8], status: u8) -> Option<Result<(), i32>> {
+        use ogc_bt_sync::{HCI_EVENT_REMOTE_NAME_COMPLETE, MAX_EVENT_PACKET_BYTES, parse_event};
+        let mut packet = [0; MAX_EVENT_PACKET_BYTES];
+        let length = name.len() + 9;
+        packet[0] = HCI_EVENT_REMOTE_NAME_COMPLETE;
+        packet[1] = (length - 2) as u8;
+        packet[2] = status;
+        packet[3..9].copy_from_slice(&output.bdaddr.addr);
+        packet[9..length].copy_from_slice(name);
+        let Ok(HciEvent::RemoteNameComplete {
+            status,
+            name: parsed,
+            ..
+        }) = parse_event(&packet[..length])
+        else {
+            return None;
+        };
+        // SAFETY: The initialized fixture owns writable output; the parser borrows only packet.
+        (parsed == name).then(|| unsafe { apply_remote_name(output, status, parsed) })
+    }
+    let template = PadNameInfo {
+        bdaddr: BdAddr { addr: [31; 6] },
+        name: [0x5a; crate::BD_NAME_LEN],
+    };
+    let mut output = template;
+    let mut full = [b'A'; crate::BD_NAME_LEN];
+    full[crate::BD_NAME_LEN - 1] = b'Z';
+    let full_copy = project(&mut output, &full, 0) == Some(Ok(()))
+        && output.name == full
+        && output.bdaddr.addr == template.bdaddr.addr;
+    let mut embedded = [0; crate::BD_NAME_LEN];
+    embedded[..3].copy_from_slice(b"Pad");
+    embedded[13] = b'X';
+    let embedded_copy =
+        project(&mut output, &embedded, 0) == Some(Ok(())) && output.name == embedded;
+    let short = b"abc";
+    output.name.fill(0x5a);
+    let short_zeroed = project(&mut output, short, 0) == Some(Ok(()))
+        && &output.name[..short.len()] == short
+        && output.name[short.len()..].iter().all(|&byte| byte == 0);
+    output = template;
+    let refusal_untouched = project(&mut output, &full, 1) == Some(Err(ERR_IF))
+        && output.name == template.name
+        && output.bdaddr.addr == template.bdaddr.addr;
+    let mut backing = MaybeUninit::<PadNameInfo>::uninit();
+    let output = backing.as_mut_ptr();
+    // SAFETY: The stack allocation backs the structure; either write initializes only its named field.
+    let partial_backing = unsafe {
+        core::ptr::addr_of_mut!((*output).bdaddr).write(template.bdaddr);
+        let failure = apply_remote_name(output, 1, short) == Err(ERR_IF);
+        let success = apply_remote_name(output, 0, short).is_ok();
+        // Both fields have been initialized once a successful projection writes the full name.
+        success && failure && {
+            let initialized = backing.assume_init();
+            initialized.bdaddr.addr == template.bdaddr.addr
+                && &initialized.name[..short.len()] == short
+                && initialized.name[short.len()..]
+                    .iter()
+                    .all(|&byte| byte == 0)
+        }
+    };
+    [
+        full_copy,
+        embedded_copy,
+        short_zeroed,
+        refusal_untouched && partial_backing,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |mask, (bit, passed)| mask | (u32::from(passed) << bit))
+}
+
 pub(crate) unsafe fn read_remote_name(padinfo: *mut PadNameInfo, cb: BteCallback) -> i32 {
     if padinfo.is_null() {
         return complete(cb, ERR_ARG);
@@ -2179,14 +2267,8 @@ pub(crate) unsafe fn read_remote_name(padinfo: *mut PadNameInfo, cb: BteCallback
             let used = map_error(host.read_event(&mut events))?;
             match map_error(host.parse_event(&events[..used]))? {
                 HciEvent::RemoteNameComplete { status, name, .. } => {
-                    if status != 0 {
-                        return Err(ERR_IF);
-                    }
-                    let output = unsafe { &mut *padinfo };
-                    output.name.fill(0);
-                    let count = name.len().min(output.name.len() - 1);
-                    output.name[..count].copy_from_slice(&name[..count]);
-                    return Ok(());
+                    // SAFETY: The public synchronous caller supplies live writable output.
+                    return unsafe { apply_remote_name(padinfo, status, name) };
                 }
                 HciEvent::CommandStatus {
                     opcode: HciOpcode::REMOTE_NAME_REQUEST,

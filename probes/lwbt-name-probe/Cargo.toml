@@ -1,0 +1,11 @@
+[package]
+name = "lwbt-name-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lwbt-sys = { path = "../../crates/compatibility/lwbt-sys", features = ["dolphin-automation"] }
+ogc-system = { path = "../../crates/core/ogc-system" }
+ogc-alloc = { path = "../../crates/core/ogc-alloc" }
+
+[workspace]
