@@ -10,6 +10,9 @@ use core::hint::spin_loop;
 use ogc_exi as exi;
 use ogc_lwp_driver::{TICKS_PER_SECOND, now_ticks};
 
+#[path = "bba_link.rs"]
+mod link;
+
 const CHANNEL: i32 = exi::EXI_CHANNEL_0;
 const DEVICE: i32 = exi::EXI_DEVICE_2;
 const SPEED: i32 = exi::EXI_SPEED32MHZ;
@@ -47,9 +50,6 @@ const BBA_RWP: u32 = 0x16;
 const BBA_RRP: u32 = 0x18;
 const BBA_RHBP: u32 = 0x1a;
 const BBA_NAFR_PAR0: u32 = 0x20;
-const BBA_NWAYS: u32 = 0x31;
-const BBA_NWAYS_LS10: u8 = 1 << 0;
-const BBA_NWAYS_LS100: u8 = 1 << 1;
 const BBA_GCA: u32 = 0x32;
 const BBA_GCA_ARXERRB: u8 = 1 << 3;
 const BBA_TXFIFOCNT: u32 = 0x3e;
@@ -351,8 +351,7 @@ fn receive_init() -> Result<(), BbaError> {
 }
 
 fn link_state() -> Result<bool, BbaError> {
-    let status = read_u8(BBA_NWAYS)?;
-    Ok(status & (BBA_NWAYS_LS10 | BBA_NWAYS_LS100) != 0)
+    link::link_state(read_u8)
 }
 
 fn receive_one_locked(frame: &mut [u8]) -> Result<Option<usize>, BbaError> {
