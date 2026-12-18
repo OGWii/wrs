@@ -68,6 +68,14 @@ impl ProcessCycle {
         self.elapsed = 0;
     }
 
+    pub fn process_time(&self) -> u32 {
+        self.microseconds(ogc_lwp_driver::NOMINAL_TIMEBASE_HZ)
+    }
+
+    pub fn process_usage(&self) -> f32 {
+        self.process_time() as f32 * 100.0 / 2000.0
+    }
+
     pub fn microseconds(&self, ticks_per_second: u64) -> u32 {
         ((u128::from(self.elapsed) * 1_000_000 / u128::from(ticks_per_second))
             .min(u128::from(u32::MAX))) as u32

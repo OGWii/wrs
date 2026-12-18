@@ -8,6 +8,7 @@ license.workspace = true
 ogc-audio = { path = "../../hardware/ogc-audio" }
 ogc-sys = { path = "../../abi/ogc-sys" }
 ogc-lwp-sys = { path = "../../core/ogc-lwp-sys" }
+ogc-lwp-driver = { path = "../../core/ogc-lwp-driver" }
 ogc-cache = { path = "../../core/ogc-cache" }
 
 ogc-dsp-sys = { path = "../../hardware/ogc-dsp-sys" }

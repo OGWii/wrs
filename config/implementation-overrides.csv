@@ -249,3 +249,5 @@ ogc-si-sys,src/lib.rs,si_diagnostic_type_clock,pure,pad-output-probe,Opt-in dete
 ogc-si-sys,src/lib.rs,si_diagnostic_initial_type_owners,pure,pad-output-probe,Opt-in bounded startup-loop type owner and refusal witness; no live initializer or SI bus activity
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_led_owner_probe,pure,system-probe,Opt-in Wii native LED requested-state witness with inert one-byte report observer; no USB transport or physical proof
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_open_result_probe,pure,system-probe,Opt-in Wii numeric device-list error projection; no USB initialization enumeration or transport
+aesnd-sys,src/process_cycle.rs,process_time,pure,,Private shared projection of retained ticks; numeric target proof kept separate from DSP timing
+aesnd-sys,src/process_cycle.rs,process_usage,pure,,Private conversion and usage scaling; external arithmetic target proof not DSP timing

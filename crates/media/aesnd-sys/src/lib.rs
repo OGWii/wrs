@@ -708,14 +708,12 @@ pub fn pause(pause: Bool) {
 }
 
 pub fn get_dsp_process_time() -> u32 {
-    AESND_STATE
-        .lock()
-        .process
-        .microseconds(lwp::TICKS_PER_SECOND)
+    AESND_STATE.lock().process.process_time()
 }
 
 pub fn get_dsp_process_usage() -> F32 {
-    get_dsp_process_time() as F32 * 100.0 / 2000.0
+    let process = AESND_STATE.lock().process;
+    process.process_usage()
 }
 
 /// Registers the global AESND audio callback and its opaque context pointer.
