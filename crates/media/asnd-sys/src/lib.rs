@@ -19,7 +19,9 @@ use ogc_audio_sys as audio;
 use ogc_cache::dc_flush_range;
 use ogc_lwp_driver::{TICKS_PER_SECOND, now_ticks};
 
+mod process_time;
 mod voice_queue;
+use process_time::ticks_to_nanoseconds;
 use voice_queue::{VOICE_SETLOOP, VOICE_UPDATE, VOICE_UPDATEADD, VoiceQueueSlot, voice_active};
 
 pub const ASND_LIB: i32 = 0x100;
@@ -186,10 +188,6 @@ fn voice_step(format: i32) -> i32 {
 fn voice_pitch_step(pitch: i32) -> u32 {
     let pitch = pitch.clamp(MIN_PITCH, MAX_PITCH) as u64;
     ((pitch << 16) / AUDIO_RATE as u64).max(1) as u32
-}
-
-fn ticks_to_nanoseconds(ticks: u64) -> u32 {
-    ((u128::from(ticks) * 1_000_000_000) / u128::from(TICKS_PER_SECOND)) as u32
 }
 
 fn voice_bytes_per_frame(format: i32) -> usize {
@@ -1878,7 +1876,10 @@ mod tests {
 
     #[test]
     fn dsp_process_time_uses_nanoseconds_like_the_c_api() {
-        assert_eq!(ticks_to_nanoseconds(TICKS_PER_SECOND), 1_000_000_000);
+        assert_eq!(
+            ticks_to_nanoseconds(ogc_lwp_driver::NOMINAL_TIMEBASE_HZ),
+            1_000_000_000
+        );
     }
 
     #[test]
