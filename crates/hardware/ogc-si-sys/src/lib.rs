@@ -165,11 +165,16 @@ impl SiPacket {
     }
 }
 
-fn queued_packet_index(queue: &[SiPacket; 4], after_chan: i32, now: u64) -> Option<usize> {
+fn queued_packet_index(
+    queue: &[SiPacket; 4],
+    after_chan: i32,
+    mut sample_time: impl FnMut() -> u64,
+) -> Option<usize> {
     (1..=4).find_map(|offset| {
         let chan = ((after_chan + offset) & 3) as usize;
         let packet = queue[chan];
-        (packet.chan == chan as i32 && now.wrapping_sub(packet.fire) as i64 >= 0).then_some(chan)
+        (packet.chan == chan as i32 && sample_time().wrapping_sub(packet.fire) as i64 >= 0)
+            .then_some(chan)
     })
 }
 
@@ -832,8 +837,19 @@ fn submit_reserved_packet(
     ReservedSubmit::Queued
 }
 
-fn take_next_ready(queue: &mut [SiPacket; 4], after_chan: i32, now: u64) -> Option<SiPacket> {
-    let slot = queued_packet_index(queue, after_chan, now)?;
+fn take_next_ready(
+    queue: &mut [SiPacket; 4],
+    after_chan: i32,
+    clock: QueueScanClock,
+    mut sample_time: impl FnMut() -> u64,
+) -> Option<SiPacket> {
+    let snapshot = match clock {
+        QueueScanClock::Snapshot => Some(sample_time()),
+        QueueScanClock::PerOccupiedChannel => None,
+    };
+    let slot = queued_packet_index(queue, after_chan, || {
+        snapshot.unwrap_or_else(&mut sample_time)
+    })?;
     Some(core::mem::replace(&mut queue[slot], SiPacket::empty()))
 }
 
@@ -854,13 +870,21 @@ fn take_owned_ready(
     Some(core::mem::replace(&mut queue[slot], SiPacket::empty()))
 }
 
-unsafe fn start_next_packet(after_chan: i32) {
+#[derive(Clone, Copy)]
+enum QueueScanClock {
+    // Legacy unavailable-owner submission and nonstandard idle IRQ recovery
+    // retain their existing single-snapshot behavior.
+    Snapshot,
+    // C completion scans resample after finding each occupied candidate.
+    PerOccupiedChannel,
+}
+
+unsafe fn start_next_packet(after_chan: i32, clock: QueueScanClock) {
     if unsafe { SI_BUSY_CHAN != -1 } {
         return;
     }
-    let now = read_timebase();
     let queue = unsafe { &mut *core::ptr::addr_of_mut!(SI_QUEUED) };
-    if let Some(packet) = take_next_ready(queue, after_chan, now) {
+    if let Some(packet) = take_next_ready(queue, after_chan, clock, read_timebase) {
         cancel_transfer_wake(packet.chan as usize);
         unsafe { start_packet(packet) };
     }
@@ -913,7 +937,7 @@ unsafe fn complete_active_transfer(invoke_callback: bool) -> u32 {
             write(13, clear_transfer_start(read(13)));
             SI_BUSY_CHAN = -1;
             if invoke_callback {
-                start_next_packet(-1);
+                start_next_packet(-1, QueueScanClock::Snapshot);
             }
         }
         return sisr;
@@ -922,7 +946,7 @@ unsafe fn complete_active_transfer(invoke_callback: bool) -> u32 {
     unsafe {
         SI_ACTIVE = SiPacket::empty();
         if invoke_callback {
-            start_next_packet(packet.chan);
+            start_next_packet(packet.chan, QueueScanClock::PerOccupiedChannel);
         }
     }
     if invoke_callback {
@@ -1077,7 +1101,7 @@ unsafe fn transfer_now(
     // Missing reservation/pre-init: preserve the past keyed path verbatim.
     unsafe {
         SI_QUEUED[chan as usize] = packet;
-        start_next_packet(chan - 1);
+        start_next_packet(chan - 1, QueueScanClock::Snapshot);
         if SI_QUEUED[chan as usize].chan != -1 {
             let remaining = fire.wrapping_sub(read_timebase());
             if remaining != 0 && remaining < (1_u64 << 63) {
@@ -1216,7 +1240,7 @@ pub fn sync() -> u32 {
     let result = unsafe { complete_active_transfer(false) };
     // BUG FIX: C calls __si_transfernext(4) after SI_Sync, even when no transfer
     // was active. Interrupt completions instead start after the completed channel.
-    unsafe { start_next_packet(4) };
+    unsafe { start_next_packet(4, QueueScanClock::PerOccupiedChannel) };
     result
 }
 
@@ -1816,11 +1840,11 @@ mod tests {
             fire: 10,
             ..SiPacket::empty()
         };
-        assert_eq!(queued_packet_index(&queue, 0, 15), Some(3));
-        assert_eq!(queued_packet_index(&queue, 0, 25), Some(1));
-        assert_eq!(queued_packet_index(&queue, 2, 25), Some(3));
-        assert_eq!(queued_packet_index(&queue, 4, 25), Some(1));
-        assert_eq!(queued_packet_index(&queue, 0, 9), None);
+        assert_eq!(queued_packet_index(&queue, 0, || 15), Some(3));
+        assert_eq!(queued_packet_index(&queue, 0, || 25), Some(1));
+        assert_eq!(queued_packet_index(&queue, 2, || 25), Some(3));
+        assert_eq!(queued_packet_index(&queue, 4, || 25), Some(1));
+        assert_eq!(queued_packet_index(&queue, 0, || 9), None);
     }
 
     #[test]
@@ -2202,7 +2226,7 @@ mod reserved_alarm_witness {
                 || actual != Some(registered)
                 || q[0].fire != 100 + nominal
                 || !q[0].registered_ready
-                || take_next_ready(&mut q, 3, 100).is_some()
+                || take_next_ready(&mut q, 3, QueueScanClock::PerOccupiedChannel, || 100).is_some()
                 || take_owned_ready(&mut q, 0, 100, false).is_some()
             {
                 return false;
@@ -2282,8 +2306,12 @@ mod reserved_alarm_witness {
             let _irq = ogc_sys::InterruptGuard::new();
             let bus = unsafe { &mut *ptr };
             bus.active = None;
-            if let Some(packet) = take_next_ready(&mut bus.queue, 0, read_timebase())
-                && packet.chan == 2
+            if let Some(packet) = take_next_ready(
+                &mut bus.queue,
+                0,
+                QueueScanClock::PerOccupiedChannel,
+                read_timebase,
+            ) && packet.chan == 2
             {
                 enter_packet(bus, packet);
                 result |= 16;
@@ -2337,7 +2365,13 @@ mod reserved_alarm_witness {
                 (*ptr).nominal_sample = Some(now);
                 submit(ptr, 3, now, now.wrapping_add(1))
                     && (*ptr).queue[3].fire == now.wrapping_add(1)
-                    && take_next_ready(&mut (*ptr).queue, 2, now).is_none()
+                    && take_next_ready(
+                        &mut (*ptr).queue,
+                        2,
+                        QueueScanClock::PerOccupiedChannel,
+                        || now,
+                    )
+                    .is_none()
                     && (*ptr).calls[3] == 1
             }
         };
@@ -2382,4 +2416,73 @@ pub fn si_diagnostic_reserved_slot_mask() -> u32 {
 #[doc(hidden)]
 pub unsafe fn si_diagnostic_reserved_alarms() -> u32 {
     reserved_alarm_witness::run()
+}
+
+/// Cold SI completion scan witness without register access or real timers.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn si_diagnostic_completion_scan_clock() -> u32 {
+    use core::cell::Cell;
+    let reads = Cell::new(0);
+    let sample = || {
+        let at = reads.get();
+        reads.set(at + 1);
+        if at == 0 { 100 } else { 102 }
+    };
+    let tx = [0_u32; 4];
+    let mut rx = [0_u32; 4];
+    let dest = rx.as_mut_ptr();
+    let packet = |chan: usize, fire| SiPacket {
+        chan: chan as i32,
+        fire,
+        out: unsafe { tx.as_ptr().add(chan).cast() },
+        input: unsafe { dest.add(chan).cast() },
+        out_len: 4,
+        in_len: 4,
+        ..SiPacket::empty()
+    };
+    let init = || {
+        let mut q = [SiPacket::empty(); 4];
+        q[1] = packet(1, 200);
+        q[3] = packet(3, 101);
+        q
+    };
+    let mut queue = init();
+    let selected =
+        take_next_ready(&mut queue, 4, QueueScanClock::PerOccupiedChannel, sample).map(|p| p.chan);
+    let matures_during_scan =
+        selected == Some(3) && queue[1].chan == 1 && queue[3].chan == -1 && reads.get() == 2;
+
+    reads.set(0);
+    let mut queue = init();
+    let snapshot_fallback = take_next_ready(&mut queue, 4, QueueScanClock::Snapshot, sample)
+        .is_none()
+        && queue[1].chan == 1
+        && queue[3].chan == 3
+        && reads.get() == 1;
+
+    reads.set(0);
+    let mut queue = init();
+    queue[1].fire = 100;
+    let exact_and_first =
+        take_next_ready(&mut queue, 4, QueueScanClock::PerOccupiedChannel, sample).map(|p| p.chan)
+            == Some(1)
+            && queue[1].chan == -1
+            && queue[3].chan == 3
+            && reads.get() == 1;
+
+    reads.set(0);
+    let mut queue = [SiPacket::empty(); 4];
+    let empty =
+        take_next_ready(&mut queue, 4, QueueScanClock::PerOccupiedChannel, sample).is_none();
+
+    [
+        matures_during_scan,
+        snapshot_fallback,
+        exact_and_first,
+        empty,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
 }
