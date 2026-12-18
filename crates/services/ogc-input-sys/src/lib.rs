@@ -193,7 +193,6 @@ struct PadState {
     origin: [[u8; 12]; 4],
     cmd_probe_device: [u32; 4],
     pad_type: [u32; 4],
-    clamp_region: [u8; 8],
 }
 
 impl PadState {
@@ -223,7 +222,6 @@ impl PadState {
             origin: [[0; 12]; 4],
             cmd_probe_device: [0; 4],
             pad_type: [0; 4],
-            clamp_region: [30, 180, 15, 72, 40, 15, 59, 31],
         }
     }
 }
@@ -602,6 +600,8 @@ fn spec2_make_status(chan: usize, data: &[u32; 2], status: &mut PadStatus, origi
     status.trigger_r = pad_clamp_u8(status.trigger_r, origin[chan][7]);
 }
 
+const PAD_CLAMP_REGION: [u8; 8] = [30, 180, 15, 72, 40, 15, 59, 31];
+
 fn pad_clampstick(px: &mut i8, py: &mut i8, max: i8, xy: i8, min: i8) {
     let mut x = *px as i32;
     let mut y = *py as i32;
@@ -649,9 +649,8 @@ fn pad_clampstick(px: &mut i8, py: &mut i8, max: i8, xy: i8, min: i8) {
 }
 
 fn pad_clamptrigger(trigger: &mut u8) {
-    let state = unsafe { &*pad_state_ptr() };
-    let min = state.clamp_region[0];
-    let max = state.clamp_region[1];
+    let min = PAD_CLAMP_REGION[0];
+    let max = PAD_CLAMP_REGION[1];
     if min > *trigger {
         *trigger = 0;
     } else if max < *trigger {
@@ -1496,23 +1495,22 @@ pub unsafe fn pad_clamp(status: *mut PadStatus) {
     if status.is_null() {
         return;
     }
-    let state = pad_current_state();
     for chan in 0..4 {
         let slot = unsafe { &mut *status.add(chan) };
         if slot.err == PAD_ERR_NONE as i8 {
             pad_clampstick(
                 &mut slot.stick_x,
                 &mut slot.stick_y,
-                state.clamp_region[3] as i8,
-                state.clamp_region[4] as i8,
-                state.clamp_region[2] as i8,
+                PAD_CLAMP_REGION[3] as i8,
+                PAD_CLAMP_REGION[4] as i8,
+                PAD_CLAMP_REGION[2] as i8,
             );
             pad_clampstick(
                 &mut slot.substick_x,
                 &mut slot.substick_y,
-                state.clamp_region[6] as i8,
-                state.clamp_region[7] as i8,
-                state.clamp_region[5] as i8,
+                PAD_CLAMP_REGION[6] as i8,
+                PAD_CLAMP_REGION[7] as i8,
+                PAD_CLAMP_REGION[5] as i8,
             );
             pad_clamptrigger(&mut slot.trigger_l);
             pad_clamptrigger(&mut slot.trigger_r);
