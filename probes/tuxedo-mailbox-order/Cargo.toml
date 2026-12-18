@@ -1,0 +1,12 @@
+[package]
+name = "tuxedo-mailbox-order"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ogc-sys = { path = "../../crates/abi/ogc-sys" }
+ogc-lwp-driver = { path = "../../crates/core/ogc-lwp-driver" }
+tuxedo-sys = { path = "../../crates/compatibility/tuxedo-sys" }
+
+[workspace]
