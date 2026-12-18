@@ -1410,61 +1410,117 @@ pub fn transfer_commands() {
     }
 }
 
-pub fn register_polling_handler(handler: RdstHandler) -> u32 {
-    let Some(handler) = handler else {
-        return 1;
-    };
-    unsafe {
-        let handlers = rdst_handler_ptr();
-        for i in 0..4 {
-            if let Some(existing) = *handlers.add(i)
-                && core::ptr::fn_addr_eq(existing, handler)
-            {
-                return 1;
-            }
+#[derive(Clone, Copy)]
+enum PollingHandlerOperation {
+    Register,
+    Unregister,
+}
+
+fn polling_handler_change(
+    handlers: &mut [RdstHandler; 4],
+    handler: RdstHandler,
+    operation: PollingHandlerOperation,
+) -> (u32, Option<bool>) {
+    let existing = handlers.iter().position(|entry| match (*entry, handler) {
+        (Some(existing), Some(candidate)) => core::ptr::fn_addr_eq(existing, candidate),
+        (None, None) => true,
+        _ => false,
+    });
+    match operation {
+        PollingHandlerOperation::Register if existing.is_some() => (1, None),
+        PollingHandlerOperation::Register => {
+            let Some(slot) = handlers.iter_mut().find(|entry| entry.is_none()) else {
+                return (0, None);
+            };
+            *slot = handler;
+            (1, Some(true))
         }
-        for i in 0..4 {
-            let slot = handlers.add(i);
-            if (*slot).is_none() {
-                *slot = Some(handler);
-                SI_ENABLED_RDST = true;
-                enable_polling_interrupt(1);
-                return 1;
-            }
+        PollingHandlerOperation::Unregister => {
+            let Some(index) = existing else {
+                return (0, None);
+            };
+            handlers[index] = None;
+            (1, handlers.iter().all(Option::is_none).then_some(false))
         }
     }
-    0
+}
+
+/// Inert SI polling table witness. Never reads or writes the peripheral IRQ mask.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn si_diagnostic_polling_table() -> u32 {
+    use PollingHandlerOperation::{Register, Unregister};
+    unsafe extern "C" fn a(_: u32, _: *mut c_void) {
+        core::hint::black_box(1);
+    }
+    unsafe extern "C" fn b(_: u32, _: *mut c_void) {
+        core::hint::black_box(2);
+    }
+    unsafe extern "C" fn c(_: u32, _: *mut c_void) {
+        core::hint::black_box(3);
+    }
+    unsafe extern "C" fn d(_: u32, _: *mut c_void) {
+        core::hint::black_box(4);
+    }
+    unsafe extern "C" fn absent(_: u32, _: *mut c_void) {
+        core::hint::black_box(5);
+    }
+    let mut entries = [None; 4];
+    let empty = polling_handler_change(&mut entries, None, Register) == (1, None)
+        && polling_handler_change(&mut entries, None, Unregister) == (1, Some(false))
+        && entries.iter().all(Option::is_none);
+    let sparse = polling_handler_change(&mut entries, Some(a), Register) == (1, Some(true))
+        && polling_handler_change(&mut entries, Some(a), Register) == (1, None)
+        && polling_handler_change(&mut entries, None, Register) == (1, None)
+        && polling_handler_change(&mut entries, None, Unregister) == (1, None)
+        && polling_handler_change(&mut entries, Some(absent), Unregister) == (0, None)
+        && entries.iter().flatten().count() == 1;
+    let full = [b, c, d].into_iter().all(|callback| {
+        polling_handler_change(&mut entries, Some(callback), Register) == (1, Some(true))
+    }) && polling_handler_change(&mut entries, None, Register) == (0, None)
+        && polling_handler_change(&mut entries, None, Unregister) == (0, None)
+        && polling_handler_change(&mut entries, Some(absent), Register) == (0, None)
+        && polling_handler_change(&mut entries, Some(c), Register) == (1, None)
+        && entries.iter().all(Option::is_some);
+    let hole = polling_handler_change(&mut entries, Some(b), Unregister) == (1, None)
+        && polling_handler_change(&mut entries, None, Unregister) == (1, None)
+        && polling_handler_change(&mut entries, None, Register) == (1, None)
+        && entries[1].is_none()
+        && entries.iter().flatten().count() == 3;
+    let last = [a, c].into_iter().all(|callback| {
+        polling_handler_change(&mut entries, Some(callback), Unregister) == (1, None)
+    }) && polling_handler_change(&mut entries, Some(d), Unregister) == (1, Some(false))
+        && entries.iter().all(Option::is_none);
+    [empty, sparse, full, hole, last]
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (bit, pass)| mask | (u32::from(pass) << bit))
+}
+
+fn update_polling_handler(handler: RdstHandler, operation: PollingHandlerOperation) -> u32 {
+    // C holds IRQ exclusion from the first table comparison through mask publication.
+    let _interrupt_guard = ogc_sys::InterruptGuard::new();
+    // SAFETY: IRQ exclusion covers access to the initialized global table on this CPU.
+    let (result, publish) = unsafe {
+        polling_handler_change(
+            &mut *rdst_handler_ptr().cast::<[RdstHandler; 4]>(),
+            handler,
+            operation,
+        )
+    };
+    if let Some(enable) = publish {
+        unsafe { SI_ENABLED_RDST = enable };
+        let _ = enable_polling_interrupt(i32::from(enable));
+    }
+    result
+}
+
+pub fn register_polling_handler(handler: RdstHandler) -> u32 {
+    update_polling_handler(handler, PollingHandlerOperation::Register)
 }
 
 pub fn unregister_polling_handler(handler: RdstHandler) -> u32 {
-    let Some(handler) = handler else {
-        return 0;
-    };
-    unsafe {
-        let handlers = rdst_handler_ptr();
-        for i in 0..4 {
-            let slot = handlers.add(i);
-            if let Some(existing) = *slot {
-                if !core::ptr::fn_addr_eq(existing, handler) {
-                    continue;
-                }
-                *slot = None;
-                let mut any = false;
-                for next in 0..4 {
-                    if (*handlers.add(next)).is_some() {
-                        any = true;
-                        break;
-                    }
-                }
-                if !any {
-                    SI_ENABLED_RDST = false;
-                    enable_polling_interrupt(0);
-                }
-                return 1;
-            }
-        }
-    }
-    0
+    update_polling_handler(handler, PollingHandlerOperation::Unregister)
 }
 
 pub fn enable_polling_interrupt(enable: i32) -> u32 {

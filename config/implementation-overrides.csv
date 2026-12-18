@@ -237,3 +237,4 @@ ogc-runtime,src/driver.rs,flush,pure,wiisd-probe,Production SD implementation vi
 ogc-std-runtime,src/lib.rs,__wii_std_initialize,compatibility-forwarder,wii-std-startup-probe,Observed through the normal Wii std entry path
 ogc-std-runtime,src/lib.rs,initialize,compatibility-forwarder,wii-std-startup-probe,Observed through the normal Wii std entry path
 ogc-input-sys,src/lib.rs,pad_diagnostic_output_projection,pure,pad-output-probe,Feature-only raw named-field layout and inert report witness; not controller or physical SI evidence
+ogc-si-sys,src/lib.rs,si_diagnostic_polling_table,pure,pad-output-probe,Feature-only inert polling handler table and mask-intent witness; not hardware interrupt delivery

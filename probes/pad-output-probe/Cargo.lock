@@ -337,6 +337,7 @@ version = "0.1.0"
 dependencies = [
  "ogc-alloc",
  "ogc-input-sys",
+ "ogc-si-sys",
  "ogc-system",
 ]
 
