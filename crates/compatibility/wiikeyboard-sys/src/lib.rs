@@ -519,6 +519,7 @@ const US_LAYOUT: &[(u8, u16, u16)] = &[
     (117, 0xf38a, 0xf38a),
     (118, 0xf38f, 0xf38f),
     (119, 0xf391, 0xf391),
+    (120, KS_VOID_SYMBOL, KS_VOID_SYMBOL), // Stop: command metadata is not an event symbol.
     (121, 0xf38e, 0xf38e),
     (122, 0xf390, 0xf390),
     (123, 0xf395, 0xf395),
