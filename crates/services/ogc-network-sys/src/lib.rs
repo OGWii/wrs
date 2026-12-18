@@ -1236,13 +1236,16 @@ mod wii_backend {
                 return core::ptr::null_mut();
             }
             let bytes = CStr::from_ptr(_addr_string).to_bytes();
-            if bytes.is_empty() || bytes.len() + 1 > 256 {
+            if bytes.len() + 1 > 256 {
                 return core::ptr::null_mut();
             }
             let raw_fd = NET_IP_TOP_FD.load(Ordering::Acquire);
             if raw_fd < 0 {
                 #[cfg(not(gamecube))]
                 ogc_sysbase::set_reent_errno(ogc_sysbase::current_reent(), -ENXIO);
+                return core::ptr::null_mut();
+            }
+            if bytes.is_empty() {
                 return core::ptr::null_mut();
             }
             let fd = FileDescriptor::new(raw_fd);
