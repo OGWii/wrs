@@ -1477,7 +1477,8 @@ fn retire_event_bufs(chan: usize) {
 }
 
 /// Installs a caller-owned event queue for a channel, including before connection.
-/// A completed Wii Remote disconnect retires it. A disconnect request alone does not.
+/// Passing a null buffer with zero capacity retires it and selects the internal queue.
+/// A completed Wii Remote disconnect also retires it. A disconnect request alone does not.
 ///
 /// # Safety
 /// `bufs` must point to at least `cnt` writable `WpadData` entries when
@@ -1490,7 +1491,7 @@ pub unsafe fn set_event_bufs(chan: i32, bufs: *mut WpadData, cnt: u32) -> i32 {
     let Some(chan) = valid_chan(chan) else {
         return WPAD_ERR_BAD_CHANNEL as i32;
     };
-    if bufs.is_null() || cnt == 0 {
+    if bufs.is_null() != (cnt == 0) {
         return WPAD_ERR_BADVALUE as i32;
     }
     #[cfg(target_arch = "powerpc")]

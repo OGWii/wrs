@@ -16,6 +16,11 @@ pub extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
         "internal_once",
         "external_snapshot",
         "external_once_and_canaries",
+        "cold_unregister",
+        "unregister_external_registration",
+        "unregister_malformed_guards",
+        "unregister_retires_unread",
+        "unregister_routes_internal_and_preserves_external",
     ]
     .into_iter()
     .enumerate()
@@ -24,7 +29,7 @@ pub extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
         ogc_system::report(format_args!("WPAD_NULL_DISCARD {name}={passed}\n"));
     }
     ogc_system::report(format_args!("WPAD_NULL_DISCARD_RESULT mask={mask:02x}\n"));
-    i32::from(mask != 0x3f)
+    i32::from(mask != 0x7ff)
 }
 
 #[panic_handler]

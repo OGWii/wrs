@@ -171,7 +171,43 @@ unsafe fn exercise(external: *mut WpadData) -> (bool, bool) {
     (retained, once)
 }
 
-/// Actual public dequeue calls over a bounded private inert report FIFO.
+// Both possible registrations are backed until the parent fixture restores
+// state. The known red path must never leave an expired pointer.
+fn exercise_unregister(external: &mut [WpadData; 2]) -> [bool; 4] {
+    let n = core::ptr::null_mut();
+    let initial = sample(0x23);
+    let next = sample(0x53);
+    let canary = sample(0x74);
+    *external = [initial, canary];
+    let backing = external.as_mut_ptr();
+    let registered = unsafe { set_event_bufs(RAW, backing, 2) } == WPAD_ERR_NONE as i32;
+    enqueue_event(CH, next);
+    let unread = same(&unsafe { backing.read() }, &next);
+    let rejected_null_nonzero = unsafe { set_event_bufs(RAW, n, 1) } == WPAD_ERR_BADVALUE as i32;
+    let mut other = initial;
+    let rejected_backed_zero =
+        unsafe { set_event_bufs(RAW, &raw mut other, 0) } == WPAD_ERR_BADVALUE as i32;
+    let guards = rejected_null_nonzero
+        && rejected_backed_zero
+        && same(&other, &initial)
+        && unsafe {
+            EVENT_BUFS[CH] == backing && EVENT_BUF_COUNTS[CH] == 2 && EVENT_BUF_QUEUED[CH] == 1
+        };
+    let unregistered = unsafe { set_event_bufs(RAW, n, 0) } == WPAD_ERR_NONE as i32;
+    let retired = unregistered
+        && unsafe { EVENT_BUFS[CH].is_null() && EVENT_BUF_COUNTS[CH] == 0 }
+        && unsafe { read_event(RAW, n) } == WPAD_ERR_QUEUE_EMPTY as i32;
+    enqueue_event(CH, initial);
+    let mut out = EMPTY_WPAD_DATA;
+    let routed = unsafe { read_event(RAW, &raw mut out) } == WPAD_ERR_NONE as i32
+        && same(&out, &initial)
+        && unsafe { read_event(RAW, n) } == WPAD_ERR_QUEUE_EMPTY as i32
+        && same(&unsafe { backing.read() }, &next)
+        && same(&unsafe { backing.add(1).read() }, &canary);
+    [registered && unread, guards, retired, routed]
+}
+
+/// Actual public queue registration and dequeue calls over a bounded inert FIFO.
 /// Does not call WPAD init, a transport, or any paired-device operation.
 ///
 /// # Safety
@@ -211,6 +247,7 @@ pub unsafe fn dolphin_wpad_null_discard_probe() -> u32 {
 
     let n = core::ptr::null_mut();
     let cold = unsafe { read_event(RAW, n) } == WPAD_ERR_NOT_READY as i32;
+    let cold_unregister = unsafe { set_event_bufs(RAW, n, 0) } == WPAD_ERR_NONE as i32;
     // Logical fixture enable only; no init, backend poll, or physical connection.
     WPAD_INITED.store(true, Ordering::Release);
     let disconnected = unsafe { read_event(RAW, n) } == WPAD_ERR_NO_CONTROLLER as i32;
@@ -218,6 +255,7 @@ pub unsafe fn dolphin_wpad_null_discard_probe() -> u32 {
     let internal = unsafe { exercise(n) };
     let outside = unsafe { exercise(external.as_mut_ptr()) };
     let external_slots = same(&external[0], &sample(0x42)) && same(&external[1], &sample(0x81));
+    let unregister = exercise_unregister(&mut external);
     [
         cold,
         disconnected,
@@ -225,6 +263,11 @@ pub unsafe fn dolphin_wpad_null_discard_probe() -> u32 {
         internal.1,
         outside.0,
         outside.1 && external_slots,
+        cold_unregister,
+        unregister[0],
+        unregister[1],
+        unregister[2],
+        unregister[3],
     ]
     .into_iter()
     .enumerate()
