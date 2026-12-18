@@ -598,10 +598,27 @@ pub unsafe fn mtx_concat(a: *const Mtx, b: *const Mtx, ab: *mut Mtx) {
         let m = &mut *m;
 
         for row in 0..3 {
-            for col in 0..3 {
-                m[row][col] = a[row][0] * b[0][col] + a[row][1] * b[1][col] + a[row][2] * b[2][col];
+            for col in 0..4 {
+                #[cfg(target_arch = "powerpc")]
+                let sum = {
+                    // Match the paired-single order: round the first product,
+                    // then fuse the second and third products into it.
+                    let sum = fma(b[1][col], a[row][1], b[0][col] * a[row][0]);
+                    let sum = fma(b[2][col], a[row][2], sum);
+                    match col {
+                        // The last pair also accumulates UNIT01 * translation.
+                        2 => fma(0.0, a[row][3], sum),
+                        3 => fma(1.0, a[row][3], sum),
+                        _ => sum,
+                    }
+                };
+                #[cfg(not(target_arch = "powerpc"))]
+                let sum = {
+                    let sum = a[row][0] * b[0][col] + a[row][1] * b[1][col] + a[row][2] * b[2][col];
+                    if col == 3 { sum + a[row][3] } else { sum }
+                };
+                m[row][col] = sum;
             }
-            m[row][3] = a[row][0] * b[0][3] + a[row][1] * b[1][3] + a[row][2] * b[2][3] + a[row][3];
         }
 
         if ptr::eq(m as *const Mtx, tmp_ptr as *const Mtx) {
