@@ -75,7 +75,7 @@ pub use runtime::{
 #[doc(hidden)]
 pub use runtime::{
     alarm_arm, alarm_create, alarm_disarm, critical_exit_to_higher_nominee,
-    publish_then_dispatch_on_self_demotion,
+    mailbox_wake_one_and_exit, publish_then_dispatch_on_self_demotion,
 };
 
 #[doc(hidden)]

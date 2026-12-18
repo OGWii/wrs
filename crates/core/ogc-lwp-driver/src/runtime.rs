@@ -3732,7 +3732,15 @@ pub fn futex_wait(
 pub fn futex_wake(word: &AtomicU32, all: bool) -> usize {
     let irq = arch::disable_interrupts();
     let key = word as *const AtomicU32 as usize;
+    // SAFETY: Interrupts are masked until the wake has completed.
+    let (count, _) = unsafe { wake_futex_locked(key, all) };
+    arch::restore_interrupts(irq);
+    count
+}
+
+unsafe fn wake_futex_locked(key: usize, all: bool) -> (usize, Option<usize>) {
     let mut count = 0;
+    let mut nominee = None;
     // SAFETY: Interrupt masking serializes all scheduler state. Wake does not
     // switch threads or access the contents of the caller's atomic word.
     unsafe {
@@ -3762,11 +3770,32 @@ pub fn futex_wake(word: &AtomicU32, all: bool) -> usize {
             if let Some(waiter) = best {
                 wake_index_locked(waiter.index, WaitResult::Signaled, 0);
                 count = 1;
+                nominee = Some(waiter.index);
             }
         }
     }
+    (count, nominee)
+}
+
+/// Wake a caller-backed mailbox receiver, then release the caller's IRQ mask.
+///
+/// # Safety
+/// The caller must hold the IRQ mask from `critical_enter` and supply its saved
+/// state exactly once. The published mailbox word must be live at `key` and no
+/// mutable ring borrow or other scheduler-sensitive guard may survive a switch.
+#[doc(hidden)]
+pub unsafe fn mailbox_wake_one_and_exit(key: usize, irq: u32) {
+    // SAFETY: The caller keeps the key live and the critical section active.
+    let (_, nominee) = unsafe { wake_futex_locked(key, false) };
+    if irq != 0
+        && let Some(index) = nominee
+        // SAFETY: No scheduler borrow is live. The helper checks exception
+        // context, Ready state (excluding suspended waiters), and priority.
+        && unsafe { dispatch_higher_peer_locked(index, irq) }
+    {
+        return;
+    }
     arch::restore_interrupts(irq);
-    count
 }
 
 /// Duration form of futex_wait. Long waits use bounded scheduler deadlines;

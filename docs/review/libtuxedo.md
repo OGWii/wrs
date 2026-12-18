@@ -224,9 +224,10 @@ and uses no allocation or per-mailbox scheduler slot. Like C
 call waits for an empty ring to become nonempty. The masked ring update
 and scheduler's atomic pending-count comparison prevent a missed wake.
 A send makes one waiting receiver runnable by effective priority,
-with FIFO ordering for equal priorities. Unlike the C wake path it
-does not force a cooperative preemption from a try send. Rust rechecks
-the actual ring after a wake, rejects empty/oversized backing storage
+with FIFO ordering for equal priorities. The original Rust send
+did not force a cooperative switch. The ordinary selected-waiter
+handoff below supersedes that behavior. Rust rechecks the actual ring
+after a wake, rejects empty/oversized backing storage
 and returns an error if a blocking wait is attempted in exception
 context or with interrupts disabled. The typed borrowing API does not
 export C struct layout or symbols. No physical hardware result is claimed.
@@ -344,3 +345,23 @@ queue and condition-order witnesses continue to pass in both modes. The
 stock registered Wii-mode LWP probe passed 301 checks.
 This does not qualify IRQ-return ordering, reentry, transitive multiple
 mutex scenarios, or physical hardware.
+
+### Caller-backed mailbox ordinary send handoff
+
+Stock Wii C can run the selected strictly higher-priority receiver before
+a successful KMailboxTrySend returns. Rust's caller-backed KMailbox
+previously made that receiver ready without switching. The Rust send now
+allows an ordinary-context switch to the selected, newly-ready and
+unsuspended waiter after publication and after ending its mutable ring
+borrow, when interrupts were enabled on entry. Calls entered with
+interrupts masked, or from exception/IRQ context, remain wake-only.
+Generic futex wake and its selection policy are unchanged. This changes
+the documented Rust ordering only for this scoped ordinary send.
+
+Exact pinned Wii C and Rust DOLs measured higher/equal/lower cases and
+the delivered word, joins, empty/full/FIFO and wrap controls. Separate
+Rust red/green controls verify wake-only when already masked, deferred
+delivery from an inert local decrementer callback, suspended receiver
+handling, and one two-waiter priority case. They do not establish
+general C waiter order or reprioritization/ties, exception-return
+phase, physical timing or full IRQ/GameCube parity.

@@ -1,7 +1,7 @@
 //! Caller-backed Tuxedo mailbox for the single-core PowerPC scheduler.
 
-use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU32, Ordering};
+use core::{cell::UnsafeCell, mem::ManuallyDrop};
 
 pub use lwp::FutexError;
 use ogc_lwp_driver as lwp;
@@ -52,13 +52,19 @@ impl<'a> KMailbox<'a> {
         })
     }
 
-    /// Send one word, returning false without waiting if the ring is full.
+    /// Try to send one word without waiting for space.
     ///
-    /// A successful send makes at most one waiting receiver runnable. This
-    /// does not force an immediate cooperative switch. May run in a maskable interrupt.
+    /// Returns false without enqueuing if the ring is full. True means the
+    /// word was accepted, not that a receiver ran.
+    ///
+    /// A successful send makes at most one waiting receiver runnable. In
+    /// ordinary context with interrupts initially enabled, a selected strictly
+    /// higher-priority receiver can run before this call returns. Calls from a
+    /// maskable interrupt or with interrupts already masked do not switch inline.
+    #[must_use = "false means the mailbox was full and the word was not enqueued"]
     pub fn try_send(&self, message: usize) -> bool {
+        let irq = IrqMask::enter();
         {
-            let _irq = IrqMask::enter();
             // SAFETY: No other ring reference is live while IRQs are masked.
             let ring = unsafe { &mut *self.ring.get() };
             let pending = self.pending.load(Ordering::Relaxed) as usize;
@@ -71,9 +77,11 @@ impl<'a> KMailbox<'a> {
             ring.slots[tail] = message;
             self.pending.store((pending + 1) as u32, Ordering::Relaxed);
         }
-        // Wake runs with no outstanding ring borrow. Futex wait compares the
-        // pending count while registering, so a racing send cannot be lost.
-        lwp::futex_wake(&self.pending, false);
+        let key = core::ptr::addr_of!(self.pending) as usize;
+        let irq = ManuallyDrop::new(irq);
+        // SAFETY: Publication and wake share the original IRQ mask. The ring
+        // borrow has ended, the mailbox stays live, and this consumes the mask.
+        unsafe { lwp::mailbox_wake_one_and_exit(key, irq.0) };
         true
     }
 
