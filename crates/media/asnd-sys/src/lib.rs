@@ -19,8 +19,10 @@ use ogc_audio_sys as audio;
 use ogc_cache::dc_flush_range;
 use ogc_lwp_driver::{TICKS_PER_SECOND, now_ticks};
 
+mod playback_clock;
 mod process_time;
 mod voice_queue;
+use playback_clock::{PlaybackClock, SAMPLES_PER_TICK, SND_BUFFERSIZE};
 use process_time::ticks_to_nanoseconds;
 use voice_queue::{VOICE_SETLOOP, VOICE_UPDATE, VOICE_UPDATEADD, VoiceQueueSlot, voice_active};
 
@@ -97,16 +99,13 @@ pub type AsndVoiceCallback = Option<unsafe extern "C" fn(voice: i32)>;
 pub type AsndCallback = Option<unsafe extern "C" fn()>;
 
 const AUDIO_RATE: i32 = 48_000;
-const SND_BUFFERSIZE: u32 = 4096;
-const SAMPLES_PER_TICK: u32 = SND_BUFFERSIZE / 4;
 const SYS_BASE_UNCACHED: u32 = 0xC000_0000;
 
 const VOICE_VOLUPDATE: i32 = 1 << 10;
 const VOICE_PAUSE: i32 = 1 << 9;
 
 static ASND_INITED: AtomicBool = AtomicBool::new(false);
-static ASND_PAUSED: AtomicI32 = AtomicI32::new(1);
-static ASND_GLOBAL_COUNTER: AtomicU32 = AtomicU32::new(0);
+static ASND_CLOCK: PlaybackClock = PlaybackClock::new();
 static ASND_CALLBACK_SET: AtomicBool = AtomicBool::new(false);
 static ASND_GLOBAL_CALLBACK: AtomicUsize = AtomicUsize::new(0);
 static ASND_CALLBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -287,8 +286,7 @@ fn deactivate_voice(slot: usize) {
 }
 
 fn reset_runtime_state() {
-    ASND_PAUSED.store(1, Ordering::Release);
-    ASND_GLOBAL_COUNTER.store(0, Ordering::Release);
+    ASND_CLOCK.reset_playback();
     ASND_CALLBACK_SET.store(false, Ordering::Release);
     ASND_GLOBAL_CALLBACK.store(0, Ordering::Release);
     ASND_CALLBACK_ACTIVE.store(false, Ordering::Release);
@@ -976,7 +974,7 @@ fn scale_sample(sample: i16, volume: i32) -> i32 {
 unsafe extern "C" fn audio_dma_callback() {
     let start = now_ticks();
     let next = ASND_CURRENT_BUFFER.fetch_xor(1, Ordering::AcqRel) ^ 1;
-    let paused = ASND_PAUSED.load(Ordering::Acquire) != 0;
+    let paused = ASND_CLOCK.is_paused() != 0;
     let output = if paused {
         mute_buffer_ptr()
     } else {
@@ -1011,7 +1009,7 @@ unsafe extern "C" fn audio_dma_callback() {
         ASND_CALLBACK_ACTIVE.store(false, Ordering::Release);
     }
 
-    ASND_GLOBAL_COUNTER.fetch_add(1, Ordering::AcqRel);
+    ASND_CLOCK.advance();
     for (slot, ticks) in VOICE_TICKS.iter().enumerate() {
         if voice_ready_for_mix(slot) {
             ticks.fetch_add(1, Ordering::AcqRel);
@@ -1040,7 +1038,7 @@ pub fn init() {
     let was_inited = ASND_INITED.swap(true, Ordering::AcqRel);
     if !was_inited {
         reset_runtime_state();
-        ASND_PAUSED.store(1, Ordering::Release);
+        ASND_CLOCK.pause(1);
     }
     audio::audio_init(core::ptr::null_mut());
     audio::audio_stop_dma();
@@ -1058,32 +1056,25 @@ pub fn init() {
 pub fn end() {
     audio::audio_stop_dma();
     audio::audio_register_dma_callback(None);
-    // C only tears down the DMA/DSP plumbing here. Observable ASND state is
-    // retained until the next first-time init, which performs the reset.
+    // C tears down the DMA/DSP runtime here. A later fresh init resets
+    // voice slots, but preserves the sample clock.
     ASND_INITED.store(false, Ordering::Release);
 }
 
 pub fn pause(paused: i32) {
-    ASND_PAUSED.store(paused, Ordering::Release);
+    ASND_CLOCK.pause(paused);
 }
 
 pub fn is_paused() -> i32 {
-    ASND_PAUSED.load(Ordering::Acquire)
+    ASND_CLOCK.is_paused()
 }
 
 pub fn get_time() -> u32 {
-    ASND_GLOBAL_COUNTER
-        .load(Ordering::Acquire)
-        .wrapping_mul(SND_BUFFERSIZE)
-        / 4
-        / 48
+    ASND_CLOCK.time()
 }
 
 pub fn get_sample_counter() -> u32 {
-    ASND_GLOBAL_COUNTER
-        .load(Ordering::Acquire)
-        .wrapping_mul(SND_BUFFERSIZE)
-        / 4
+    ASND_CLOCK.sample_counter()
 }
 
 pub fn get_samples_per_tick() -> u32 {
@@ -1091,7 +1082,7 @@ pub fn get_samples_per_tick() -> u32 {
 }
 
 pub fn set_time(time: u32) {
-    ASND_GLOBAL_COUNTER.store(48u32.wrapping_mul(time), Ordering::Release);
+    ASND_CLOCK.set_time(time);
 }
 
 pub fn set_callback(callback: AsndCallback) {
@@ -1358,8 +1349,8 @@ pub const fn note(note: i32, octave: i32) -> i32 {
 
 #[cfg(all(test, target_arch = "powerpc"))]
 fn host_audio_tick() {
-    if ASND_PAUSED.load(Ordering::Acquire) == 0 {
-        ASND_GLOBAL_COUNTER.fetch_add(1, Ordering::AcqRel);
+    if ASND_CLOCK.is_paused() == 0 {
+        ASND_CLOCK.advance();
     }
 
     for slot in 0..MAX_SND_VOICES {
@@ -1414,6 +1405,8 @@ mod tests {
         }
         end();
         init();
+        // Each test needs a fresh sample clock, unlike the public lifecycle.
+        set_time(0);
         TestGuard
     }
 
@@ -1607,7 +1600,7 @@ mod tests {
     #[test]
     fn time_counters_wrap_like_the_c_unsigned_arithmetic() {
         let _guard = test_guard();
-        ASND_GLOBAL_COUNTER.store(u32::MAX, Ordering::Release);
+        ASND_CLOCK.ticks.store(u32::MAX, Ordering::Release);
         VOICE_TICKS[3].store(u32::MAX, Ordering::Release);
         let expected_samples = u32::MAX.wrapping_mul(SND_BUFFERSIZE) / 4;
         assert_eq!(get_sample_counter(), expected_samples);
@@ -1618,7 +1611,7 @@ mod tests {
         set_time(u32::MAX);
         let expected_global_counter = 48u32.wrapping_mul(u32::MAX);
         assert_eq!(
-            ASND_GLOBAL_COUNTER.load(Ordering::Acquire),
+            ASND_CLOCK.ticks.load(Ordering::Acquire),
             expected_global_counter
         );
         assert_eq!(
