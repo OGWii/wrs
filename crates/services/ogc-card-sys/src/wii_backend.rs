@@ -1407,6 +1407,41 @@ fn seek_file(
     Ok((block, offset % sector_size))
 }
 
+fn read_result_snapshot(slot: usize) -> (u32, i32, i32) {
+    (
+        SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed),
+        current_generation(slot),
+        SLOT_ERROR[slot].load(Ordering::Relaxed),
+    )
+}
+
+fn seek_read_file(
+    file: *mut CardFile,
+    slot: usize,
+    len: u32,
+    offset: u32,
+) -> core::result::Result<(u16, u32), i32> {
+    let before = {
+        let _interrupts = ogc_sys::InterruptGuard::new();
+        read_result_snapshot(slot)
+    };
+    let result = seek_file(file, slot, len, offset);
+    if result == Err(CARD_ERROR_LIMIT) {
+        let _interrupts = ogc_sys::InterruptGuard::new();
+        // EOF rejection does not enqueue a request. Publish it only to the
+        // same idle mounted slot, never over a newer result or a live owner.
+        let (token, _, prior_error) = before;
+        if token & 1 == 0
+            && prior_error != CARD_ERROR_BUSY
+            && mounted_ok(slot)
+            && read_result_snapshot(slot) == before
+        {
+            set_error(slot, CARD_ERROR_LIMIT);
+        }
+    }
+    result
+}
+
 fn refresh_serials_from_header(slot: usize) {
     let Some(header) = header_ptr(slot) else {
         return;
@@ -2107,7 +2142,7 @@ pub fn read_async(
     if !mounted_ok(slot) {
         return CARD_ERROR_NOCARD;
     }
-    if let Err(code) = seek_file(file, slot, len, offset) {
+    if let Err(code) = seek_read_file(file, slot, len, offset) {
         return code;
     }
     submit_async(AsyncRequest {
@@ -2143,7 +2178,7 @@ pub fn read(file: *mut CardFile, buffer: *mut c_void, len: u32, offset: u32) -> 
     if sector_size == 0 || (len & 0x1ff) != 0 || (offset & 0x1ff) != 0 {
         return CARD_ERROR_FATAL_ERROR;
     }
-    let (block, block_offset) = match seek_file(file, slot, len, offset) {
+    let (block, block_offset) = match seek_read_file(file, slot, len, offset) {
         Ok(position) => position,
         Err(code) => return code,
     };
