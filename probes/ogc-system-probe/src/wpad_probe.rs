@@ -45,6 +45,47 @@ pub fn run(logger: &mut ProbeLogger) {
             "WPAD rejects truncated 0x36 expansion reports",
             short_rejected,
         );
+        let [
+            retains_hidden,
+            internal_clears,
+            angle,
+            short,
+            restart,
+            native,
+            repeat_init,
+            ownership,
+            fresh_init,
+        ] = wpad::dolphin_raw_ir_history_probe();
+        logger.record(
+            "WPAD hidden basic IR retains native dot size",
+            retains_hidden,
+        );
+        logger.record(
+            "WPAD internal 0x36 updates raw size without public IR",
+            internal_clears,
+        );
+        logger.record("WPAD hidden dot sizes do not change optical angle", angle);
+        logger.record("WPAD truncated IR reports do not change raw history", short);
+        logger.record(
+            "WPAD raw IR history starts fresh after service restart",
+            restart,
+        );
+        logger.record(
+            "WPAD native report handler retains and clears IR size",
+            native,
+        );
+        logger.record(
+            "WPAD repeat init retains native raw IR history",
+            repeat_init,
+        );
+        logger.record(
+            "WPAD native IR owner excludes unrelated HID slots",
+            ownership,
+        );
+        logger.record(
+            "WPAD fresh initialization clears native IR history",
+            fresh_init,
+        );
         let (status, disconnect) = wpad::dolphin_live_callback_probe();
         logger.record(
             "WPAD public status callback completes once per valid reply",

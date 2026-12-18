@@ -1,3 +1,4 @@
+use crate::raw_ir_history::RawIrDotSizes;
 use libm::{atan2f, atanf, cosf, hypotf, sinf, sqrtf};
 use wiiuse_rs::{
     AccelCalibration, BalanceBoardCalibration, BalanceBoardReport, ButtonState, ClassicCalibration,
@@ -340,6 +341,20 @@ pub(crate) fn smooth_remote_orientation(
     }
     event.orient = orientation;
     *previous = orientation;
+}
+
+fn decode_ir_dots(raw: &mut RawIrDotSizes, data: &[u8], extended: bool) -> [IrDot; 4] {
+    core::array::from_fn(|idx| {
+        let mut dot = if extended {
+            decode_ir_dot_extended(data, idx)
+        } else {
+            decode_ir_dot_basic(data, idx)
+        };
+        // The basic format carries no size. The C decoder clears it only for
+        // visible dots, retaining the per-slot field for hidden dots.
+        dot.size = raw.observe(idx, (extended || dot.visible != 0).then_some(dot.size));
+        dot
+    })
 }
 
 fn decode_ir_dot_basic(data: &[u8], idx: usize) -> IrDot {
@@ -834,6 +849,7 @@ pub(crate) fn shape_wiimote_input_report(
     current: &mut WpadData,
     accel_calib: &Accel,
     report: &[u8],
+    raw_ir_sizes: &mut RawIrDotSizes,
 ) -> bool {
     let Some(report_type) = report.first().copied() else {
         return false;
@@ -868,12 +884,7 @@ pub(crate) fn shape_wiimote_input_report(
             current.accel = decode_accel(report);
             calculate_orientation(accel_calib, &current.accel, &mut current.orient);
             calculate_gforce(accel_calib, &current.accel, &mut current.gforce);
-            current.ir.dot = [
-                decode_ir_dot_extended(&report[6..], 0),
-                decode_ir_dot_extended(&report[6..], 1),
-                decode_ir_dot_extended(&report[6..], 2),
-                decode_ir_dot_extended(&report[6..], 3),
-            ];
+            current.ir.dot = decode_ir_dots(raw_ir_sizes, &report[6..], true);
             interpret_ir_data(&mut current.ir, &mut current.orient);
             current.data_present |= WPAD_DATA_BUTTONS | WPAD_DATA_ACCEL | WPAD_DATA_IR;
         }
@@ -905,27 +916,22 @@ pub(crate) fn shape_wiimote_input_report(
             let Some(expansion_report) = expansion_report_payload(report, 13, current) else {
                 return false;
             };
+            // Wiiuse decodes the internal basic raw dots even though WPAD
+            // does not publish it in a report without acceleration.
+            decode_ir_dots(raw_ir_sizes, &report[3..13], false);
             let exp_buttons = expansion_buttons_and_state(prev, current, expansion_report);
             buttons = merge_expansion_buttons(buttons, exp_buttons, current);
             current.data_present |= WPAD_DATA_BUTTONS | WPAD_DATA_EXPANSION;
         }
         0x37 => {
-            if report.len() < 16 {
-                return false;
-            }
-            current.accel = decode_accel(report);
-            calculate_orientation(accel_calib, &current.accel, &mut current.orient);
-            calculate_gforce(accel_calib, &current.accel, &mut current.gforce);
-            current.ir.dot = [
-                decode_ir_dot_basic(&report[6..], 0),
-                decode_ir_dot_basic(&report[6..], 1),
-                decode_ir_dot_basic(&report[6..], 2),
-                decode_ir_dot_basic(&report[6..], 3),
-            ];
-            interpret_ir_data(&mut current.ir, &mut current.orient);
             let Some(expansion_report) = expansion_report_payload(report, 16, current) else {
                 return false;
             };
+            current.accel = decode_accel(report);
+            calculate_orientation(accel_calib, &current.accel, &mut current.orient);
+            calculate_gforce(accel_calib, &current.accel, &mut current.gforce);
+            current.ir.dot = decode_ir_dots(raw_ir_sizes, &report[6..16], false);
+            interpret_ir_data(&mut current.ir, &mut current.orient);
             let exp_buttons = expansion_buttons_and_state(prev, current, expansion_report);
             buttons = merge_expansion_buttons(buttons, exp_buttons, current);
             current.data_present |=
@@ -1037,6 +1043,15 @@ pub(crate) fn decode_expansion_calibration(data: &[u8], exp: &mut Expansion) -> 
 
 #[cfg(all(test, target_arch = "powerpc"))]
 mod tests {
+    fn shape_fixture(
+        prev: &WpadData,
+        current: &mut WpadData,
+        calibration: &Accel,
+        report: &[u8],
+    ) -> bool {
+        let mut raw = RawIrDotSizes::NEW;
+        shape_wiimote_input_report(prev, current, calibration, report, &mut raw)
+    }
     #[test]
     fn ir_sensor_bar_offsets_match_pinned_wiiuse() {
         use super::ir_position_offset;
@@ -1181,7 +1196,7 @@ mod tests {
         let mut current = WpadData::default();
         current.exp.type_ = WPAD_EXP_NUNCHUK as i32;
 
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &prev,
             &mut current,
             &Accel::default(),
@@ -1286,7 +1301,7 @@ mod tests {
         current.exp.type_ = WPAD_EXP_UNKNOWN as i32;
         let report = [0x34, 0, 0, 0x12, 0x34, 0x56, 0xab, 0xcf, 0xef];
 
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &WpadData::default(),
             &mut current,
             &Accel::default(),
@@ -1328,7 +1343,7 @@ mod tests {
             let offset = 3 + index * 2;
             report[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
         }
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &WpadData::default(),
             &mut current,
             &Accel::default(),
@@ -1391,7 +1406,7 @@ mod tests {
         };
         current.ir.vres = [640, 480];
         current.ir.aspect = 0;
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &prev,
             &mut current,
             &accel_calib,
@@ -1418,12 +1433,7 @@ mod tests {
         report[0] = 0x34;
         report[7..9].copy_from_slice(&(!0x0021u16).to_be_bytes());
 
-        assert!(shape_wiimote_input_report(
-            &prev,
-            &mut current,
-            &accel_calib,
-            &report
-        ));
+        assert!(shape_fixture(&prev, &mut current, &accel_calib, &report));
         let classic = unsafe { current.exp.u.classic };
         assert_eq!(classic.btns_last, 0x0060);
         assert_eq!(classic.btns, 0x0021);
@@ -1448,7 +1458,7 @@ mod tests {
         report[11..13].copy_from_slice(&(!0x2010u16).to_be_bytes());
         report[13] = 0x50; // charging and wired; battery level 5.
 
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &prev,
             &mut current,
             &Accel::default(),
@@ -1469,7 +1479,7 @@ mod tests {
 
         let mut short_report = [0u8; 13];
         short_report[0] = 0x34;
-        assert!(!shape_wiimote_input_report(
+        assert!(!shape_fixture(
             &prev,
             &mut current,
             &Accel::default(),
@@ -1495,12 +1505,7 @@ mod tests {
         report[6] = 0xee;
         report[7..9].copy_from_slice(&(!0x0021u16).to_be_bytes());
 
-        assert!(shape_wiimote_input_report(
-            &prev,
-            &mut current,
-            &accel_calib,
-            &report
-        ));
+        assert!(shape_fixture(&prev, &mut current, &accel_calib, &report));
         let guitar = unsafe { current.exp.u.gh3 };
         assert_eq!([guitar.js.pos.x, guitar.js.pos.y], [5, 22]);
         assert_eq!([guitar.tb_raw, guitar.wb_raw], [14, 14]);
@@ -1527,7 +1532,7 @@ mod tests {
         let mut current = WpadData::default();
         current.ir.vres = [640, 480];
         current.ir.aspect = 0;
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &prev,
             &mut current,
             &accel_calib,
@@ -1538,7 +1543,7 @@ mod tests {
         let mut current = WpadData::default();
         current.ir.vres = [640, 480];
         current.ir.aspect = 0;
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &prev,
             &mut current,
             &accel_calib,
@@ -1554,7 +1559,7 @@ mod tests {
         let mut current = WpadData::default();
         current.ir.vres = [640, 480];
         current.ir.aspect = 0;
-        assert!(shape_wiimote_input_report(
+        assert!(shape_fixture(
             &prev,
             &mut current,
             &accel_calib,

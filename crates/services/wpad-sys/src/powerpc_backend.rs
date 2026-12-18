@@ -42,6 +42,11 @@ struct HidInputQueueCell(UnsafeCell<bt::BluetoothInputQueue>);
 unsafe impl Sync for HidInputQueueCell {}
 static BT_INPUT_QUEUE: HidInputQueueCell =
     HidInputQueueCell(UnsafeCell::new(bt::BluetoothInputQueue::new()));
+// Wiiuse owns each channel's raw dot sizes for the whole WPAD service, not
+// a connection or the public event queue. Access under the service guard.
+static mut RAW_IR_HISTORY: crate::raw_ir_history::RawIrHistory<WPAD_MAX_DEVICES> =
+    crate::raw_ir_history::RawIrHistory::NEW;
+
 static BT_HOST_READY: AtomicBool = AtomicBool::new(false);
 static BT_WORKER_STARTED: AtomicBool = AtomicBool::new(false);
 struct GuestConfigCell(UnsafeCell<MaybeUninit<conf::ConfPadGuests>>);
@@ -2221,14 +2226,18 @@ fn handle_wii_remote_report_guarded(
             let Some(chan) = valid_chan(slot_idx as i32) else {
                 return false;
             };
-            let (prev, generation, explicit) = {
+            let (prev, generation, explicit, mut native_ir) = {
                 let _guard = held.is_none().then(|| ServiceGuard(lwp::critical_enter()));
+                if matches!(report_type, 0x33 | 0x36 | 0x37) && !slot_is_wii_remote(slot_idx) {
+                    return false;
+                }
                 let mut prev = unsafe { WPAD_DATA_STATE[chan] };
                 retain_ir_config(chan, &mut prev);
                 (
                     prev,
                     IR_GENERATION[chan].load(Ordering::Relaxed),
                     IR_RESOLUTION_SET[chan].load(Ordering::Relaxed),
+                    unsafe { (&*core::ptr::addr_of!(RAW_IR_HISTORY)).snapshot(chan) },
                 )
             };
             let mut current = prev;
@@ -2237,7 +2246,13 @@ fn handle_wii_remote_report_guarded(
             }) else {
                 return false;
             };
-            if shape_wiimote_input_report(&prev, &mut current, &accel_calib, report) {
+            if shape_wiimote_input_report(
+                &prev,
+                &mut current,
+                &accel_calib,
+                report,
+                &mut native_ir.sizes,
+            ) {
                 if explicit && current.data_present & crate::WPAD_DATA_IR != 0 {
                     let maxima = current.ir.vres.map(|size| size.saturating_sub(1));
                     crate::wii_remote::project_ir(&mut current.ir, maxima);
@@ -2246,6 +2261,14 @@ fn handle_wii_remote_report_guarded(
                     let _guard = held.is_none().then(|| ServiceGuard(lwp::critical_enter()));
                     if IR_GENERATION[chan].load(Ordering::Relaxed) != generation {
                         crate::invalidate_ir_sample(&mut current);
+                    }
+                    if matches!(report_type, 0x33 | 0x36 | 0x37)
+                        && (!slot_is_wii_remote(slot_idx)
+                            || !unsafe { (&mut *addr_of_mut!(RAW_IR_HISTORY)).commit(native_ir) })
+                    {
+                        // Link ownership vanished or fresh WPAD initialization
+                        // occurred while decoding outside the IRQ section.
+                        return false;
                     }
                     retain_ir_config(chan, &mut current);
                     unsafe {
@@ -2748,9 +2771,14 @@ fn probe_result(status: i32, type_: *mut u32, expansion_type: u32) -> i32 {
     status
 }
 
+fn start_native_ir_service(_guard: &ServiceGuard) {
+    unsafe { (&mut *addr_of_mut!(RAW_IR_HISTORY)).start_service() };
+}
+
 pub(crate) fn init() -> i32 {
     {
-        let _guard = ServiceGuard(lwp::critical_enter());
+        let guard = ServiceGuard(lwp::critical_enter());
+        start_native_ir_service(&guard);
         for preference in &SPEAKER_PREFERENCE {
             preference.store(false, Ordering::Release);
         }
@@ -3640,6 +3668,92 @@ pub(crate) fn dolphin_live_callback_probe() -> (bool, bool) {
     crate::set_power_button_callback(saved.3);
     WPAD_GLOBAL_STATUS.store(saved_global, Ordering::Release);
     (status_ok, modern_ok && legacy_ok && default_ok)
+}
+
+#[cfg(feature = "dolphin-probe-hooks")]
+pub(crate) fn dolphin_native_raw_ir_history_probe(
+    extended: &[u8],
+    internal: &[u8],
+    basic: &[u8],
+) -> [bool; 4] {
+    if BT_HOST_READY.load(Ordering::Acquire) || crate::WPAD_INITED.load(Ordering::Acquire) {
+        return [false; 4];
+    }
+    let Some(_consumer) = EventConsumer::acquire() else {
+        return [false; 4];
+    };
+    let reset_raw = || {
+        let guard = ServiceGuard(lwp::critical_enter());
+        start_native_ir_service(&guard);
+    };
+    let initialized = crate::WPAD_INITED.swap(true, Ordering::AcqRel);
+    let status = WPAD_GLOBAL_STATUS.swap(WPAD_STATE_ENABLED, Ordering::AcqRel);
+    const CHAN: usize = 0;
+    let prepare = |kind| {
+        clear_slot(CHAN);
+        let ok = with_slot_mut(CHAN, |slot| {
+            slot.active = true;
+            slot.kind = kind;
+            slot.wii_initialized = true;
+            slot.accel_calib = Accel {
+                cal_g: Vec3w {
+                    x: 400,
+                    y: 400,
+                    z: 400,
+                },
+                ..Accel::default()
+            };
+            slot.initial_handshake.status_report(false).is_ok()
+                && slot.initial_handshake.calibration_complete().is_ok()
+        })
+        .unwrap_or(false);
+        set_connected(CHAN, ok);
+        ok
+    };
+    let read = || {
+        let mut event = crate::EMPTY_WPAD_DATA;
+        (unsafe { crate::read_event(CHAN as i32, &mut event) } == WPAD_ERR_NONE as i32)
+            .then_some(event)
+    };
+    let feed = |packet| {
+        if handle_wii_remote_report(CHAN, packet) {
+            read()
+        } else {
+            None
+        }
+    };
+
+    reset_raw();
+    let seeded = prepare(ControllerKind::WiiRemote)
+        && feed(extended).is_some_and(|event| event.ir.dot[0].size == 5);
+
+    // Repeated public init returns at the real existing initialized gate.
+    // If that gate regresses it takes a setup path; don't request a first init.
+    let repeated = seeded
+        && crate::WPAD_INITED.load(Ordering::Acquire)
+        && crate::init() == WPAD_ERR_NONE as i32
+        && feed(basic)
+            .is_some_and(|event| event.ir.dot[0].visible == 0 && event.ir.dot[0].size == 5);
+
+    // A slot having a different controller kind is not a native report owner.
+    let ownership = prepare(ControllerKind::Generic)
+        && !handle_wii_remote_report(CHAN, internal)
+        && prepare(ControllerKind::WiiRemote)
+        && feed(basic).is_some_and(|event| event.ir.dot[0].size == 5);
+    let native = ownership
+        && feed(internal).is_some_and(|event| event.data_present & crate::WPAD_DATA_IR == 0)
+        && feed(basic)
+            .is_some_and(|event| event.ir.dot[0].visible == 0 && event.ir.dot[0].size == 0);
+
+    let fresh = feed(extended).is_some_and(|event| event.ir.dot[0].size == 5) && {
+        reset_raw();
+        feed(basic).is_some_and(|event| event.ir.dot[0].visible == 0 && event.ir.dot[0].size == 0)
+    };
+    clear_slot(CHAN);
+    reset_raw();
+    crate::WPAD_INITED.store(initialized, Ordering::Release);
+    WPAD_GLOBAL_STATUS.store(status, Ordering::Release);
+    [native, repeated, ownership, fresh]
 }
 
 #[cfg(feature = "dolphin-probe-hooks")]

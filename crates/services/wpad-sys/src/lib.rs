@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 pub use ogc_sys::{Bool, F32};
 
+mod raw_ir_history;
 mod wii_remote;
 
 #[cfg(target_arch = "powerpc")]
@@ -26,7 +27,7 @@ mod registered_remote;
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
 mod report_presence_probe;
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
-pub use report_presence_probe::dolphin_report_presence_probe;
+pub use report_presence_probe::{dolphin_raw_ir_history_probe, dolphin_report_presence_probe};
 
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
 pub use registered_remote::dolphin_probe_registration_records;
