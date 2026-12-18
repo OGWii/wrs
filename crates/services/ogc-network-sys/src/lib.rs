@@ -1493,6 +1493,11 @@ mod wii_backend {
         optval: *const c_void,
         optlen: *mut SockLenT,
     ) -> i32 {
+        #[cfg(not(gamecube))]
+        if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
+            // Stock Wii raw getsockopt rejects before touching caller output.
+            return -ogc_sysbase::error::EINVAL;
+        }
         unsafe {
             lwip::get_socket_option(
                 s,
