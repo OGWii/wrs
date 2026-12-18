@@ -1905,9 +1905,9 @@ mod wii_backend {
     }
 
     pub fn net_fcntl(s: i32, cmd: u32, flags: u32) -> i32 {
-        #[cfg(not(gamecube))]
         if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
-            return -ENXIO;
+            // A closed GameCube compatibility service has no native flag owner.
+            return if cfg!(gamecube) { SOCKET_ERROR } else { -ENXIO };
         }
         let Some(idx) = track_idx(s) else {
             return SOCKET_ERROR;
