@@ -90,7 +90,17 @@ fn inspect(log: &mut ProbeLogger, entries: &[usb::UsbDeviceEntry], result: Resul
             }
         }
     }
+    #[cfg(feature = "agent-report")]
     log.record("AX88772 candidate present", found);
+    #[cfg(not(feature = "agent-report"))]
+    {
+        log.record("VEN list read", true);
+        log.note(if found {
+            "AX88772 candidate found. Ethernet traffic not tested."
+        } else {
+            "No AX88772 candidate. Expected without an adapter."
+        });
+    }
 }
 
 /// # Safety

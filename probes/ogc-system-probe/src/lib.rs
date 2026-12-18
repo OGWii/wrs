@@ -897,8 +897,14 @@ pub fn run_ax88772_probe_bin() -> i32 {
     configure_probe_app_dir("ax88772-probe");
     let mut logger = init_probe_logger();
     ax88772_probe::run(&mut logger);
+    #[cfg(not(feature = "agent-report"))]
+    logger.note("Photograph this screen. Exit in about 30 seconds.");
     logger.summary();
-    finish_probe()
+    #[cfg(not(feature = "agent-report"))]
+    for _ in 0..1800 {
+        probe_support::wait_vsync();
+    }
+    0
 }
 
 #[cfg(target_arch = "powerpc")]

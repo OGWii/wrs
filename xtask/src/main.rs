@@ -158,6 +158,9 @@ fn main() -> Result<(), String> {
         "build-pad-probes" => build_pad_probes(),
         "build-dolphin-probes" => build_dolphin_probes(),
         "build-agent-probes" => build_agent_probes(),
+        "build-ax88772-sd" => {
+            build_probe_selection(false, ProbeBuildMode::Plain, Some(&["ax88772_probe"]))
+        }
         "build-ax88772-probe" => {
             build_probe_selection(false, ProbeBuildMode::AgentReport, Some(&["ax88772_probe"]))
         }
@@ -225,6 +228,7 @@ fn print_usage() {
     eprintln!("  cargo xtask build-pad-probes");
     eprintln!("  cargo xtask build-dolphin-probes");
     eprintln!("  cargo xtask build-agent-probes");
+    eprintln!("  cargo xtask build-ax88772-sd");
     eprintln!("  cargo xtask build-ax88772-probe");
     eprintln!("  cargo xtask build-agent-system-probe");
     eprintln!("  cargo xtask dolphin-validate [options]");
