@@ -40,6 +40,7 @@ name = "ogc-bt-sync"
 version = "0.1.0"
 dependencies = [
  "ogc-cache",
+ "ogc-controller-protocol",
  "ogc-ipc",
  "wiiuse-rs",
 ]
@@ -68,6 +69,7 @@ name = "ogc-controller"
 version = "0.1.0"
 dependencies = [
  "ogc-bt-sync",
+ "ogc-controller-protocol",
  "ogc-input",
  "ogc-ipc",
  "ogc-system",
@@ -75,6 +77,10 @@ dependencies = [
  "ogc-video",
  "wpad-sys",
 ]
+
+[[package]]
+name = "ogc-controller-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "ogc-core"
@@ -226,6 +232,7 @@ dependencies = [
  "ogc-ipc",
  "ogc-lwp-driver",
  "ogc-sys",
+ "ogc-sysbase",
 ]
 
 [[package]]
@@ -303,8 +310,11 @@ dependencies = [
  "ogc-report-protocol",
  "ogc-sha",
  "ogc-si",
+ "ogc-stm",
  "ogc-sys",
  "ogc-sysbase",
+ "ogc-usbgecko",
+ "ogc-video",
  "ogc-video-sys",
  "ogc-wiilaunch",
  "wpad-sys",
@@ -342,9 +352,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ogc-usbgecko"
+version = "0.1.0"
+dependencies = [
+ "ogc-exi",
+ "ogc-lwp-driver",
+]
+
+[[package]]
 name = "ogc-video"
 version = "0.1.0"
 dependencies = [
+ "ogc-sys",
  "ogc-video-sys",
 ]
 
