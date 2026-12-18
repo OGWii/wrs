@@ -4,6 +4,9 @@ This report extends the [initial audit](ax88772-audit.md). SDK line numbers
 use 3e77169ec44f0578b6e49a80070140d0af79dc55. All external code is for
 research only. No external implementation or dependency was added.
 
+See the [IOS58 v6176 firmware trace](ios58-v6176-cancel.md) for later evidence.
+It supersedes the selector hypothesis below for that VEN build.
+
 ## USB-01. What ends a bulk transfer?
 
 **BLOCKED for physical IOS58.** No reviewed source establishes a synchronous
