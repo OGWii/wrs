@@ -657,6 +657,36 @@ mod tests {
     }
 
     #[test]
+    fn repeated_message_and_payload_allocations_restore_capacity() {
+        let allocator = ArenaAllocator::new();
+        let mut memory = TestMemory([0; 4096]);
+        // SAFETY: this test owns the arena until all allocations are released.
+        unsafe { allocator.initialize_region(memory.0.as_mut_ptr(), memory.0.len()) }.unwrap();
+        let baseline = allocator.free_bytes();
+        for _ in 0..100 {
+            for bytes in [32, 1536, 4096] {
+                let message = allocator.allocate(128, 32);
+                assert!(!message.is_null());
+                let reserved = allocator.used_bytes();
+                let payload = allocator.allocate(bytes, 32);
+                if bytes == 4096 {
+                    assert!(payload.is_null());
+                    assert_eq!(allocator.used_bytes(), reserved);
+                } else {
+                    assert!(!payload.is_null());
+                    assert_eq!(payload as usize % 32, 0);
+                    // SAFETY: no external access. Use the original layout once.
+                    unsafe { allocator.deallocate(payload, bytes, 32) };
+                }
+                // SAFETY: this iteration owns the original live message.
+                unsafe { allocator.deallocate(message, 128, 32) };
+                assert_eq!(allocator.used_bytes(), 0);
+                assert_eq!(allocator.free_bytes(), baseline);
+            }
+        }
+    }
+
+    #[test]
     fn allocations_are_aligned_and_reused_after_free() {
         let allocator = ArenaAllocator::new();
         let mut memory = TestMemory([0; 16 * 1024]);

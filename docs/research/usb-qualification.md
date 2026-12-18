@@ -62,3 +62,43 @@ live storage. Do not use reload to recover an unresolved transfer.
    traffic and 20 reconnect cycles per applicable configuration. Record
    errors, sequence gaps and resource peaks with IOS networking active
    and inactive. These are preliminary thresholds. No such run occurred.
+
+## WP8 and WP15. Standalone SD baseline
+
+**VERIFIED files only.** Keep the earlier reporting build separate. The
+standalone application uses no agent report. Both ZIP files are in the
+WeeToolz directory. Install only one apps/ax88772-probe directory at a
+time. Each contains boot.dol and meta.xml. Record the DOL hash.
+
+| ZIP | Build | Bytes | DOL SHA-256 |
+|---|---|---:|---|
+| AX88772-SD.zip | fd341b6b8 | 479904 | 0cc8bc74f2f6d33104f27440311eb81c58d15ab9b68467f92579dbe9bc318b49 |
+| AX88772-SD-5ba70440.zip | fd341b6b8 with WP10 cache change, weetoolz-check-zrqn_heo | 441632 | 5ba704407ca6bf640069e52f4740f686954f08d9329423ee9a2e9789bdf94ff7 |
+
+Build with cargo xtask build-ax88772-sd. Both archives passed CRC,
+XML, section bounds and entry checks. Entry 0x80004000 is in text.
+The size change has no established cause. Do not combine run records.
+
+**VERIFIED source.** probes/ogc-system-probe/src/ax88772_probe.rs
+4–40 uses a cached vendor list or initializes and stops VEN. Only
+the second case checks shutdown. Lines 42 onward inspect candidates.
+The application sends no Ethernet frame. The standalone entry in
+src/lib.rs waits 1800 video intervals after the summary. This wait
+cannot recover a blocked operation. The metadata requests no IOS reload.
+Verify the actual IOS separately.
+
+**BLOCKED physical runs.** No confirmed recovery qualification for this
+build or observed console state. Before a run, follow the workspace
+hardware guide. Use one build for three HBC launches without an adapter.
+For each run record the console, IOS, DOL hash, USB devices, network state,
+host path, list result, count, candidate status, applicable shutdown,
+screen evidence, return to HBC and subsequent launch. A list error fails
+the test. Other USB devices can make the count positive. Require no
+Ethernet candidate and a successful list read on all three runs.
+
+Repeat with keyboard, mouse, idle storage and combined devices. Verify
+each peripheral after exit. Keep storage read-only. Repeat with networking
+active and inactive. With an adapter, follow Discovery above. Check IDs
+and endpoints again after reconnection. Record interface access separately.
+No cable is needed to read descriptors. Stop on a hang or unexpected loss
+of a device. Keep the capture and investigate before another run.

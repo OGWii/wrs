@@ -85,3 +85,49 @@ payload handoff. Track success, short, zero, stall, other error, active
 cancel, queued cancel and removal separately. Do not apply these
 findings to HID, V0, OHCI1, another IOS build or vWii. No physical
 observations were made.
+
+## WP13. EHCI normal reply and request cleanup
+
+**VERIFIED static, 2026-12-18.** Rechecked the version and TMD digest
+above. Matched sizes, TMD SHA-1 and the three SHA-256 values in the
+[controller inventory](ios58-v6176-controller-sync.md#usb-04-evidence-boundary).
+Read original installed content. No emulator execution. Use EHCI file
+base 0x128. Decode ARM words separately from Thumb halfwords and literals.
+For ARM relative branches add 8 to the instruction offset before the
+signed displacement.
+
+- At 5c10–5c1c a null request field +28 reaches 5ac4 without the
+  descriptor token test. At 5cac–5cdc a matching last descriptor
+  selects 5ce0. A masked zero link also reaches 5ce0. The first walk
+  does not require a match in that case. The second walk at 5ce0–5d64
+  can exit on a match or on zero. Do not infer a complete chain from
+  the reply.
+- The call at 5acc reaches 58b0. This helper updates the head at +68,
+  tail at +72 or predecessor link at +24 for a matched request. It can
+  also return without a match. This is software list maintenance.
+- At 5adc the call reaches 5914 with r2 zero. Follow the ordinary
+  branch with +44 nonpositive. At 5a08 the reply call reaches 783c.
+  On return 5a0c branches to 5950. For zero fields +48, +36 and +40,
+  5974–5980 pass the request, zero and 60 to 7cc8. Its literal at
+  7cd4 selects Thumb entry 74cc. At 5988 another call reaches 56f0.
+
+**INFERRED.** The Thumb helper looks like a byte fill. These arguments
+indicate cleanup of the internal request record after the reply call.
+This does not show later access to the Broadway payload. The reply call
+and receipt of a reply on Broadway are separate observations.
+
+| IOS58 v6176 path | Evidence for release | Qualification |
+|---|---|---|
+| VEN EHCI bulk IN and OUT, full count | Inactive token interpretation and list walk | UNVERIFIED final payload access in each direction |
+| Same paths, short or zero count | Residual calculation or empty walk | UNVERIFIED alternate links and termination |
+| Same paths, stall or other error | Error cleanup can enter endpoint cancellation | UNVERIFIED per error |
+| Same paths, queued or active cancel | Separate replies and deferred cleanup | BLOCKED for reuse from replies alone |
+| Same paths, removal or missing reply | No established end of access | BLOCKED for reuse |
+| VEN OHCI0 general descriptors | Done list and remaining count above | UNVERIFIED independently |
+| HID interrupt, V0 and other firmware | Outside this trace | UNVERIFIED |
+
+Apply each row separately to direct and private payloads. A proven
+local rejection before publication needs no controller release.
+For an accepted request keep the actual allocation until all applicable
+conditions in the [ownership specification](../architecture/usb-transfer-ownership.md)
+hold. No physical evidence or new cancellation operation follows.

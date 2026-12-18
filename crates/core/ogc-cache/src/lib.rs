@@ -14,7 +14,8 @@ use core::ptr::{read_volatile, write_volatile};
 pub const LC_BASEPREFIX: u32 = 0xe000;
 pub const LC_BASE: usize = (LC_BASEPREFIX as usize) << 16;
 
-const CACHE_LINE_SIZE: usize = 32;
+mod range;
+use range::{CACHE_LINE_SIZE, line_count};
 const MSR_EE: u32 = 1 << 15;
 const MSR_FP: u32 = 1 << 13;
 #[cfg(not(gamecube))]
@@ -250,16 +251,6 @@ fn lock_by_msr() -> u32 {
 #[inline(always)]
 fn unlock_by_msr(state: u32) {
     ppc_mtmsr(ogc_sys::msr_unlock_value(ppc_mfmsr(), state));
-}
-
-#[inline(always)]
-fn line_count(start: *const c_void, len: u32) -> usize {
-    let start = start as usize;
-    let aligned = start & !(CACHE_LINE_SIZE - 1);
-    let end = start
-        .wrapping_add(len as usize)
-        .wrapping_add(CACHE_LINE_SIZE - 1);
-    (end - aligned) >> 5
 }
 
 #[cfg(all(target_arch = "powerpc", not(gamecube)))]

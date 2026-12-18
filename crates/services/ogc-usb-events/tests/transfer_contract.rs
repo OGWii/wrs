@@ -173,7 +173,7 @@ impl Session {
     // One cancel IPC is retained by its initiating ticket. Peers still need
     // their own replies and retirement evidence. Stop before endpoint cancel.
     fn cancel(&mut self, t: Ticket) -> bool {
-        let Some(slot) = self.slots[t.slot] else {
+        let Some(Some(slot)) = self.slots.get(t.slot) else {
             return false;
         };
         if !self.stopped
@@ -195,7 +195,9 @@ impl Session {
         true
     }
     fn event(&mut self, t: Ticket, e: Event) -> bool {
-        let slot = &mut self.slots[t.slot];
+        let Some(slot) = self.slots.get_mut(t.slot) else {
+            return false;
+        };
         let Some(active) = slot else { return false };
         if active.ticket != t || !active.advance(e) {
             return false;
@@ -224,7 +226,7 @@ impl Session {
         }
     }
     fn can_reuse_slot(&self, t: Ticket) -> bool {
-        self.generation == t.generation && self.slots[t.slot].is_none()
+        self.generation == t.generation && self.slots.get(t.slot).is_some_and(Option::is_none)
     }
     fn can_close_session(&self) -> bool {
         self.stopped && !self.watch_pending && self.slots.iter().all(Option::is_none)
@@ -588,4 +590,60 @@ fn exhausted_pool_cannot_recycle_uncertain_storage() {
     next.apply(current, &[Data(Reject)]);
     next.serial = u64::MAX;
     assert!(next.reserve(0x81).is_none());
+}
+
+#[test]
+fn invalid_or_repeated_reply_cannot_complete_another_request() {
+    let mut s = Session::new(4);
+    let a = s.reserve(0x81).unwrap();
+    let b = s.reserve(2).unwrap();
+    for t in [a, b] {
+        s.apply(t, &[Data(Accept)]);
+    }
+    s.stop();
+    for slot in [s.slots.len(), usize::MAX] {
+        let invalid = Ticket { slot, ..a };
+        assert!(!s.event(invalid, Data(Reply)));
+        assert!(!s.cancel(invalid));
+        assert!(!s.can_reuse_slot(invalid));
+    }
+    assert!(!s.event(Ticket { slot: b.slot, ..a }, Data(Reply)));
+    s.apply(a, &[Data(Reply), Data(Enter)]);
+    assert!(!s.event(a, Data(Reply)));
+    s.apply(b, &FINISH);
+    assert!(!s.close());
+    s.apply(a, &[Retired, IosDone, CacheDone, Data(Exit)]);
+    assert!(!s.event(a, Data(Exit)));
+    assert!(s.close());
+    assert!(!s.close());
+}
+
+#[test]
+fn mouse_worker_exit_is_independent_of_report_and_callback() {
+    for result in [-1, 0, 1, 2, 3, 4, 5] {
+        let mut s = Session::new(2);
+        let t = s.reserve(0x81).unwrap();
+        s.apply(t, &[Data(Accept)]);
+        s.stop();
+        // Removal, shutdown and stale wakeups provide no request evidence.
+        for _ in 0..3 {
+            assert!(!s.event(t, Data(Enter)));
+            assert!(!s.close());
+            assert!(s.reserve(0x81).is_none());
+        }
+        let mut r = Receive::new(Route::Private);
+        r.transfer = s.slots[t.slot].unwrap();
+        assert!(!r.deliver(result, &[1; 4]));
+        assert!(r.reply(true, true));
+        assert!(r.transfer.advance(CacheDone));
+        assert!(r.deliver(result, &[1; 4]));
+        assert_eq!(
+            r.delivered.is_some_and(|n| n >= 3),
+            (3..=4).contains(&result)
+        );
+        s.slots[t.slot] = Some(r.transfer);
+        assert!(!s.close());
+        s.apply(t, &[Data(Exit)]);
+        assert!(s.close());
+    }
 }

@@ -99,3 +99,56 @@ compile PowerPC-only dependencies and reported a missing alloc reference
 in ogc-network-sys. Do not count those consumers as host-tested.
 Inventory check weetoolz-check-homozkc0 passed with 3883 entries.
 No PowerPC build, emulator run or physical run occurred in this phase.
+
+## WP9–WP12. Host regression results
+
+**VERIFIED host.** Base fd341b6b8 with this change. Run the five packages
+above plus ogc-alloc. Tracked check weetoolz-check-p095n8e3 passed 367
+tests in 14 suites. No failures or ignored tests. The first combined
+run failed the inventory test after cache source lines moved. The revised
+inventory points to the same public functions. Existing hardware records
+do not qualify the new edge cases.
+
+- In ogc-usb-events/tests/transport_helpers.rs the real EventState
+  returns one pending removal on close. A nonblocking mutex check in
+  the callback fails with the caller lock held and succeeds after
+  release. A second close returns no callback. This reproduces the lock
+  dependency without running the PowerPC spin loop. See the separate
+  [mouse correction](usb-mouse-independent.md). The production defect
+  remains open. Review close outside the lock separately from outstanding
+  interrupt storage. A worker join establishes neither callback exit nor
+  final controller access.
+- The same harness runs the actual IPC DMA, deferred completion, raw
+  vector, V5 layout and worker stop helpers. Check 1025 heap lengths and
+  12416 address and length pairs across MEM1 and MEM2. The arena test in
+  ogc-alloc repeats message and payload allocation 300 times, including
+  100 second-allocation failures. Free capacity returns to baseline.
+  This exercises the arena. IOS descriptor heap accounting on a Wii
+  remains UNVERIFIED.
+- The transfer_contract.rs model rejects invalid slot indices, duplicate
+  replies and mismatched ticket identities while another request is live.
+  It separates wakeups from report completion and checks mouse report
+  lengths against a four-byte fixture. The production IPC address check
+  at ogc-ipc/src/lib.rs 1994–2025 cannot by itself distinguish successive
+  requests at the same address. Do not reuse an address while a late
+  reply can still arrive. No new production identity check was added.
+
+### Cache range correction
+
+**VERIFIED source and host.** Original libogc 635e9e02878dbdc11a5077089e973df33a93fea5
+tuxedo/cache.c 8–29 rounds an exclusive end. Its header gc/ogc/cache.h
+109–119 requires aligned invalidation. In the previous Rust helper,
+offset 1 and length 0 selected one line. The last address and length 1
+caused debug subtraction overflow. Both host tests failed before the fix.
+The new ogc-cache/src/range.rs checks the last included byte. An empty
+or wrapping range issues no line operations. Callers must still validate
+addresses and isolate complete lines. An invalid range cannot establish
+successful cache maintenance. The test compares 32800 cases with a
+line intersection count and checks four address limit cases.
+
+**VERIFIED PowerPC build only.** The standalone probe ELF disassembly
+contains dcbi, dcbf, icbi, sync and isync. No dcbst was identified in
+that linked image. Source ogc-cache/src/lib.rs uses dcbst for stores
+and dcbf for flushes. The synchronized variants call sync. The
+invalidation helper uses dcbi. Instruction presence cannot establish
+device visibility, adjacent data preservation or hardware execution.
