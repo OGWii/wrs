@@ -295,12 +295,7 @@ pub fn probe_dvd(logger: &mut ProbeLogger) -> bool {
 
     if disc_present == 0 {
         logger.note("dvd tests skipped: insert a readable Wii/GameCube disc");
-        // libogc reports DVD_STATE_NO_DISK as 4. Check the literal value so
-        // this probe can detect a wrong public constant or state mapping.
-        logger.record(
-            "dvd init and drive status report no disc",
-            initial_status == 4,
-        );
+        logger.record("dvd initialized scheduler is idle", initial_status == 0);
         logger.record("dvd cover status reports no disc", cover_status == 4);
         logger.record("dvd presence reports no disc", disc_present == 0);
         logger.record("dvd no fake success without media", dvd::mount() < 0);
@@ -708,8 +703,8 @@ fn probe_dvd_sys_no_media(logger: &mut ProbeLogger) {
     let cover = dvd::sys::get_cover_status();
     let present = dvd::sys::disk_present();
     logger.record(
-        "dvd sys status APIs report no disc",
-        status == dvd::sys::DVD_STATE_NO_DISK
+        "dvd sys scheduler stays paused with no media",
+        status == dvd::sys::DVD_STATE_IGNORED
             && cover == dvd::sys::DVD_STATE_NO_DISK
             && present == 0,
     );
@@ -971,11 +966,11 @@ fn probe_dvd_sys_no_media(logger: &mut ProbeLogger) {
     dvd::sys::reset(dvd::sys::DVD_RESETNONE);
     let reset_status = dvd::sys::get_drive_status();
     logger.record(
-        "dvd sys pause cancel and reset update drive state",
+        "dvd sys pause and cancel remain in effect after reset none",
         paused_status == dvd::sys::DVD_STATE_IGNORED
             && cancel_result == 1
             && cancelled_status == dvd::sys::DVD_STATE_IGNORED
-            && reset_status == dvd::sys::DVD_STATE_NO_DISK,
+            && reset_status == dvd::sys::DVD_STATE_IGNORED,
     );
 
     let last_error = dvd::sys::get_last_error();
@@ -1015,10 +1010,10 @@ fn probe_dvd_no_media_helpers(logger: &mut ProbeLogger) {
         cancel_result == 1 && cancelled_status == 8,
     );
 
-    // DVD_RESETNONE clears the pause state without issuing a drive reset.
-    dvd::reset(2);
+    // DVD_RESETNONE does not clear the scheduler's pause state.
+    dvd::reset(dvd::sys::DVD_RESETNONE);
     let reset_status = dvd::get_drive_status();
-    logger.record("dvd reset none restores no-disc state", reset_status == 4);
+    logger.record("dvd reset none preserves idle pause", reset_status == 8);
 
     let disk_id = dvd::get_current_disk_id();
     let drive_info = dvd::get_drive_info();

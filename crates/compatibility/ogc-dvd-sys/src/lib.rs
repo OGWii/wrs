@@ -1741,8 +1741,11 @@ pub fn reset(reset_mode: u32) {
     } else {
         di::reset()
     };
-    PAUSED.store(false, Ordering::Release);
-    PAUSING.store(false, Ordering::Release);
+    // DVD_RESETNONE does not resume a paused C scheduler.
+    if reset_mode != DVD_RESETNONE {
+        PAUSED.store(false, Ordering::Release);
+        PAUSING.store(false, Ordering::Release);
+    }
     FATAL.store(rc != 0, Ordering::Release);
     DRIVE_STATUS.store(
         if rc == 0 {
@@ -1786,17 +1789,17 @@ pub fn mount() -> i32 {
     }
 }
 
+/// Reports the command scheduler state independently of disc presence.
 pub fn get_drive_status() -> i32 {
     if FATAL.load(Ordering::Acquire) {
-        return DVD_STATE_FATAL_ERROR;
+        DVD_STATE_FATAL_ERROR
+    } else if PAUSING.load(Ordering::Acquire) {
+        DVD_STATE_IGNORED
+    } else if DRIVE_STATUS.load(Ordering::Acquire) == DVD_STATE_BUSY {
+        DVD_STATE_BUSY
+    } else {
+        DVD_STATE_END
     }
-    if PAUSING.load(Ordering::Acquire) {
-        return DVD_STATE_IGNORED;
-    }
-    if DRIVE_STATUS.load(Ordering::Acquire) != DVD_STATE_BUSY {
-        DRIVE_STATUS.store(cover_state(), Ordering::Release);
-    }
-    DRIVE_STATUS.load(Ordering::Acquire)
 }
 
 /// Queues an asynchronous drive-control request.
