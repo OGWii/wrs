@@ -5339,3 +5339,29 @@ mod tests {
         }
     }
 }
+
+/// Read only the vendor watcher. None means that no V5 vendor host was
+/// detected. An unavailable snapshot is an error, never an empty list.
+/// This observation is not a lease. Serialize host startup and shutdown
+/// with other clients before using it to decide whether to start a host.
+///
+/// # Transfer ownership
+/// Keep data, vectors and callback storage alive for each accepted request.
+/// For synchronous I/O, wait for the call to return. For asynchronous I/O,
+/// wait for that request's completion and synchronize with the callback
+/// before reclaiming its storage. Stop submissions before draining requests.
+/// V5 device close releases event registrations. It does not drain transfers.
+/// Removal, a timeout and a cancel reply do not substitute for completion.
+/// Keep unresolved storage reserved and block reload until ownership is clear.
+#[cfg(target_arch = "powerpc")]
+pub fn cached_v5_vendor_list_if_detected(
+    output: &mut [UsbDeviceEntry],
+) -> Option<Result<usize, i32>> {
+    let host = HostKind::Vendor;
+    host.detected().load(Ordering::Acquire).then(|| {
+        let (count, entries) = watcher_snapshot(host)?;
+        let len = count.min(entries.len()).min(output.len());
+        output[..len].copy_from_slice(&entries[..len]);
+        Ok(len)
+    })
+}

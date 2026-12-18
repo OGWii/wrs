@@ -13,6 +13,20 @@ The [hardware ledger](docs/wii-std-hardware-test-ledger.md) records 66/66
 std thread checks and 14/14 normal heartbeat checks. Only the heartbeat
 run confirmed a normal return to a responsive HBC browser. The
 [hardware queue](docs/wii-hardware-validation.md) starts with arena tests.
+## 2026-12-18 AX88772 discovery
+
+The [source audit](docs/research/ax88772-audit.md) compares 87 first-party
+functions. Host run `weetoolz-check-edszj6wu` passed 251 tests across
+ogc-asix, ogc-ethernet, ogc-usb-events and xtask. This includes the V5 watch
+policy tests for outstanding DMA and ambiguous close. The first test run
+found an obsolete probe count. The expected lists now include the new DOL.
+
+Run `weetoolz-check-49on94yk` built the agent report probe with
+`cargo xtask build-ax88772-probe`. The output was
+`target/xtask/probes-agent/ax88772_probe.dol`. Its SHA-256 was
+`5fac23c9b64c6e600bd15f70e9cabde74b4100d275c4c81515b0f578708344a9`.
+The build reported unused network startup items. No physical run, emulator
+result, Wiiload report, bulk abort guarantee or supported adapter is claimed.
 
 ## 2026-12-16 xtask host test fixes
 

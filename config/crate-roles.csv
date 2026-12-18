@@ -27,6 +27,7 @@ mp3player-sys,crates/media/mp3player-sys,media,mp3-player,audio,true,reject,hard
 ogc,crates/compatibility/ogc,compatibility,aggregate-wrapper,core,true,reject,compatibility-forwarder,system-probe
 ogc-aes-sys,crates/core/ogc-aes-sys,core,crypto-abi-service,core,true,reject,ios,system-probe
 ogc-aram,crates/hardware/ogc-aram,hardware,aram-driver,audio,true,reject,hardware,audio-probe
+ogc-asix,crates/services/ogc-asix,services,asix-protocol,network,true,abi-only,protocol,ax88772-probe
 ogc-audio,crates/hardware/ogc-audio,hardware,audio-wrapper,audio,true,reject,compatibility-forwarder,audio-probe
 ogc-audio-sys,crates/hardware/ogc-audio-sys,hardware,audio-driver,audio,true,reject,hardware,audio-probe
 ogc-bt-sync,crates/services/ogc-bt-sync,services,bluetooth-ios-transport,input,true,abi-only,ios,bluetooth-probe
@@ -45,6 +46,7 @@ ogc-dvd,crates/compatibility/ogc-dvd,compatibility,dvd-wrapper,storage,true,reje
 ogc-dvd-sys,crates/compatibility/ogc-dvd-sys,compatibility,dvd-abi-facade,storage,true,reject,compatibility-forwarder,dvd-probe
 ogc-es,crates/core/ogc-es,core,es-wrapper,core,true,reject,compatibility-forwarder,system-probe
 ogc-es-sys,crates/core/ogc-es-sys,core,es-abi-driver,core,true,reject,ios,system-probe
+ogc-ethernet,crates/services/ogc-ethernet,services,ethernet-frame-interface,network,true,abi-only,protocol,ax88772-probe
 ogc-exi,crates/hardware/ogc-exi,hardware,exi-wrapper,hardware,true,reject,compatibility-forwarder,bus-probe
 ogc-exi-sys,crates/hardware/ogc-exi-sys,hardware,exi-driver,hardware,true,reject,hardware,bus-probe
 ogc-exfat,crates/services/ogc-exfat,services,exfat-reader,storage,true,abi-only,protocol,exfat-probe

@@ -158,6 +158,9 @@ fn main() -> Result<(), String> {
         "build-pad-probes" => build_pad_probes(),
         "build-dolphin-probes" => build_dolphin_probes(),
         "build-agent-probes" => build_agent_probes(),
+        "build-ax88772-probe" => {
+            build_probe_selection(false, ProbeBuildMode::AgentReport, Some(&["ax88772_probe"]))
+        }
         "build-agent-system-probe" => build_agent_system_probe(),
         "dolphin-validate" => {
             let rest = args.collect::<Vec<_>>();
@@ -222,6 +225,7 @@ fn print_usage() {
     eprintln!("  cargo xtask build-pad-probes");
     eprintln!("  cargo xtask build-dolphin-probes");
     eprintln!("  cargo xtask build-agent-probes");
+    eprintln!("  cargo xtask build-ax88772-probe");
     eprintln!("  cargo xtask build-agent-system-probe");
     eprintln!("  cargo xtask dolphin-validate [options]");
     eprintln!("  cargo xtask validate-pad-logs <log-directory>");
@@ -521,6 +525,7 @@ const PROBE_BINARIES: &[&str] = &[
     "modplay_probe",
     "mp3player_probe",
     "aram_probe",
+    "ax88772_probe",
     "usbstorage_capacity_probe",
     "usbstorage_transport_probe",
     "wiisd_probe",
@@ -560,6 +565,7 @@ mod probe_artifact_tests {
         let manifest = include_str!("../../probes/ogc-system-probe/Cargo.toml");
         for probe in [
             "aesnd_native_probe",
+            "ax88772_probe",
             "usbstorage_transport_probe",
             "wiisd_probe",
             "fat_sd_probe",
@@ -712,6 +718,7 @@ mod probe_artifact_tests {
             for probe in [
                 "ogc-system-probe",
                 "aesnd_native_probe",
+                "ax88772_probe",
                 "usbstorage_transport_probe",
                 "bluetooth_probe",
                 "mii_probe",

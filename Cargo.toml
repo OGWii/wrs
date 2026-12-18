@@ -56,6 +56,8 @@ members = [
     "crates/compatibility/ogc-dvd-sys",
     "crates/compatibility/ogc-dvd",
     "crates/services/ogc-usb-sys",
+    "crates/services/ogc-asix",
+    "crates/services/ogc-ethernet",
     "crates/services/ogc-usb-events",
     "crates/services/ogc-usb",
     "crates/services/ogc-bt-sync",
@@ -131,7 +133,7 @@ implementation_inventory = "docs/generated/implementation-inventory.csv"
 core = ["ogc", "ogc-aes-sys", "ogc-cache", "ogc-conf", "ogc-conf-sys", "ogc-core", "ogc-es", "ogc-es-sys", "ogc-ios", "ogc-ios-sys", "ogc-ipc", "ogc-irq", "ogc-irq-sys", "ogc-lwp", "ogc-lwp-driver", "ogc-lwp-sys", "ogc-runtime", "ogc-std-runtime", "ogc-sha", "ogc-stm", "ogc-sysbase", "ogc-wiilaunch", "ogc-wiilaunch-state", "tuxedo-sys"]
 storage = ["iso9660", "ogc-blockfs", "ogc-card", "ogc-card-metadata", "ogc-card-sys", "ogc-di", "ogc-dvd", "ogc-dvd-sys", "ogc-exfat", "ogc-fat", "ogc-filesystem", "ogc-filesystem-sys", "ogc-game-image", "ogc-gcsd", "ogc-nincfg", "ogc-usbstorage", "ogc-usbstorage-lifecycle", "ogc-usbstorage-sys", "ogc-wiisd"]
 input = ["ogc-controller", "lwbt-sys", "ogc-bt-sync", "ogc-input", "ogc-input-sys", "ogc-si", "ogc-si-sys", "ogc-usb", "ogc-usb-events", "ogc-usb-sys", "wiiuse-rs", "wiikeyboard-sys", "wpad-sys"]
-network = ["lwip-sys", "ogc-network", "ogc-network-sys", "ogc-wd", "tinysmb-sys"]
+network = ["lwip-sys", "ogc-asix", "ogc-ethernet", "ogc-network", "ogc-network-sys", "ogc-wd", "tinysmb-sys"]
 ui = ["ogc-ui", "ogc-home-overlay", "ogc-mii"]
 audio = ["aesnd", "aesnd-sys", "asnd-sys", "mad-sys", "modplay", "modplay-capi", "mp3player-sys", "ogc-aram", "ogc-audio", "ogc-audio-sys", "ogc-dsp", "ogc-dsp-sys"]
 debug = ["libdb-sys", "ogc-system", "ogc-system-sys", "ogc-usbgecko", "ogc-video", "ogc-video-sys"]

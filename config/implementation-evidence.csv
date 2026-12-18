@@ -3382,3 +3382,6 @@ ogc-si-sys,src/lib.rs,si_diagnostic_initial_type_owners,2607,pure,hardware-probe
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_led_owner_probe,3619,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-led-owner-probe.rs,keyboard_led_owner_main,wiikeyboard_sys::dolphin_keyboard_led_owner_probe,dolphin-partial
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_open_result_probe,3689,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-open-result-probe.rs,keyboard_open_result_main,wiikeyboard_sys::dolphin_keyboard_open_result_probe,dolphin-partial
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_init_provider_probe,3707,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-init-provider-probe.rs,keyboard_init_provider_main,wiikeyboard_sys::dolphin_keyboard_init_provider_probe,dolphin-partial
+ogc-asix,src/lib.rs,is_candidate,5,protocol,host-test,crates/services/ogc-asix/src/lib.rs,match_complete_pairs
+ogc-asix,src/lib.rs,decode_classic,32,protocol,host-test,crates/services/ogc-asix/src/lib.rs,split_odd_padding_and_aggregation
+ogc-asix,src/lib.rs,encode_classic,59,protocol,host-test,crates/services/ogc-asix/src/lib.rs,tx_boundaries_and_capacity

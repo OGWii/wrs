@@ -299,7 +299,7 @@ pub unsafe fn read_intr_msg(
 }
 
 /// # Safety
-///
+/// Reserve data and userdata through this request’s completion, even after close.
 /// `rp_data` must be a writable buffer of `w_length` bytes.
 pub unsafe fn read_intr_msg_async(
     fd: i32,
@@ -325,7 +325,7 @@ pub unsafe fn read_blk_msg(
 }
 
 /// # Safety
-///
+/// Reserve data and userdata through this request’s completion, even after close.
 /// `rp_data` must be a writable buffer of `w_length` bytes.
 pub unsafe fn read_blk_msg_async(
     fd: i32,
@@ -415,7 +415,7 @@ pub unsafe fn write_intr_msg(
 }
 
 /// # Safety
-///
+/// Reserve data and userdata through this request’s completion, even after close.
 /// `rp_data` must point to a readable buffer of `w_length` bytes. On PowerPC,
 /// the pointer must be 32-byte aligned for nonzero transfers and remain valid
 /// until the completion callback runs.
@@ -443,7 +443,7 @@ pub unsafe fn write_blk_msg(
 }
 
 /// # Safety
-///
+/// Reserve data and userdata through this request’s completion, even after close.
 /// `rp_data` must be a readable buffer of `w_length` bytes.
 pub unsafe fn write_blk_msg_async(
     fd: i32,

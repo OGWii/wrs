@@ -25,6 +25,8 @@ pub mod arena_probe;
 #[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
 pub mod mii_probe;
 #[cfg(target_arch = "powerpc")]
+mod ax88772_probe;
+#[cfg(target_arch = "powerpc")]
 pub mod bluetooth_probe;
 #[cfg(target_arch = "powerpc")]
 pub mod bt_sync_menu;
@@ -886,6 +888,15 @@ pub fn run_aram_probe_bin() -> i32 {
     configure_probe_app_dir("aram-probe");
     let mut logger = init_probe_logger();
     aram_probe::run(&mut logger);
+    logger.summary();
+    finish_probe()
+}
+
+#[cfg(target_arch = "powerpc")]
+pub fn run_ax88772_probe_bin() -> i32 {
+    configure_probe_app_dir("ax88772-probe");
+    let mut logger = init_probe_logger();
+    ax88772_probe::run(&mut logger);
     logger.summary();
     finish_probe()
 }

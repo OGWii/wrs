@@ -109,6 +109,7 @@ ogc-stm = { path = "../../crates/core/ogc-stm" }
 ogc-system = { path = "../../crates/core/ogc-system" }
 ogc-system-sys = { path = "../../crates/core/ogc-system-sys" }
 ogc-sysbase = { path = "../../crates/core/ogc-sysbase" }
+ogc-asix = { path = "../../crates/services/ogc-asix" }
 ogc-usb = { path = "../../crates/services/ogc-usb" }
 ogc-usbgecko = { path = "../../crates/services/ogc-usbgecko" }
 ogc-usbstorage-sys = { path = "../../crates/services/ogc-usbstorage-sys" }
@@ -359,6 +360,10 @@ path = "src/mp3player_probe/main.rs"
 [[bin]]
 name = "aram_probe"
 path = "src/aram_probe/main.rs"
+
+[[bin]]
+name = "ax88772_probe"
+path = "src/ax88772_probe/main.rs"
 
 [[bin]]
 name = "usbstorage_capacity_probe"
