@@ -17,7 +17,9 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 mod gc_firmware;
+mod request_result;
 use gc_firmware::{DVD_PATCH_CODE_04, DVD_PATCH_CODE_06, DVD_PATCH_CODE_08, DVD_PATCH_CODE_Q08};
+use request_result::{DVD_DISKIDSIZE, RequestKind, callback_result};
 
 use ogc_di as di;
 use ogc_ipc::{IPC_OPEN_RW, IoctlBuffers, open_file};
@@ -68,7 +70,6 @@ impl ReadCommand {
     }
 }
 
-const DVD_DISKIDSIZE: usize = 0x20;
 const DVD_DRVINFSIZE: usize = 0x20;
 const MAX_REQUESTS: usize = 17;
 const MAX_USER_REQUESTS: usize = MAX_REQUESTS - 1;
@@ -160,21 +161,6 @@ pub struct DvdFileInfo {
     pub addr: u32,
     pub len: u32,
     pub cb: DvdCallback,
-}
-
-#[derive(Copy, Clone, Eq, PartialEq)]
-#[repr(u8)]
-enum RequestKind {
-    None,
-    Mount,
-    Control,
-    SetOffset,
-    SpinUp,
-    Inquiry,
-    DiskId,
-    Read,
-    Seek,
-    StopStream,
 }
 
 #[derive(Copy, Clone)]
@@ -1513,17 +1499,7 @@ unsafe fn execute(request: Request) {
             }
             _ => 0,
         };
-        let result = if rc == 0 {
-            match request.kind {
-                // C completes read-like commands with their transferred byte
-                // count. Non-read control commands complete with zero.
-                RequestKind::Mount | RequestKind::DiskId => DVD_DISKIDSIZE as i32,
-                RequestKind::Read => transferred as i32,
-                _ => mapped_result,
-            }
-        } else {
-            mapped_result
-        };
+        let result = callback_result(request.kind, rc, mapped_result, transferred);
         complete(request, state, result, transferred);
     }
 }
