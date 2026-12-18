@@ -774,7 +774,8 @@ unsafe extern "C" fn iso_dirnext(
     let name = entry_name(entry);
     unsafe {
         core::ptr::copy_nonoverlapping(name.as_ptr(), filename.cast::<u8>(), name.len());
-        *filename.add(name.len()) = 0;
+        // C uses strncpy with the full ISO filename field width.
+        core::ptr::write_bytes(filename.add(name.len()), 0, ISO_MAXPATHLEN - name.len());
     }
     fill_stat(entry, st);
     0
