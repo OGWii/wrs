@@ -1858,25 +1858,23 @@ pub unsafe fn get_block_count(chn: i32, block_count: *mut u32) -> i32 {
 }
 
 pub unsafe fn get_free_blocks(chn: i32, freeblocks: *mut u16) -> i32 {
-    unsafe {
-        let Some(slot) = slot_index(chn) else {
-            return CARD_ERROR_NOCARD;
-        };
-        if freeblocks.is_null() {
-            return CARD_ERROR_FATAL_ERROR;
-        }
-        if !mounted_ok(slot) {
-            return CARD_ERROR_NOCARD;
-        }
+    let Some(slot) = slot_index(chn) else {
+        return CARD_ERROR_NOCARD;
+    };
+    if freeblocks.is_null() {
+        return CARD_ERROR_FATAL_ERROR;
+    }
+    with_card_query(slot, || {
         let Some(fat) = current_fat(slot) else {
             return CARD_ERROR_BROKEN;
         };
         if !card_fat_valid(slot, fat) {
             return CARD_ERROR_BROKEN;
         }
-        *freeblocks = (*fat).freeblocks;
+        // SAFETY: The caller supplies writable storage, checked non-null above.
+        unsafe { *freeblocks = (*fat).freeblocks };
         CARD_ERROR_READY
-    }
+    })
 }
 
 fn mount_inner(
@@ -3871,15 +3869,14 @@ pub fn get_serial_no(chn: i32, serial1: *mut u32, serial2: *mut u32) -> i32 {
     if serial1.is_null() || serial2.is_null() {
         return CARD_ERROR_FATAL_ERROR;
     }
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
-    refresh_serials_from_header(slot);
-    unsafe {
-        *serial1 = SLOT_SERIAL1[slot].load(Ordering::Acquire);
-        *serial2 = SLOT_SERIAL2[slot].load(Ordering::Acquire);
-    }
-    CARD_ERROR_READY
+    with_card_query(slot, || {
+        refresh_serials_from_header(slot);
+        unsafe {
+            *serial1 = SLOT_SERIAL1[slot].load(Ordering::Acquire);
+            *serial2 = SLOT_SERIAL2[slot].load(Ordering::Acquire);
+        }
+        CARD_ERROR_READY
+    })
 }
 
 pub fn shutdown() -> i32 {
