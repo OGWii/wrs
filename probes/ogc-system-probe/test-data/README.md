@@ -24,3 +24,16 @@ ffmpeg -f lavfi -i 'aevalsrc=0.20*sin(2*PI*440*t)|0.20*sin(2*PI*660*t):s=44100:d
   -map_metadata -1 -c:a libmp3lame -b:a 128k -write_xing 0 -id3v2_version 0 \
   -f mp3 layer3-stereo.mp3
 ```
+
+
+## ISO9660 tail path-table regression
+
+The authored 64-sector readonly ISO image is stored as only the nonzero
+sectors: 16, 17, 21–25, 59 and 60, each 2048 bytes and in that order.
+Reconstruct it by inserting those sectors at those recorded positions into
+a zero-filled 131072-byte image. The complete image SHA-256 is
+7dc9d95bef9f6229840e61638addd1e858ed8235381c5de5116b244e80d7dbe7.
+The equivalent Type L and Type M path tables occupy declared sectors 59
+and 60, and their actual bytes fit entirely in their own sector. The
+readonly memory-backed callback accepts arbitrary requests within the
+declared extent without assuming a maximum of one sector.

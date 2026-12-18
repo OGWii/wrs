@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 exfat-write-fixture-probe = []
+iso-tail-window-probe = []
 default = ["dep:ogc-ui", "ogc-ui/pad-input", "ogc-ui/wpad-input", "ogc-ui/gx-backend"]
 std-system-allocator = []
 ipc-relaunch-probe = []
@@ -230,6 +231,11 @@ required-features = ["gamecube-card-probe"]
 name = "gx_gamecube_abort_probe"
 path = "src/gx_gamecube_abort_probe/main.rs"
 required-features = ["gamecube-card-probe"]
+
+[[bin]]
+name = "iso_tail_window_probe"
+path = "src/iso_tail_window/main.rs"
+required-features = ["iso-tail-window-probe"]
 
 [[bin]]
 name = "dvd_probe"

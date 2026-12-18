@@ -15794,6 +15794,10 @@ fn probe_iso9660(logger: &mut ProbeLogger) {
     logger.record("Rust filesystem ISO volume label", rust_label_ok);
     logger.record("Rust filesystem ISO unmount", rust_removed);
     logger.record("Rust filesystem ISO cleanup", rust_label_cleared);
+    logger.record(
+        "ISO tail path table mounts without out-of-volume requests",
+        crate::iso_tail_fixture::run().passed(),
+    );
     probe_isfs_uninitialized(logger);
     probe_isfs_successful_file_cycle(logger);
 }

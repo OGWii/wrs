@@ -61,6 +61,8 @@ pub mod hid_probe;
 pub mod input_probe;
 #[cfg(target_arch = "powerpc")]
 pub mod ipc_async_probe;
+#[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
+mod iso_tail_fixture;
 #[cfg(target_arch = "powerpc")]
 pub mod keyboard_probe;
 #[cfg(target_arch = "powerpc")]
