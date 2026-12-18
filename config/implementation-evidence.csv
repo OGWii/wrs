@@ -1124,10 +1124,10 @@ tuxedo-sys,src/lib.rs,k_thread_resume,645,compatibility-forwarder,hardware-probe
 tuxedo-sys,src/lib.rs,k_tick_task_start,1325,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/main.rs,run_tuxedo_compatibility
 tuxedo-sys,src/lib.rs,k_tick_task_stop,1362,compatibility-forwarder,hardware-probe,probes/lwp-probe/src/main.rs,run_tuxedo_compatibility
 wiikeyboard-sys,src/lib.rs,close,1546,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
-wiikeyboard-sys,src/lib.rs,deinit,1810,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
-wiikeyboard-sys,src/lib.rs,flush_events,1942,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
-wiikeyboard-sys,src/lib.rs,get_event,1839,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
-wiikeyboard-sys,src/lib.rs,init,1757,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
+wiikeyboard-sys,src/lib.rs,deinit,1815,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
+wiikeyboard-sys,src/lib.rs,flush_events,1947,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
+wiikeyboard-sys,src/lib.rs,get_event,1844,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
+wiikeyboard-sys,src/lib.rs,init,1763,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
 wiikeyboard-sys,src/lib.rs,initialize,1399,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
 wiikeyboard-sys,src/lib.rs,is_connected,1555,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
 wiikeyboard-sys,src/lib.rs,scan,1601,hardware,hardware-probe,probes/ogc-system-probe/src/keyboard_probe.rs,run
@@ -3379,5 +3379,6 @@ ogc-si-sys,src/lib.rs,si_diagnostic_completion_scan_clock,2435,pure,hardware-pro
 wpad-sys,src/discard_probe.rs,dolphin_wpad_null_discard_probe,216,pure,hardware-probe,probes/pad-output-probe/src/bin/wpad-null-discard-probe.rs,main,wpad_sys::dolphin_wpad_null_discard_probe,dolphin-partial
 ogc-si-sys,src/lib.rs,si_diagnostic_type_clock,2504,pure,hardware-probe,probes/pad-output-probe/src/bin/si-scan-clock-probe.rs,main,ogc_si_sys::si_diagnostic_type_clock,dolphin-partial
 ogc-si-sys,src/lib.rs,si_diagnostic_initial_type_owners,2607,pure,hardware-probe,probes/pad-output-probe/src/bin/si-scan-clock-probe.rs,main,ogc_si_sys::si_diagnostic_initial_type_owners,dolphin-partial
-wiikeyboard-sys,src/lib.rs,dolphin_keyboard_led_owner_probe,3614,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-led-owner-probe.rs,keyboard_led_owner_main,wiikeyboard_sys::dolphin_keyboard_led_owner_probe,dolphin-partial
-wiikeyboard-sys,src/lib.rs,dolphin_keyboard_open_result_probe,3684,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-open-result-probe.rs,keyboard_open_result_main,wiikeyboard_sys::dolphin_keyboard_open_result_probe,dolphin-partial
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_led_owner_probe,3619,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-led-owner-probe.rs,keyboard_led_owner_main,wiikeyboard_sys::dolphin_keyboard_led_owner_probe,dolphin-partial
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_open_result_probe,3689,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-open-result-probe.rs,keyboard_open_result_main,wiikeyboard_sys::dolphin_keyboard_open_result_probe,dolphin-partial
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_init_provider_probe,3707,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-init-provider-probe.rs,keyboard_init_provider_main,wiikeyboard_sys::dolphin_keyboard_init_provider_probe,dolphin-partial

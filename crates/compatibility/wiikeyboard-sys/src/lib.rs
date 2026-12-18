@@ -1750,17 +1750,22 @@ fn stop_keyboard_thread() {
     unsafe { KBD_THREAD = lwp::LWP_THREAD_NULL };
 }
 
+#[cfg(target_arch = "powerpc")]
+fn keyboard_init_provider_gate(status: i32) -> Result<(), i32> {
+    // Only this high-level shared USB failure maps to -1; raw USB keeps its result.
+    if status == IPC_OK { Ok(()) } else { Err(-1) }
+}
+
 /// # Safety
 ///
 /// `keypress_cb` must remain valid for the duration of the keyboard layer if a
 /// future backend begins invoking it.
 pub unsafe fn init(keypress_cb: KeyPressCallback) -> i32 {
     if cfg!(target_arch = "powerpc") {
-        if !USB_INITIALIZED.load(Ordering::Acquire) {
-            let result = initialize();
-            if result != IPC_OK {
-                return result;
-            }
+        if !USB_INITIALIZED.load(Ordering::Acquire)
+            && let Err(error) = keyboard_init_provider_gate(initialize())
+        {
+            return error;
         }
         select_keyboard_layout();
         KEYBOARD_INITIALIZED.store(true, Ordering::Release);
@@ -3695,4 +3700,21 @@ pub fn dolphin_keyboard_open_result_probe() -> u32 {
         .into_iter()
         .enumerate()
         .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_init_provider_probe() -> u32 {
+    let gates = [
+        keyboard_init_provider_gate(IPC_OK).is_ok(),
+        keyboard_init_provider_gate(-22) == Err(-1),
+        [-1, -2, -4, -5, -8, i32::MIN]
+            .into_iter()
+            .all(|status| keyboard_init_provider_gate(core::hint::black_box(status)) == Err(-1)),
+        keyboard_init_provider_gate(7) == Err(-1),
+    ];
+    gates
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (bit, pass)| mask | (u32::from(pass) << bit))
 }

@@ -251,3 +251,4 @@ wiikeyboard-sys,src/lib.rs,dolphin_keyboard_led_owner_probe,pure,system-probe,Op
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_open_result_probe,pure,system-probe,Opt-in Wii numeric device-list error projection; no USB initialization enumeration or transport
 aesnd-sys,src/process_cycle.rs,process_time,pure,,Private shared projection of retained ticks; numeric target proof kept separate from DSP timing
 aesnd-sys,src/process_cycle.rs,process_usage,pure,,Private conversion and usage scaling; external arithmetic target proof not DSP timing
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_init_provider_probe,pure,system-probe,Opt-in Wii high keyboard init raw provider-result projection only; boot and USB enumeration are not invoked
