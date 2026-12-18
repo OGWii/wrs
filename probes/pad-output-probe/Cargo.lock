@@ -341,6 +341,7 @@ dependencies = [
  "ogc-si-sys",
  "ogc-sys",
  "ogc-system",
+ "wpad-sys",
 ]
 
 [[package]]

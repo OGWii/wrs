@@ -243,3 +243,4 @@ ogc-si-sys,src/lib.rs,si_diagnostic_completion_anchor,pure,pad-output-probe,Opt-
 ogc-si-sys,src/lib.rs,si_diagnostic_reserved_alarms,pure,pad-output-probe,Opt-in inert SI scheduling and actual virtual LWP timer witness; no physical timing
 ogc-si-sys,src/lib.rs,si_diagnostic_reserved_slot_mask,pure,pad-output-probe,Opt-in readiness check for four actual reserved SI alarm nodes; not mixed or physical timing evidence
 ogc-si-sys,src/lib.rs,si_diagnostic_completion_scan_clock,pure,pad-output-probe,Opt-in deterministic local SI selector clock and queue witness; outer wrapper host-only and no hardware timing
+wpad-sys,src/discard_probe.rs,dolphin_wpad_null_discard_probe,pure,pad-output-probe,Opt-in Wii-only inert queue snapshot witness; no paired devices or physical transport evidence

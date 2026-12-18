@@ -32,6 +32,11 @@ pub use report_presence_probe::{dolphin_raw_ir_history_probe, dolphin_report_pre
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
 pub use registered_remote::dolphin_probe_registration_records;
 
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+mod discard_probe;
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+pub use discard_probe::dolphin_wpad_null_discard_probe;
+
 /// Raw Bluetooth HID state from the shared adapter service. Wii Remote input
 /// continues to use WPAD data; other HID controllers use the common decoder.
 pub const BLUETOOTH_REPORT_BYTES: usize = 512;
@@ -1111,15 +1116,16 @@ pub unsafe fn read_event(chan: i32, data: *mut WpadData) -> i32 {
             ogc_lwp_driver::critical_exit(irq);
             return WPAD_ERR_QUEUE_EMPTY as i32;
         };
-        if !data.is_null() {
-            powerpc_backend::finish_event_orientation(chan, &mut entry);
+        if data.is_null() {
+            // C consumes the queued report without updating published data.
+            ogc_lwp_driver::critical_exit(irq);
+            return WPAD_ERR_NONE as i32;
         }
+        powerpc_backend::finish_event_orientation(chan, &mut entry);
         powerpc_backend::retain_ir_config(chan, &mut entry);
         unsafe { WPAD_DATA_STATE[chan] = entry };
         ogc_lwp_driver::critical_exit(irq);
-        if !data.is_null() {
-            unsafe { *data = entry };
-        }
+        unsafe { *data = entry };
         return WPAD_ERR_NONE as i32;
     }
     if !wpad_host_compatibility_enabled() {
@@ -1138,13 +1144,10 @@ pub unsafe fn read_event(chan: i32, data: *mut WpadData) -> i32 {
         let Some(entry) = pop_event(chan) else {
             return WPAD_ERR_QUEUE_EMPTY as i32;
         };
-        WPAD_DATA_STATE[chan] = entry;
         if !data.is_null() {
+            WPAD_DATA_STATE[chan] = entry;
             *data = entry;
         }
-    }
-    if data.is_null() {
-        return WPAD_ERR_NONE as i32;
     }
     WPAD_ERR_NONE as i32
 }

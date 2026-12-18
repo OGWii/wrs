@@ -2740,6 +2740,11 @@ pub(super) fn finish_event_orientation(chan: usize, event: &mut WpadData) {
     });
 }
 
+#[cfg(feature = "dolphin-probe-hooks")]
+pub(super) fn discard_probe_slot_unused(chan: usize) -> bool {
+    with_slot(chan, |slot| !slot.active).unwrap_or(false)
+}
+
 pub(super) fn native_handshake_pending(chan: usize) -> bool {
     with_slot(chan, |slot| {
         slot.is_wii_remote() && !slot.initial_handshake.is_complete()

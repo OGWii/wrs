@@ -13,4 +13,6 @@ ogc-alloc = { path = "../../crates/core/ogc-alloc" }
 ogc-lwp-sys = { path = "../../crates/core/ogc-lwp-sys" }
 ogc-sys = { path = "../../crates/abi/ogc-sys" }
 
+wpad-sys = { path = "../../crates/services/wpad-sys", features = ["dolphin-probe-hooks"] }
+
 [workspace]
