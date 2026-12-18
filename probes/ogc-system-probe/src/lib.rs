@@ -102,6 +102,10 @@ pub mod video_probe;
 #[cfg(target_arch = "powerpc")]
 mod wd_probe;
 #[cfg(target_arch = "powerpc")]
+pub mod wifi_discovery;
+#[cfg(target_arch = "powerpc")]
+mod wifi_report;
+#[cfg(target_arch = "powerpc")]
 pub mod wii_remote_stability_probe;
 #[cfg(target_arch = "powerpc")]
 mod wiisd_probe;

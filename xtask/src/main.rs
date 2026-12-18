@@ -10,6 +10,9 @@ use std::process::Command;
 mod aesnd_output_evidence_tests;
 mod audit;
 #[cfg(test)]
+#[path = "../../probes/ogc-system-probe/src/wifi_report.rs"]
+mod wifi_report_tests;
+#[cfg(test)]
 #[path = "../../crates/services/ogc-blockfs/src/extent.rs"]
 mod blockfs_extent_tests;
 #[cfg(test)]
@@ -158,6 +161,9 @@ fn main() -> Result<(), String> {
         "build-pad-probes" => build_pad_probes(),
         "build-dolphin-probes" => build_dolphin_probes(),
         "build-agent-probes" => build_agent_probes(),
+        "build-wifi-sd" => {
+            build_probe_selection(false, ProbeBuildMode::Plain, Some(&["wifi_discovery_probe"]))
+        }
         "build-ax88772-sd" => {
             build_probe_selection(false, ProbeBuildMode::Plain, Some(&["ax88772_probe"]))
         }
@@ -228,6 +234,7 @@ fn print_usage() {
     eprintln!("  cargo xtask build-pad-probes");
     eprintln!("  cargo xtask build-dolphin-probes");
     eprintln!("  cargo xtask build-agent-probes");
+    eprintln!("  cargo xtask build-wifi-sd");
     eprintln!("  cargo xtask build-ax88772-sd");
     eprintln!("  cargo xtask build-ax88772-probe");
     eprintln!("  cargo xtask build-agent-system-probe");
@@ -1722,6 +1729,11 @@ fn build_probe_selection(
     let mut binaries = mode.binaries();
     if let Some(names) = selected {
         binaries.retain(|name| names.contains(name));
+        // The standalone application creates reports on the SD card.
+        // Keep it out of the automatic probe sets.
+        if names.contains(&"wifi_discovery_probe") {
+            binaries.push("wifi_discovery_probe");
+        }
         if names.contains(&"ipc_relaunch_probe") {
             binaries.push("ipc_relaunch_probe");
         }

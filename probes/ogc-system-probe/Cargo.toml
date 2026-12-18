@@ -362,6 +362,10 @@ name = "aram_probe"
 path = "src/aram_probe/main.rs"
 
 [[bin]]
+name = "wifi_discovery_probe"
+path = "src/wifi_discovery_probe/main.rs"
+
+[[bin]]
 name = "ax88772_probe"
 path = "src/ax88772_probe/main.rs"
 

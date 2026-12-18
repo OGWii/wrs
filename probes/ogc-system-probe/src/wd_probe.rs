@@ -3,7 +3,10 @@ use ogc_wd as wd;
 
 const BUFFER_SIZE: usize = 256;
 
-fn scan_count_is_valid(buffer: &[u8; BUFFER_SIZE]) -> bool {
+pub(crate) fn scan_count_is_valid(buffer: &[u8]) -> bool {
+    if buffer.len() < 2 {
+        return false;
+    }
     let count = usize::from(u16::from_be_bytes([buffer[0], buffer[1]]));
     buffer[..2] != [0xa5; 2]
         && count <= buffer.len().saturating_sub(2) / core::mem::size_of::<wd::BssDescriptor>()
