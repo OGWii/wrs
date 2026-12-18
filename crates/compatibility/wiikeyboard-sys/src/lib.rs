@@ -1511,9 +1511,45 @@ pub fn is_connected() -> bool {
     USB_CONNECTED.load(Ordering::Acquire)
 }
 
+// Returns false for rollover; the caller must keep the previous report.
+fn emit_scan_transitions(
+    previous: ScanSnapshot,
+    next: ScanSnapshot,
+    mut emit: impl FnMut(i32, u8),
+) -> bool {
+    if next.keycodes[0] == KEY_ERROR {
+        return false;
+    }
+
+    let changed = previous.modifiers ^ next.modifiers;
+    for bit in 0..8u8 {
+        let mask = 1u16 << bit;
+        if changed & mask != 0 {
+            let event = if next.modifiers & mask != 0 {
+                USBKEYBOARD_PRESSED
+            } else {
+                USBKEYBOARD_RELEASED
+            };
+            emit(event, 224 + bit);
+        }
+    }
+
+    // libogc pairs the release and press from each scan-report slot.
+    for (old, new) in previous.keycodes.into_iter().zip(next.keycodes) {
+        if old > 3 && !next.keycodes.contains(&old) {
+            emit(USBKEYBOARD_RELEASED, old);
+        }
+        if new > 3 && !previous.keycodes.contains(&new) {
+            emit(USBKEYBOARD_PRESSED, new);
+        }
+    }
+
+    true
+}
+
 pub fn scan() -> i32 {
     if cfg!(target_arch = "powerpc") {
-        unsafe {
+        let (previous, next) = unsafe {
             let kbd = powerpc_keyboard();
             if !kbd.connected || kbd.fd < 0 {
                 return -1;
@@ -1532,44 +1568,12 @@ pub fn scan() -> i32 {
 
             kbd.sc_ndata.modifiers = u16::from(buffer.0[0]);
             kbd.sc_ndata.keycodes.copy_from_slice(&buffer.0[2..8]);
-            if kbd.sc_ndata.keycodes[0] == KEY_ERROR {
-                return 0;
-            }
+            (kbd.sc_odata, kbd.sc_ndata)
+        };
 
-            if kbd.sc_odata.modifiers != kbd.sc_ndata.modifiers {
-                for &(mask, keycode) in &[
-                    (0x01u16, 224u8),
-                    (0x02u16, 225u8),
-                    (0x04u16, 226u8),
-                    (0x08u16, 227u8),
-                    (0x10u16, 228u8),
-                    (0x20u16, 229u8),
-                    (0x40u16, 230u8),
-                    (0x80u16, 231u8),
-                ] {
-                    if (kbd.sc_odata.modifiers & mask) != 0 && (kbd.sc_ndata.modifiers & mask) == 0
-                    {
-                        submit_usb_event(USBKEYBOARD_RELEASED, keycode);
-                    } else if (kbd.sc_ndata.modifiers & mask) != 0
-                        && (kbd.sc_odata.modifiers & mask) == 0
-                    {
-                        submit_usb_event(USBKEYBOARD_PRESSED, keycode);
-                    }
-                }
-            }
-
-            for old in kbd.sc_odata.keycodes {
-                if old > 3 && !kbd.sc_ndata.keycodes.contains(&old) {
-                    submit_usb_event(USBKEYBOARD_RELEASED, old);
-                }
-            }
-            for new in kbd.sc_ndata.keycodes {
-                if new > 3 && !kbd.sc_odata.keycodes.contains(&new) {
-                    submit_usb_event(USBKEYBOARD_PRESSED, new);
-                }
-            }
-
-            kbd.sc_odata = kbd.sc_ndata;
+        // Dispatch may call back into keyboard state (e.g. lock LEDs).
+        if emit_scan_transitions(previous, next, submit_usb_event) {
+            unsafe { powerpc_keyboard().sc_odata = next };
         }
         return 0;
     }
@@ -1581,42 +1585,8 @@ pub fn scan() -> i32 {
     }
     let previous = unsafe { LAST_SCAN };
     let next = unsafe { NEXT_SCAN };
-    if next.keycodes[0] == KEY_ERROR {
-        return 0;
-    }
-
-    if previous.modifiers != next.modifiers {
-        for &(mask, keycode) in &[
-            (0x01u16, 224u8),
-            (0x02u16, 225u8),
-            (0x04u16, 226u8),
-            (0x08u16, 227u8),
-            (0x10u16, 228u8),
-            (0x20u16, 229u8),
-            (0x40u16, 230u8),
-            (0x80u16, 231u8),
-        ] {
-            if (previous.modifiers & mask) != 0 && (next.modifiers & mask) == 0 {
-                submit_usb_event(USBKEYBOARD_RELEASED, keycode);
-            } else if (next.modifiers & mask) != 0 && (previous.modifiers & mask) == 0 {
-                submit_usb_event(USBKEYBOARD_PRESSED, keycode);
-            }
-        }
-    }
-
-    for old in previous.keycodes {
-        if old > 3 && !next.keycodes.contains(&old) {
-            submit_usb_event(USBKEYBOARD_RELEASED, old);
-        }
-    }
-    for new in next.keycodes {
-        if new > 3 && !previous.keycodes.contains(&new) {
-            submit_usb_event(USBKEYBOARD_PRESSED, new);
-        }
-    }
-
-    unsafe {
-        LAST_SCAN = next;
+    if emit_scan_transitions(previous, next, submit_usb_event) {
+        unsafe { LAST_SCAN = next };
     }
     0
 }
