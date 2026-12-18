@@ -1880,7 +1880,16 @@ pub unsafe fn set_gcm_offset(block: *mut DvdCmdBlk, offset: i64) -> i32 {
     }
 }
 
-/// Returns the current state stored in a command block.
+const fn public_command_block_state(state: i32) -> i32 {
+    // C keeps a block publicly BUSY while internally waiting for a closed cover.
+    if state == DVD_STATE_COVER_CLOSED {
+        DVD_STATE_BUSY
+    } else {
+        state
+    }
+}
+
+/// Reports the public state of a command block.
 ///
 /// # Safety
 ///
@@ -1891,7 +1900,7 @@ pub unsafe fn get_cmd_block_status(block: *mut DvdCmdBlk) -> i32 {
         return -1;
     }
     if !INITIALIZED.load(Ordering::Acquire) {
-        return unsafe { (*block).state };
+        return public_command_block_state(unsafe { (*block).state });
     }
 
     let mutex = unsafe { QUEUE_MUTEX };
@@ -1900,7 +1909,7 @@ pub unsafe fn get_cmd_block_status(block: *mut DvdCmdBlk) -> i32 {
     }
     let state = unsafe { (*block).state };
     if lwp::mutex_unlock(mutex) == lwp::LWP_SUCCESSFUL {
-        state
+        public_command_block_state(state)
     } else {
         -1
     }
