@@ -179,6 +179,8 @@ const LAYOUT_HU: u8 = 45;
 const LAYOUT_RU: u8 = 46;
 const LAYOUT_UA: u8 = 47;
 static KEYBOARD_LAYOUT: AtomicU8 = AtomicU8::new(0);
+#[cfg(target_arch = "powerpc")]
+static KEYBOARD_LAYOUT_SELECTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_arch = "powerpc")]
 const KBD_THREAD_STACK_SIZE: usize = 4 * 1024;
@@ -871,21 +873,21 @@ fn layout_from_console_language(language: i32) -> u8 {
 
 #[cfg(target_arch = "powerpc")]
 fn select_keyboard_layout() {
-    let path = c"/wiikbd.map";
-    if let Some(file) = ogc_sysbase::DeviceFile::open_read(path) {
-        let mut name = [0u8; 64];
-        if let Ok(count) = file.read(&mut name)
-            && let Some(layout) = layout_from_map_contents(&name[..count])
-        {
-            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
-            return;
-        }
+    if KEYBOARD_LAYOUT_SELECTED.load(Ordering::Acquire) {
+        return;
     }
 
-    KEYBOARD_LAYOUT.store(
-        layout_from_console_language(ogc_conf::get_language()),
-        Ordering::Release,
-    );
+    let path = c"/wiikbd.map";
+    let layout = ogc_sysbase::DeviceFile::open_read(path)
+        .and_then(|file| {
+            let mut name = [0u8; 64];
+            let count = file.read(&mut name).ok()?;
+            layout_from_map_contents(&name[..count])
+        })
+        .unwrap_or_else(|| layout_from_console_language(ogc_conf::get_language()));
+    KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+    // Like libogc's loaded layout identifier, keep the choice across deinit.
+    KEYBOARD_LAYOUT_SELECTED.store(true, Ordering::Release);
 }
 
 fn lock_modifier_for_keycode(keycode: u8) -> Option<(u16, i32)> {
