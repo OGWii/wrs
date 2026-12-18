@@ -1462,15 +1462,23 @@ pub(crate) fn encode_data(
     num_samples: i32,
     enc_data: *mut u8,
 ) {
-    if info.is_null() || enc_data.is_null() || pcm_samples.is_null() || num_samples <= 0 {
+    if info.is_null()
+        || num_samples < 0
+        || (num_samples > 0 && (enc_data.is_null() || pcm_samples.is_null()))
+    {
+        return;
+    }
+    if flag & crate::WPAD_ENC_CONT == 0 {
+        let status = info.cast::<WencStatus>();
+        // SAFETY: The status is writable. The C ABI permits unaligned storage.
+        unsafe { core::ptr::addr_of_mut!((*status).step).write_unaligned(0) };
+    }
+    if num_samples == 0 {
         return;
     }
     let samples = unsafe { core::slice::from_raw_parts(pcm_samples, num_samples as usize) };
     let pair_count = samples.len().div_ceil(2);
     with_wenc_status(info, |status| {
-        if flag & crate::WPAD_ENC_CONT == 0 {
-            status.step = 0;
-        }
         for index in 0..pair_count {
             let left = samples.get(index * 2).copied().unwrap_or(0);
             let right = samples.get(index * 2 + 1).copied().unwrap_or(0);
