@@ -567,3 +567,15 @@ ordered rows and the separate owned/typed parser behaviors. The raw
 broadcast/error sentinel and ABI are unchanged. No general parser
 grammar, output-pointer ownership, live networking or physical result
 is inferred.
+
+## Wii raw close before initialization
+
+Pinned C libogc revision `635e9e02878dbdc11a5077089e973df33a93fea5`
+returns raw ENXIO (-6) from Wii `net_close` when the network service
+descriptor is closed, before checking the supplied socket descriptor.
+Rust now matches both exact cold controls without a transport call
+or changing caller errno or tracking state. The existing initialized
+delegation, GameCube compatibility behavior, existing option readback
+and typed/owned missing-handle API remain separate. This does not qualify
+active transport, native GameCube socket initialization or the distinct
+cold lifecycle status value.

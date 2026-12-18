@@ -1548,6 +1548,10 @@ mod wii_backend {
     }
 
     pub fn net_close(s: i32) -> i32 {
+        #[cfg(not(gamecube))]
+        if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
+            return -ENXIO;
+        }
         if let Some(idx) = track_idx(s) {
             SOCKET_NONBLOCK[idx].store(false, Ordering::Release);
         }
