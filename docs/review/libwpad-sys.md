@@ -1119,3 +1119,25 @@ priority, initialized empty channels, and unchanged output flags also passed.
 Connected-controller communication, physical hardware behavior and concurrent
 adapter shutdown were not tested. The registered full WPAD probe was not run
 for this change.
+
+## Ordinary speaker enable retry and bounded admission
+
+Pinned C libogc revision `635e9e02878dbdc11a5077089e973df33a93fea5`.
+A normal enable command is not the same as a reported-on state. After a
+matched failed enable ACK and the subsequent valid OFF status reports,
+the next normal enable request retransmits setup. A confirmed-ON repeat
+is status-only. Idle OFF, disable and first-handshake control remain
+distinct cases.
+
+**Intentional C bug correction:** `wiiuse/speaker.c` ignores the individual
+command allocation failures from `wiiuse/wiiuse.c`. Its actual fixed pool
+accepted only a prefix with one to seven slots available. One slot emits
+only mute; up to six can omit unmute; even seven omits the request's own
+status query. This is an incomplete operation, not an alternative speaker
+state. Rust checks the complete seven-command enable plus status sequence
+before appending anything, preserves the existing queue, and returns a
+transfer error when it cannot admit all eight. The exact Wii regression
+checks zero through seven slots and the eight-slot boundary. This is not
+a claim that Wiiuse/Rust queues have the same capacity, or that a transport
+failure after admission can be rolled back. The change does not alter
+disable queue policy or establish physical, reconnect or acoustic proof.

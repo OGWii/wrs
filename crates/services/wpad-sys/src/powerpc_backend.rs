@@ -1220,32 +1220,54 @@ fn disable_speaker(slot_idx: usize) -> bool {
         && send_wii_simple_command(slot_idx, WM_CMD_SPEAKER_ENABLE, &[0x00], true)
 }
 
-pub(crate) fn control_speaker(slot_idx: usize, enable: bool) -> i32 {
+enum SpeakerSubmissionError {
+    QueueFull,
+    Transfer,
+}
+
+// Called under the service guard by both public control and automatic setup.
+fn submit_speaker_request(
+    slot_idx: usize,
+    enable: bool,
+    change: bool,
+) -> Result<(), SpeakerSubmissionError> {
+    if change {
+        if enable {
+            // Seven enable commands plus the following status request must
+            // fit before enqueueing anything, including on a retry.
+            const ENABLE_SLOTS: usize = 8;
+            let room = with_slot(slot_idx, |slot| slot.command_queue.remaining_capacity());
+            if room.is_none_or(|room| room < ENABLE_SLOTS) {
+                return Err(SpeakerSubmissionError::QueueFull);
+            }
+        }
+        let ok = if enable {
+            enable_speaker(slot_idx, super::SpeakerFormat::Adpcm6000, false)
+        } else {
+            disable_speaker(slot_idx)
+        };
+        if !ok {
+            return Err(SpeakerSubmissionError::Transfer);
+        }
+        // Keep submitted stream state separate from the status observation.
+        WPAD_SPEAKER[slot_idx].store(enable, Ordering::Release);
+    }
+    if !request_wii_status(slot_idx) {
+        return Err(SpeakerSubmissionError::Transfer);
+    }
+    mark_activity(slot_idx);
+    Ok(())
+}
+
+fn control_speaker(slot_idx: usize, enable: bool) -> i32 {
     if !slot_is_wii_remote(slot_idx) {
         return WPAD_ERR_NO_CONTROLLER as i32;
     }
-    let current = WPAD_SPEAKER[slot_idx].load(Ordering::Acquire);
-    if enable == current {
-        if !request_wii_status(slot_idx) {
-            return WPAD_ERR_TRANSFER as i32;
-        }
-        mark_activity(slot_idx);
-        return WPAD_ERR_NONE as i32;
+    let reported = SPEAKER_OBSERVATION[slot_idx].load(Ordering::Acquire) & SPEAKER_REPORTED != 0;
+    match submit_speaker_request(slot_idx, enable, enable != reported) {
+        Ok(()) => WPAD_ERR_NONE as i32,
+        Err(_) => WPAD_ERR_TRANSFER as i32,
     }
-    let ok = if enable {
-        enable_speaker(slot_idx, super::SpeakerFormat::Adpcm6000, false)
-    } else {
-        disable_speaker(slot_idx)
-    };
-    if !ok {
-        return WPAD_ERR_TRANSFER as i32;
-    }
-    WPAD_SPEAKER[slot_idx].store(enable, Ordering::Release);
-    if !request_wii_status(slot_idx) {
-        return WPAD_ERR_TRANSFER as i32;
-    }
-    mark_activity(slot_idx);
-    WPAD_ERR_NONE as i32
 }
 
 pub(crate) fn control_speaker_if_present(slot_idx: usize, enable: bool) -> i32 {
@@ -1265,21 +1287,22 @@ pub(crate) fn control_speaker_if_present(slot_idx: usize, enable: bool) -> i32 {
 }
 
 fn apply_initial_speaker_preference(slot_idx: usize) {
-    // Normal setup queues seven commands and a new status request.
-    const SETUP_SLOTS: usize = 8;
     let _guard = ServiceGuard(lwp::critical_enter());
     if !SPEAKER_PREFERENCE[slot_idx].load(Ordering::Acquire)
         || WPAD_SPEAKER[slot_idx].load(Ordering::Acquire)
     {
         return;
     }
-    // Do not leave half a setup in the queue. The final handshake status
-    // request already owns a slot and remains independent of speaker output.
-    let room = with_slot(slot_idx, |slot| slot.command_queue.remaining_capacity());
-    if room.is_none_or(|room| room < SETUP_SLOTS) {
-        bluetooth_poll_mark("WPAD deferred speaker setup queue full");
-    } else if control_speaker(slot_idx, true) != WPAD_ERR_NONE as i32 {
-        bluetooth_poll_mark("WPAD deferred speaker setup failed");
+    // This is the deferred initial request, not an ordinary retry decision.
+    // The accepted base-handshake status remains independent of this result.
+    match submit_speaker_request(slot_idx, true, true) {
+        Ok(()) => {}
+        Err(SpeakerSubmissionError::QueueFull) => {
+            bluetooth_poll_mark("WPAD deferred speaker setup queue full");
+        }
+        Err(SpeakerSubmissionError::Transfer) => {
+            bluetooth_poll_mark("WPAD deferred speaker setup failed");
+        }
     }
 }
 
