@@ -1192,11 +1192,21 @@ unsafe extern "C" fn powerpc_disconnect_callback(_result: i32, _userdata: *mut c
 }
 
 #[cfg(target_arch = "powerpc")]
+fn keyboard_list_for_open(result: usb::Result<usize>) -> core::result::Result<usize, i32> {
+    result.map_err(|provider_error| {
+        let status = provider_error.raw();
+        // The raw keyboard open API maps a failed HID enumeration to -2.
+        // Keep nonnegative legacy provider behavior separate from this mapping.
+        if status < 0 { -2 } else { status }
+    })
+}
+
+#[cfg(target_arch = "powerpc")]
 fn powerpc_find_keyboard() -> i32 {
     let mut entries = [usb::UsbDeviceEntry::default(); 8];
-    let count = match usb::device_list(&mut entries, usb::USB_CLASS_HID) {
+    let count = match keyboard_list_for_open(usb::device_list(&mut entries, usb::USB_CLASS_HID)) {
         Ok(count) => count,
-        Err(rc) => return rc.raw(),
+        Err(open_status) => return open_status,
     };
 
     for entry in entries.iter().take(count) {
@@ -3667,4 +3677,22 @@ pub fn dolphin_keyboard_led_owner_probe() -> u32 {
     .into_iter()
     .enumerate()
     .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
+}
+/// Cold keyboard-open result projection over inert typed USB results.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_open_result_probe() -> u32 {
+    let failed = [-1, -2, -6, -12, -22, i32::MIN].into_iter().all(|raw| {
+        let provider = usb::ErrorCode::new(core::hint::black_box(raw));
+        keyboard_list_for_open(Err(provider)) == Err(-2) && provider.raw() == raw
+    });
+    let empty = keyboard_list_for_open(Ok(0)) == Ok(0);
+    let counts = [1, 3, 8]
+        .into_iter()
+        .all(|count| keyboard_list_for_open(Ok(core::hint::black_box(count))) == Ok(count));
+    let other_status = keyboard_list_for_open(Err(usb::ErrorCode::new(1))) == Err(1);
+    [failed, empty, counts, other_status]
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
 }
