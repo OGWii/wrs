@@ -404,8 +404,7 @@ fn pad_trace_state(kind: u32, channel: i32, state: &PadState) {
     );
 }
 
-fn pad_trace_origin(kind: u32, chan: usize) {
-    let origin = unsafe { (*pad_state_ptr()).origin[chan] };
+fn pad_trace_origin(kind: u32, chan: usize, origin: [u8; 12]) {
     pad_trace(
         kind,
         chan as i32,
@@ -660,8 +659,7 @@ fn pad_clamptrigger(trigger: &mut u8) {
     }
 }
 
-fn pad_update_origin(chan: usize) {
-    let state = unsafe { &mut *pad_state_ptr() };
+fn pad_update_origin(state: &mut PadState, chan: usize, get_type: impl FnOnce(i32) -> u32) {
     let mode = state.analog_mode & 0x0700;
     if mode == 0x0100 {
         state.origin[chan][4] &= !0x0f;
@@ -681,11 +679,23 @@ fn pad_update_origin(chan: usize) {
     if (state.xpatch_bits & pad_enabled_mask(chan)) != 0
         && origin_needs_xpatch(state.origin[chan][2])
     {
-        let type_ = si::get_type(chan as i32) & !0xffff;
+        let type_ = get_type(chan as i32) & !0xffff;
         if (type_ & !0x09ff_ffff) == 0 {
             state.origin[chan][2] = 0;
         }
     }
+}
+
+// Use the owner's state for both snapshots and the origin update.
+fn pad_commit_origin(
+    state: &mut PadState,
+    chan: usize,
+    raw_trace: u32,
+    get_type: impl FnOnce(i32) -> u32,
+) {
+    pad_trace_origin(raw_trace, chan, state.origin[chan]);
+    pad_update_origin(state, chan, get_type);
+    pad_trace_origin(PAD_TRACE_ORIGIN_TRANSFORMED, chan, state.origin[chan]);
 }
 
 unsafe extern "C" fn pad_sampling_handler(_irq: u32, _ctx: *mut c_void) {
@@ -762,38 +772,60 @@ unsafe extern "C" fn pad_probecallback(chan: i32, type_: u32) {
     let _ = chan;
 }
 
+fn pad_complete_origin_reset(
+    state: &mut PadState,
+    type_: u32,
+    get_type: impl FnOnce(i32) -> u32,
+    enable: impl FnOnce(&mut PadState, usize),
+    advance: impl FnOnce(&mut PadState),
+) {
+    let reset_chan = state.resetting_chan as usize;
+    if type_ & 0x0f == 0 && reset_chan < PAD_CHANMAX as usize {
+        pad_commit_origin(state, reset_chan, PAD_TRACE_ORIGIN_RAW_0, get_type);
+        enable(state, reset_chan);
+    }
+    advance(state);
+}
+
 unsafe extern "C" fn pad_origincallback(chan: i32, type_: u32) {
     let state = unsafe { &mut *pad_state_ptr() };
-
-    let reset_chan = state.resetting_chan as usize;
     pad_trace(PAD_TRACE_CALLBACK, chan, 2, type_, type_ & 0xff, 0);
+    pad_complete_origin_reset(state, type_, si::get_type, pad_enable, pad_doreset);
+}
 
-    if type_ & 0x0f == 0 && reset_chan < PAD_CHANMAX as usize {
-        pad_trace_origin(PAD_TRACE_ORIGIN_RAW_0, reset_chan);
-        pad_update_origin(reset_chan);
-        pad_trace_origin(PAD_TRACE_ORIGIN_TRANSFORMED, reset_chan);
-        pad_enable(state, reset_chan);
+fn pad_complete_origin_update(
+    state: &mut PadState,
+    chan: usize,
+    type_: u32,
+    get_type: impl FnOnce(i32) -> u32,
+    disable: impl FnOnce(&mut PadState, usize),
+) {
+    let mask = pad_enabled_mask(chan);
+    if (state.enable_bits & mask) != 0 {
+        if type_ & 0x0f == 0 {
+            pad_commit_origin(state, chan, PAD_TRACE_ORIGIN_RAW_1, get_type);
+        }
+        if type_ & si::SI_ERROR_NO_RESPONSE != 0 {
+            disable(state, chan);
+        }
     }
-
-    pad_doreset(state);
-
-    let _ = chan;
-    let _ = type_;
 }
 
 unsafe extern "C" fn pad_originupdatecallback(chan: i32, type_: u32) {
     let state = unsafe { &mut *pad_state_ptr() };
     pad_trace(PAD_TRACE_CALLBACK, chan, 3, type_, type_ & 0xff, 0);
-    let mask = pad_enabled_mask(chan as usize);
-    if (state.enable_bits & mask) != 0 {
-        if type_ & 0x0f == 0 {
-            pad_trace_origin(PAD_TRACE_ORIGIN_RAW_1, chan as usize);
-            pad_update_origin(chan as usize);
-            pad_trace_origin(PAD_TRACE_ORIGIN_TRANSFORMED, chan as usize);
-        }
-        if type_ & si::SI_ERROR_NO_RESPONSE != 0 {
-            pad_disable(state, chan as usize);
-        }
+    pad_complete_origin_update(state, chan as usize, type_, si::get_type, pad_disable);
+}
+
+fn pad_origin_submission(
+    state: &mut PadState,
+    accepted: bool,
+    mask: u32,
+    advance: impl FnOnce(&mut PadState),
+) {
+    if !accepted {
+        state.pending_bits |= mask;
+        advance(state);
     }
 }
 
@@ -895,14 +927,7 @@ unsafe extern "C" fn pad_typeandstatuscallback(chan: i32, type_: u32) {
         }
     }
 
-    if ret == 0 {
-        state.pending_bits |= mask;
-        pad_doreset(state);
-        let _ = chan;
-        return;
-    }
-
-    let _ = chan;
+    pad_origin_submission(state, ret != 0, mask, pad_doreset);
 }
 
 unsafe extern "C" fn pad_receivecheckcallback(chan: i32, type_: u32) {
@@ -948,11 +973,29 @@ fn si_get_response(chan: i32, buffer: &mut [u32; 2]) -> u32 {
 }
 
 fn pad_enable(state: &mut PadState, chan: usize) {
-    let mut buf = [0u32; 2];
+    pad_enable_inner(
+        state,
+        chan,
+        || {
+            let mut buf = [0u32; 2];
+            let _ = si_get_response(chan as i32, &mut buf);
+        },
+        |mask, command| {
+            si::set_command(chan as i32, command);
+            si::enable_polling(mask);
+        },
+    );
+}
+
+fn pad_enable_inner(
+    state: &mut PadState,
+    chan: usize,
+    refresh: impl FnOnce(),
+    publish: impl FnOnce(u32, u32),
+) {
     state.enable_bits |= pad_enabled_mask(chan);
-    let _ = si_get_response(chan as i32, &mut buf);
-    si::set_command(chan as i32, state.analog_mode | 0x0040_0000);
-    si::enable_polling(state.enable_bits);
+    refresh();
+    publish(state.enable_bits, state.analog_mode | 0x0040_0000);
     pad_trace(
         PAD_TRACE_ENABLE_CHANNEL,
         chan as i32,
@@ -964,13 +1007,24 @@ fn pad_enable(state: &mut PadState, chan: usize) {
 }
 
 fn pad_disable(state: &mut PadState, chan: usize) {
+    pad_disable_inner(state, chan, si::disable_polling, || {
+        set_wireless_id(chan as u32, 0)
+    });
+}
+
+fn pad_disable_inner(
+    state: &mut PadState,
+    chan: usize,
+    unpublish: impl FnOnce(u32),
+    clear_id: impl FnOnce(),
+) {
     let mask = pad_enabled_mask(chan);
-    si::disable_polling(mask);
+    unpublish(mask);
     state.enable_bits &= !mask;
     state.waiting_bits &= !mask;
     state.pending_bits &= !mask;
     state.checking_bits &= !mask;
-    set_wireless_id(chan as u32, 0);
+    clear_id();
     pad_trace(
         PAD_TRACE_DISABLE_CHANNEL,
         chan as i32,
@@ -982,17 +1036,23 @@ fn pad_disable(state: &mut PadState, chan: usize) {
 }
 
 fn pad_doreset(state: &mut PadState) {
+    if let Some(selected) = pad_select_reset(state) {
+        let _ = si::get_type_async(selected as i32, Some(pad_typeandstatuscallback));
+    }
+}
+
+fn pad_select_reset(state: &mut PadState) -> Option<usize> {
     state.resetting_chan = pad_cntlzw(state.resetting_bits);
     if state.resetting_chan == 32 {
         pad_trace_state(PAD_TRACE_FINAL_STATE, -1, state);
-        return;
+        return None;
     }
     let selected = state.resetting_chan as usize;
     debug_assert!(selected < PAD_CHANMAX as usize);
-    state.resetting_bits &= !pad_enabled_mask(state.resetting_chan as usize);
-    state.origin[state.resetting_chan as usize] = [0; 12];
-    pad_trace_state(PAD_TRACE_SELECT_CHANNEL, state.resetting_chan as i32, state);
-    let _ = si::get_type_async(state.resetting_chan as i32, Some(pad_typeandstatuscallback));
+    state.resetting_bits &= !pad_enabled_mask(selected);
+    state.origin[selected] = [0; 12];
+    pad_trace_state(PAD_TRACE_SELECT_CHANNEL, selected as i32, state);
+    Some(selected)
 }
 
 fn pad_current_state() -> &'static mut PadState {
@@ -1049,6 +1109,147 @@ fn pad_prepare_reset_inner(
         disable_bits,
         start_reset: state.resetting_chan == 32,
     }
+}
+
+/// Inert reset planner and origin callback ownership witness; no SI access.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn pad_diagnostic_origin_reset() -> u32 {
+    let _guard = PAD_LOCK.lock();
+    // No diagnostic trace writes or user hooks from the local fixture.
+    if PAD_TRACE_ENABLED.load(Ordering::Acquire) {
+        return 0;
+    }
+    let mut state = PadState::new();
+    state.spec = 4;
+    state.enable_bits = PAD_VALID_MASK;
+    state.pending_bits = PAD_CHAN2_BIT;
+    state.waiting_bits = PAD_CHAN1_BIT;
+    state.checking_bits = PAD_CHAN3_BIT;
+    let prep = pad_prepare_reset_inner(
+        &mut state,
+        PAD_CHAN0_BIT | PAD_CHAN1_BIT | PAD_CHAN3_BIT,
+        true,
+    );
+    let merge = prep.start_reset
+        && prep.disable_bits == PAD_CHAN0_BIT | PAD_CHAN2_BIT
+        && state.enable_bits == PAD_CHAN1_BIT | PAD_CHAN3_BIT
+        && state.resetting_bits == PAD_CHAN0_BIT | PAD_CHAN2_BIT
+        && state.recalibrate_bits == state.resetting_bits
+        && state.pending_bits == 0;
+    state.resetting_chan = 0;
+    state.resetting_bits = PAD_CHAN2_BIT;
+    let next = pad_prepare_reset_inner(&mut state, PAD_CHAN0_BIT, false);
+    let active = !next.start_reset
+        && state.resetting_chan == 0
+        && state.resetting_bits == PAD_CHAN0_BIT | PAD_CHAN2_BIT;
+    let raw = [0, 0, 129, 124, 133, 127, 21, 44, 0, 0, 0, 0];
+    state.origin[2] = raw;
+    pad_commit_origin(&mut state, 2, PAD_TRACE_ORIGIN_RAW_0, |_| {
+        panic!("unneeded XPATCH lookup")
+    });
+    let named = state.origin[2] == [0, 0, 1, 252, 5, 255, 21, 44, 0, 0, 0, 0];
+    state.origin[3] = [0, 0, 193, 124, 133, 127, 21, 44, 0, 0, 0, 0];
+    let mut calls = 0;
+    pad_commit_origin(&mut state, 3, PAD_TRACE_ORIGIN_RAW_1, |chan| {
+        assert_eq!(chan, 3);
+        calls += 1;
+        0x0900_0000
+    });
+    let xpatch = calls == 1
+        && state.origin[3] == [0, 0, 0, 252, 5, 255, 21, 44, 0, 0, 0, 0]
+        && state.origin[2] == [0, 0, 1, 252, 5, 255, 21, 44, 0, 0, 0, 0];
+    state.resetting_chan = 2;
+    state.resetting_bits = PAD_CHAN1_BIT;
+    state.enable_bits = 0;
+    state.origin[2] = raw;
+    state.origin[1] = [0x5a; 12];
+    let mut published = false;
+    let mut advanced = false;
+    pad_complete_origin_reset(
+        &mut state,
+        0,
+        |_| panic!("no XPATCH lookup"),
+        |state, chan| {
+            assert!(chan == 2 && state.origin[2][2..8] == [1, 252, 5, 255, 21, 44]);
+            pad_enable_inner(
+                state,
+                chan,
+                || {},
+                |mask, command| {
+                    published = mask == PAD_CHAN2_BIT && command == 0x0040_0300;
+                },
+            );
+        },
+        |state| {
+            advanced = state.enable_bits == PAD_CHAN2_BIT && pad_select_reset(state) == Some(1);
+        },
+    );
+    let ready = published && advanced && state.origin[1] == [0; 12];
+    state.origin[1] = raw;
+    state.resetting_bits = PAD_CHAN3_BIT;
+    let mut failure_advanced = false;
+    pad_complete_origin_reset(
+        &mut state,
+        si::SI_ERROR_NO_RESPONSE,
+        |_| panic!("failed reset must not transform"),
+        |_, _| panic!("failed reset must not enable"),
+        |state| failure_advanced = pad_select_reset(state) == Some(3),
+    );
+    let failed = failure_advanced && state.origin[1] == raw && state.enable_bits == PAD_CHAN2_BIT;
+
+    state.resetting_bits = PAD_CHAN0_BIT;
+    state.pending_bits = 0;
+    pad_origin_submission(&mut state, true, PAD_CHAN3_BIT, |_| {
+        panic!("accepted reset advanced")
+    });
+    let accepted = state.pending_bits == 0 && state.resetting_chan == 3;
+    let mut refused_advanced = false;
+    pad_origin_submission(&mut state, false, PAD_CHAN3_BIT, |state| {
+        refused_advanced =
+            state.pending_bits == PAD_CHAN3_BIT && pad_select_reset(state) == Some(0);
+    });
+    let refusal = accepted && refused_advanced && state.enable_bits == PAD_CHAN2_BIT;
+
+    state.origin[2] = raw;
+    pad_complete_origin_update(
+        &mut state,
+        2,
+        0,
+        |_| panic!("plain origin should not query type"),
+        |_, _| panic!("successful update should not disable"),
+    );
+    let update =
+        state.origin[2][2..8] == [1, 252, 5, 255, 21, 44] && state.enable_bits == PAD_CHAN2_BIT;
+    state.origin[2] = raw;
+    let mut disabled_mask = 0;
+    let mut cleared = false;
+    pad_complete_origin_update(
+        &mut state,
+        2,
+        si::SI_ERROR_NO_RESPONSE,
+        |_| panic!("disabled origin must not transform"),
+        |state, chan| {
+            pad_disable_inner(state, chan, |mask| disabled_mask = mask, || cleared = true);
+        },
+    );
+    pad_complete_origin_update(
+        &mut state,
+        2,
+        0,
+        |_| panic!("late update must not request a device type"),
+        |_, _| panic!("late update must not disable twice"),
+    );
+    let disabled = disabled_mask == PAD_CHAN2_BIT
+        && cleared
+        && state.enable_bits == 0
+        && state.origin[2] == raw;
+    [
+        merge, active, named, xpatch, ready, failed, refusal, disabled, update,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |mask, (bit, pass)| mask | (u32::from(pass) << bit))
 }
 
 fn pad_start_reset_inner(state: &mut PadState, mask: u32, mark_recalibrate: bool) {
