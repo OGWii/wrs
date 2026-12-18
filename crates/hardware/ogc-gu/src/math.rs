@@ -758,10 +758,97 @@ pub unsafe fn mtx_apply_trans(src: *const Mtx, dst: *mut Mtx, x_t: f32, y_t: f32
     }
 }
 
+#[cfg(target_arch = "powerpc")]
+#[inline]
+fn reciprocal_estimate(value: f32) -> f32 {
+    let estimate: f32;
+    // SAFETY: fres operates on FPR values without accessing memory.
+    unsafe {
+        core::arch::asm!(
+            "fres {estimate}, {value}",
+            estimate = lateout(freg) estimate,
+            value = in(freg) value,
+            options(nomem, nostack)
+        );
+    }
+    estimate
+}
+
+#[cfg(target_arch = "powerpc")]
+unsafe fn native_inverse(src: *const Mtx, transpose: bool) -> Option<Mtx> {
+    let src = src.cast::<f32>();
+    // SAFETY: Callers provide the required matrix elements. Inverse transpose
+    // (and a singular inverse) needs no translation elements.
+    let get = |r: usize, c: usize| unsafe { src.add(r * 4 + c).read() };
+    let [a, b, c] = [get(0, 0), get(0, 1), get(0, 2)];
+    let [d, e, f] = [get(1, 0), get(1, 1), get(1, 2)];
+    let [g, h, i] = [get(2, 0), get(2, 1), get(2, 2)];
+
+    // Match the C paired-single lanes: round the subtrahend product alone, then
+    // fuse the other product and subtraction in the adjugate's signed order.
+    let adjugate = [
+        [
+            fma(e, i, -(f * h)),
+            fma(c, h, -(b * i)),
+            fma(b, f, -(c * e)),
+        ],
+        [
+            fma(f, g, -(d * i)),
+            fma(a, i, -(c * g)),
+            fma(c, d, -(a * f)),
+        ],
+        [
+            fma(d, h, -(e * g)),
+            fma(b, g, -(a * h)),
+            fma(a, e, -(b * d)),
+        ],
+    ];
+    let det = fma(
+        g,
+        adjugate[0][2],
+        fma(d, adjugate[0][1], a * adjugate[0][0]),
+    );
+    if det == 0.0 {
+        return None;
+    }
+
+    // One refinement, with the two separately rounded estimate terms from C.
+    let estimate = reciprocal_estimate(det);
+    let scale = -fma(det, estimate * estimate, -(estimate + estimate));
+    let translation = (!transpose).then(|| [get(0, 3), get(1, 3), get(2, 3)]);
+    let mut dst = [[0.0; 4]; 3];
+    for (row, dst_row) in dst.iter_mut().enumerate() {
+        for (col, value) in dst_row[..3].iter_mut().enumerate() {
+            *value = if transpose {
+                adjugate[col][row]
+            } else {
+                adjugate[row][col]
+            } * scale;
+        }
+        if let Some([tx, ty, tz]) = translation {
+            let sum = dst_row[0] * tx;
+            let sum = fma(dst_row[1], ty, sum);
+            dst_row[3] = -fma(dst_row[2], tz, sum);
+        }
+    }
+    Some(dst)
+}
+
 /// # Safety
 /// The caller must ensure every raw pointer is valid for the required reads and writes.
 /// Any in-place aliasing must only be used where the routine explicitly handles it.
 pub unsafe fn mtx_inverse(src: *const Mtx, inv: *mut Mtx) -> u32 {
+    #[cfg(target_arch = "powerpc")]
+    unsafe {
+        if let Some(matrix) = native_inverse(src, false) {
+            inv.write(matrix);
+            1
+        } else {
+            0
+        }
+    }
+
+    #[cfg(not(target_arch = "powerpc"))]
     unsafe {
         let src = &*src;
         let out = inv;
@@ -850,6 +937,17 @@ pub unsafe fn mtx_transpose(src: *const Mtx, x_pose: *mut Mtx) {
 /// The caller must ensure every raw pointer is valid for the required reads and writes.
 /// Any in-place aliasing must only be used where the routine explicitly handles it.
 pub unsafe fn mtx_inv_xpose(src: *const Mtx, x_pose: *mut Mtx) -> u32 {
+    #[cfg(target_arch = "powerpc")]
+    unsafe {
+        if let Some(matrix) = native_inverse(src, true) {
+            x_pose.write(matrix);
+            1
+        } else {
+            0
+        }
+    }
+
+    #[cfg(not(target_arch = "powerpc"))]
     unsafe {
         let src = &*src;
         let out = x_pose;
