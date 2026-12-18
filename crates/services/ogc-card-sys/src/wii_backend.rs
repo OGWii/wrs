@@ -2048,36 +2048,42 @@ pub fn open_entry(chn: i32, entry: *mut CardDir, file: *mut CardFile) -> i32 {
         return CARD_ERROR_FATAL_ERROR;
     }
     unsafe { (*file).filenum = -1 };
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
+    if entry.is_null() {
+        return if mounted_ok(slot) {
+            CARD_ERROR_FATAL_ERROR
+        } else {
+            CARD_ERROR_NOCARD
+        };
     }
-    let Some(entry) = (unsafe { entry.as_ref() }) else {
-        return CARD_ERROR_FATAL_ERROR;
-    };
-    let filename_len = dir_filename_len(&entry.filename);
-    let Some(idx) = find_file_index_for_entry(
-        slot,
-        &entry.filename[..filename_len],
-        &entry.gamecode,
-        &entry.company,
-    ) else {
-        return CARD_ERROR_NOFILE;
-    };
-    let Some(dir) = current_dir(slot) else {
-        return CARD_ERROR_BROKEN;
-    };
-    let saved = unsafe { (*dir).entries[idx] };
-    if !valid_file_block(saved.block, SLOT_BLOCK_COUNT[slot].load(Ordering::Acquire)) {
-        return CARD_ERROR_BROKEN;
-    }
-    unsafe {
-        (*file).chn = chn;
-        (*file).filenum = idx as i32;
-        (*file).offset = 0;
-        (*file).len = (saved.length as u32 * SLOT_SECTOR_SIZE[slot].load(Ordering::Acquire)) as i32;
-        (*file).iblock = saved.block;
-    }
-    CARD_ERROR_READY
+    with_card_query(slot, || {
+        // SAFETY: The raw API requires a live entry; inspect it only after admission.
+        let entry = unsafe { &*entry };
+        let filename_len = dir_filename_len(&entry.filename);
+        let Some(idx) = find_file_index_for_entry(
+            slot,
+            &entry.filename[..filename_len],
+            &entry.gamecode,
+            &entry.company,
+        ) else {
+            return CARD_ERROR_NOFILE;
+        };
+        let Some(dir) = current_dir(slot) else {
+            return CARD_ERROR_BROKEN;
+        };
+        let saved = unsafe { (*dir).entries[idx] };
+        if !valid_file_block(saved.block, SLOT_BLOCK_COUNT[slot].load(Ordering::Acquire)) {
+            return CARD_ERROR_BROKEN;
+        }
+        unsafe {
+            (*file).chn = chn;
+            (*file).filenum = idx as i32;
+            (*file).offset = 0;
+            (*file).len =
+                (saved.length as u32 * SLOT_SECTOR_SIZE[slot].load(Ordering::Acquire)) as i32;
+            (*file).iblock = saved.block;
+        }
+        CARD_ERROR_READY
+    })
 }
 
 pub fn read_async(
@@ -2253,39 +2259,34 @@ pub fn get_status(chn: i32, fileno: i32, stats: *mut CardStat) -> i32 {
     if stats.is_null() {
         return CARD_ERROR_FATAL_ERROR;
     }
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
-    let Some(entry) = raw_dir_entry_at(slot, fileno) else {
-        return CARD_ERROR_NOFILE;
-    };
-    fill_stat(slot, &entry, stats);
-    CARD_ERROR_READY
+    with_card_query(slot, || {
+        let Some(entry) = raw_dir_entry_at(slot, fileno) else {
+            return CARD_ERROR_NOFILE;
+        };
+        fill_stat(slot, &entry, stats);
+        CARD_ERROR_READY
+    })
 }
 
 pub fn get_status_ex(chn: i32, fileno: i32, entry: *mut CardDirEntry) -> i32 {
     if entry.is_null() {
         return CARD_ERROR_NOCARD;
     }
-    if !(0..2).contains(&chn) {
-        return CARD_ERROR_FATAL_ERROR;
-    }
     let Some(slot) = slot_index(chn) else {
-        return CARD_ERROR_FATAL_ERROR;
+        return CARD_ERROR_NOCARD;
     };
     if !valid_file_number(fileno) {
         return CARD_ERROR_FATAL_ERROR;
     }
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
-    let Some(src) = raw_dir_entry_at(slot, fileno) else {
-        return CARD_ERROR_NOFILE;
-    };
-    unsafe {
-        *entry = src;
-    }
-    CARD_ERROR_READY
+    with_card_query(slot, || {
+        let Some(src) = raw_dir_entry_at(slot, fileno) else {
+            return CARD_ERROR_NOFILE;
+        };
+        unsafe {
+            *entry = src;
+        }
+        CARD_ERROR_READY
+    })
 }
 
 pub fn get_attributes(chn: i32, fileno: i32, attr: *mut u8) -> i32 {
@@ -2609,11 +2610,10 @@ pub fn close(file: *mut CardFile) -> i32 {
     if !(0..CARD_MAXFILES as i32).contains(&file.filenum) {
         return CARD_ERROR_NOFILE;
     }
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
-    file.chn = -1;
-    CARD_ERROR_READY
+    with_card_query(slot, || {
+        file.chn = -1;
+        CARD_ERROR_READY
+    })
 }
 
 pub fn write(file: *mut CardFile, buffer: *mut c_void, len: u32, offset: u32) -> i32 {

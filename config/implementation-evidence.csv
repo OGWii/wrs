@@ -793,7 +793,7 @@ ogc-card,src/lib.rs,unmount,1666,compatibility-forwarder,hardware-probe,probes/o
 ogc-card,src/lib.rs,write_async_owned,758,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::write_async_owned
 ogc-card,src/lib.rs,write_slice,1725,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::write_slice
 ogc-card-sys,src/lib.rs,close,398,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::sys::close
-ogc-card-sys,src/wii_backend.rs,close,2601,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,close,2602,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/lib.rs,create,427,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_invalid_channel_apis,card::sys::create
 ogc-card-sys,src/wii_backend.rs,create,3341,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,open_or_create_hotplug_card
 ogc-card-sys,src/lib.rs,delete,476,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_invalid_channel_apis,card::sys::delete
@@ -1943,12 +1943,12 @@ ogc-card-sys,src/wii_backend.rs,get_error_code,1819,hardware,hardware-probe,prob
 ogc-card-sys,src/wii_backend.rs,get_block_count,1855,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/wii_backend.rs,get_free_blocks,1860,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/wii_backend.rs,mount_async,1961,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_invalid_channel_apis
-ogc-card-sys,src/wii_backend.rs,find_first,2149,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
-ogc-card-sys,src/wii_backend.rs,find_next,2171,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
-ogc-card-sys,src/wii_backend.rs,get_directory,2211,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
-ogc-card-sys,src/wii_backend.rs,get_status,2246,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
-ogc-card-sys,src/wii_backend.rs,get_status_ex,2266,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
-ogc-card-sys,src/wii_backend.rs,get_attributes,2291,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,find_first,2155,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,find_next,2177,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,get_directory,2217,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,get_status,2252,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,get_status_ex,2271,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,get_attributes,2292,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/wii_backend.rs,create_async,3307,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/wii_backend.rs,create_entry_async,3410,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/wii_backend.rs,delete_async,3451,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
@@ -1967,7 +1967,7 @@ ogc-card-sys,src/wii_backend.rs,delete_entry,3536,hardware,hardware-probe,probes
 ogc-card-sys,src/lib.rs,open_entry,388,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::sys::open_entry
 ogc-card-sys,src/wii_backend.rs,open_entry,2043,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/lib.rs,read_async,320,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::sys::read_async
-ogc-card-sys,src/wii_backend.rs,read_async,2083,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,read_async,2089,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/lib.rs,write_async,349,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::sys::write_async
 ogc-card-sys,src/wii_backend.rs,write_async,3265,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/lib.rs,set_company,235,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::sys::set_company
@@ -2031,7 +2031,7 @@ ogc-card-metadata,src/lib.rs,write,319,protocol,host-test,crates/services/ogc-ca
 ogc-card,src/lib.rs,read,1673,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::read
 ogc-card,src/lib.rs,write,1680,compatibility-forwarder,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::write
 ogc-card-sys,src/lib.rs,read,337,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::sys::read
-ogc-card-sys,src/wii_backend.rs,read,2121,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
+ogc-card-sys,src/wii_backend.rs,read,2127,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-card-sys,src/lib.rs,write,366,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data,card::sys::write
 ogc-card-sys,src/wii_backend.rs,write,2619,hardware,hardware-probe,probes/ogc-system-probe/src/storage_probe.rs,probe_card_save_data
 ogc-usbstorage-sys,src/lib.rs,inquiry,442,hardware,hardware-probe,probes/ogc-system-probe/src/usbstorage_capacity_probe.rs,probe_public_facade,sys::inquiry
