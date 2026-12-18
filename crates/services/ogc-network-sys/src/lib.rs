@@ -1378,6 +1378,10 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_accept(s: i32, addr: *mut Sockaddr, addrlen: *mut SockLenT) -> i32 {
+        #[cfg(not(gamecube))]
+        if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
+            return -ENXIO;
+        }
         unsafe { lwip::accept(s, addr.cast(), addrlen) }
     }
 
@@ -1426,6 +1430,10 @@ mod wii_backend {
         to: *mut Sockaddr,
         tolen: SockLenT,
     ) -> i32 {
+        #[cfg(not(gamecube))]
+        if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
+            return -ENXIO;
+        }
         unsafe { lwip::send_to(s, data, len, flags, to.cast(), tolen) }
     }
 
