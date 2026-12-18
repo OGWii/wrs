@@ -1552,6 +1552,10 @@ mod wii_backend {
     }
 
     pub fn net_shutdown(s: i32, how: u32) -> i32 {
+        if cfg!(gamecube) {
+            // The linked native C API always rejects shutdown on GameCube.
+            return SOCKET_ERROR;
+        }
         lwip::shutdown(s, how as i32)
     }
 
