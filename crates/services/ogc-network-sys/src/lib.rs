@@ -1405,7 +1405,7 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_write(s: i32, data: *const c_void, size: i32) -> i32 {
-        unsafe { lwip::write(s, data, size) }
+        unsafe { net_send(s, data, size, 0) }
     }
 
     /// # Safety
@@ -1415,7 +1415,7 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_send(s: i32, data: *const c_void, size: i32, flags: u32) -> i32 {
-        unsafe { lwip::send(s, data, size, flags) }
+        unsafe { net_sendto(s, data, size, flags, core::ptr::null_mut(), 0) }
     }
 
     /// # Safety
