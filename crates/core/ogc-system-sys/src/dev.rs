@@ -528,6 +528,24 @@ fn connect(identity: &Identity) -> Result<i32, i32> {
     report_step(11);
     Ok(socket)
 }
+// A pending IOS request is retriable. The caller still owns its timeout,
+// backoff, and the relative priority of readiness and terminal events.
+fn poll_report_socket(socket: i32, events: u32) -> Result<Option<u32>, i32> {
+    let mut descriptor = net::PollSd {
+        socket,
+        events,
+        revents: 0,
+    };
+    // SAFETY: The descriptor is writable for this one synchronous poll.
+    let ready = unsafe { net::net_poll(&mut descriptor, 1, 0) };
+    OGC_DEV_REPORT_STEP_RESULT.store(ready, Ordering::Release);
+    if ready == -6 {
+        return Ok(None);
+    }
+    checked(ready)?;
+    Ok(Some(descriptor.revents))
+}
+
 fn write_all(socket: i32, mut bytes: &[u8], started: u64, segment: u32) -> Result<(), i32> {
     while !bytes.is_empty() {
         if now_ms().wrapping_sub(started) >= REPORT_WRITE_TIMEOUT_MS {
@@ -535,22 +553,14 @@ fn write_all(socket: i32, mut bytes: &[u8], started: u64, segment: u32) -> Resul
         }
         let poll_stage = 20 + segment * 2;
         report_step(poll_stage);
-        let mut descriptor = net::PollSd {
-            socket,
-            events: POLLOUT as u32,
-            revents: 0,
-        };
-        let ready = unsafe { net::net_poll(&mut descriptor, 1, 0) };
-        OGC_DEV_REPORT_STEP_RESULT.store(ready, Ordering::Release);
-        if ready == -6 {
+        let Some(events) = poll_report_socket(socket, POLLOUT as u32)? else {
             pause();
             continue;
-        }
-        checked(ready)?;
-        if descriptor.revents & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
+        };
+        if events & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
             return Err(-32);
         }
-        if descriptor.revents & POLLOUT as u32 == 0 {
+        if events & POLLOUT as u32 == 0 {
             pause();
             continue;
         }
@@ -684,19 +694,11 @@ fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
     let mut received = 0;
     let in_time = || now_ms().wrapping_sub(started) < FINAL_REPORT_ACK_TIMEOUT_MS;
     while in_time() {
-        let mut descriptor = net::PollSd {
-            socket,
-            events: POLLIN as u32,
-            revents: 0,
-        };
-        let ready = unsafe { net::net_poll(&mut descriptor, 1, 0) };
-        OGC_DEV_REPORT_STEP_RESULT.store(ready, Ordering::Release);
-        if ready == -6 {
+        let Some(events) = poll_report_socket(socket, POLLIN as u32)? else {
             pause();
             continue;
-        }
-        checked(ready)?;
-        if descriptor.revents & POLLIN as u32 != 0 {
+        };
+        if events & POLLIN as u32 != 0 {
             // The synchronous IOS poll can finish after the deadline.
             if !in_time() {
                 break;
@@ -736,7 +738,7 @@ fn wait_final_report_ack(socket: i32) -> Result<(), i32> {
             // A short read can leave more bytes queued. Poll again before
             // backing off. Each such retry consumes at least one ACK byte.
             continue;
-        } else if descriptor.revents & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
+        } else if events & (POLLERR | POLLHUP | POLLNVAL) as u32 != 0 {
             return Err(-32);
         }
         pause();
