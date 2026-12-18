@@ -1517,6 +1517,10 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_getsockname(s: i32, addr: *mut Sockaddr, addrlen: *mut SockLenT) -> i32 {
+        #[cfg(not(gamecube))]
+        if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
+            return -ENXIO;
+        }
         // SAFETY: Both length pointer types are 32-bit integers with all bit patterns valid.
         unsafe { lwip::get_socket_name(s, addr.cast(), addrlen) }
     }
