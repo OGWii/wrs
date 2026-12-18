@@ -656,6 +656,33 @@ fn sync_wait() {
     }
 }
 
+unsafe fn receive_completed_transfer(
+    transfer_time: &mut u64,
+    input: *mut c_void,
+    len: u32,
+    sample_time: impl FnOnce() -> u64,
+    mut read_word: impl FnMut(usize) -> u32,
+) {
+    // C records the transfer time at completion, before consuming response
+    // words. Delayed admissions are relative to this sample.
+    *transfer_time = sample_time();
+    if input.is_null() {
+        return;
+    }
+    let whole = len / 4;
+    for i in 0..whole as usize {
+        unsafe { input.cast::<u32>().add(i).write(read_word(i)) };
+    }
+    let tail = len & 3;
+    if tail != 0 {
+        let val = read_word(whole as usize);
+        for i in 0..tail as usize {
+            let byte = (val >> ((3 - i) * 8)) as u8;
+            unsafe { input.cast::<u8>().add(whole as usize * 4 + i).write(byte) };
+        }
+    }
+}
+
 unsafe fn complete_transfer(chan: i32, in_: *mut c_void, in_bytes: u32) -> u32 {
     let sisr = unsafe { read(14) };
     unsafe {
@@ -667,22 +694,14 @@ unsafe fn complete_transfer(chan: i32, in_: *mut c_void, in_bytes: u32) -> u32 {
     }
 
     unsafe {
-        if !in_.is_null() {
-            let in_words = in_bytes / 4;
-            let ptr = in_ as *mut u32;
-            for i in 0..in_words as usize {
-                *ptr.add(i) = read(32 + i);
-            }
-            if in_bytes & 0x03 != 0 {
-                let val = read(32 + in_words as usize);
-                let tail = in_.cast::<u8>();
-                for i in 0..(in_bytes & 0x03) as usize {
-                    *tail.add((in_words * 4) as usize + i) = ((val >> ((3 - i) * 8)) & 0xff) as u8;
-                }
-            }
-        }
+        receive_completed_transfer(
+            &mut *core::ptr::addr_of_mut!(SI_TRANSFER_TIME[chan as usize]),
+            in_,
+            in_bytes,
+            read_timebase,
+            |index| read(32 + index),
+        );
         SI_CHANNEL_BUSY[chan as usize] = false;
-        SI_TRANSFER_TIME[chan as usize] = read_timebase();
         SI_BUSY_CHAN = -1;
     }
 
@@ -1569,6 +1588,48 @@ pub fn init() {
             }
         }
     }
+}
+
+/// Cold reply-copy/transfer-time witness; uses no SI state or register access.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn si_diagnostic_completion_anchor() -> u32 {
+    use core::cell::Cell;
+    let observed = Cell::new(100_u64);
+    let mut transfer_time = 50_u64;
+    let mut output = [0xa5a5_a5a5_u32; 4];
+    let dst = unsafe { output.as_mut_ptr().add(1) };
+    unsafe {
+        receive_completed_transfer(
+            &mut transfer_time,
+            dst.cast(),
+            6,
+            || observed.get(),
+            |index| {
+                observed.set(observed.get() + 10);
+                [0x0123_4567, 0x89ab_cdef][index]
+            },
+        );
+    }
+    let anchor_before_words = transfer_time == 100 && observed.get() == 120;
+    let word_tail_and_canaries = output[0] == 0xa5a5_a5a5
+        && output[1] == 0x0123_4567
+        && output[2].to_ne_bytes() == [0x89, 0xab, 0xa5, 0xa5]
+        && output[3] == 0xa5a5_a5a5;
+    unsafe {
+        receive_completed_transfer(
+            &mut transfer_time,
+            dst.cast(),
+            0,
+            || 130,
+            |_| panic!("empty response must not read a word"),
+        );
+    }
+    let empty_backed = transfer_time == 130 && output[1] == 0x0123_4567;
+    [anchor_before_words, word_tail_and_canaries, empty_backed]
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
 }
 
 /// Replaces the wireless ID callbacks and returns the previous registration.
