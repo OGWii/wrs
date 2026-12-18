@@ -752,9 +752,27 @@ pub unsafe fn mtx_apply_trans(src: *const Mtx, dst: *mut Mtx, x_t: f32, y_t: f32
             dst[2][2] = src[2][2];
         }
 
-        dst[0][3] = src[0][0] * x_t + src[0][1] * y_t + src[0][2] * z_t + src[0][3];
-        dst[1][3] = src[1][0] * x_t + src[1][1] * y_t + src[1][2] * z_t + src[1][3];
-        dst[2][3] = src[2][0] * x_t + src[2][1] * y_t + src[2][2] * z_t + src[2][3];
+        #[cfg(target_arch = "powerpc")]
+        {
+            // Right-apply translation is the same paired-single point
+            // transform as guVecMultiply. Both inputs here are local values.
+            let offset = GuVector {
+                x: x_t,
+                y: y_t,
+                z: z_t,
+            };
+            let mut translated = GuVector::default();
+            vec_multiply(&src, &offset, &mut translated);
+            dst[0][3] = translated.x;
+            dst[1][3] = translated.y;
+            dst[2][3] = translated.z;
+        }
+        #[cfg(not(target_arch = "powerpc"))]
+        {
+            dst[0][3] = src[0][0] * x_t + src[0][1] * y_t + src[0][2] * z_t + src[0][3];
+            dst[1][3] = src[1][0] * x_t + src[1][1] * y_t + src[1][2] * z_t + src[1][3];
+            dst[2][3] = src[2][0] * x_t + src[2][1] * y_t + src[2][2] * z_t + src[2][3];
+        }
     }
 }
 
