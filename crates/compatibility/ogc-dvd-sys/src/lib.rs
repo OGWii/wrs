@@ -2020,19 +2020,23 @@ pub unsafe fn inquiry(block: *mut DvdCmdBlk, info: *mut DvdDrvInfo) -> i32 {
 
 /// Queues an asynchronous disc-ID read.
 ///
+/// Returns zero without submitting if either pointer is null.
+///
 /// # Safety
 ///
-/// `block` and `id` must be non-null and valid. Once submitted, neither may be
-/// accessed, except for block polling through [`get_cmd_block_status`], until
-/// the request callback runs or cancellation completes.
+/// If both are non-null, `block` and `id` must point to valid objects. Once
+/// submitted, neither may be accessed, except for block polling through
+/// [`get_cmd_block_status`], until the request callback runs or cancellation
+/// completes.
 pub unsafe fn read_disk_id(block: *mut DvdCmdBlk, id: *mut DvdDiskId, cb: DvdCbCallback) -> i32 {
+    if block.is_null() || id.is_null() {
+        return 0;
+    }
     unsafe {
-        if !block.is_null() {
-            (*block).cmd = 0x0005;
-            (*block).buf = id.cast();
-            (*block).len = DVD_DISKIDSIZE as u32;
-            (*block).id = id;
-        }
+        (*block).cmd = 0x0005;
+        (*block).buf = id.cast();
+        (*block).len = DVD_DISKIDSIZE as u32;
+        (*block).id = id;
     }
     submit(
         Request {
