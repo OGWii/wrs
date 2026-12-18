@@ -547,3 +547,23 @@ Dolphin profile without network initialization. The pinned C host
 fixture passed all 12 corresponding checks, and four Rust host tests
 passed, including 512 conversion round trips. This does not exercise
 socket networking, network hardware or the C ABI.
+
+## Raw IPv4 trailing text and active C provider
+
+Pinned libogc C revision `635e9e02878dbdc11a5077089e973df33a93fea5`.
+The installed Wii stock raw-only and BSD-extended link closures select
+the BSD provider and require immediate termination after the address.
+Pinned and stock target observations agree for the tested raw address
+suffixes. GameCube provider choice depends on the linked closure:
+the BBA-first BSD result differs from the OGC-first raw provider on
+ordinary trailing space. Both reject a control character as the first
+trailing byte, so Rust corrects that shared case on GameCube without
+changing its prior ordinary-space compatibility. It does not claim
+parity for the provider-dependent GameCube space case.
+
+Exact no-socket Dolphin comparisons changed the five expected Wii and
+four provider-independent GameCube rows, preserving all other measured
+ordered rows and the separate owned/typed parser behaviors. The raw
+broadcast/error sentinel and ABI are unchanged. No general parser
+grammar, output-pointer ownership, live networking or physical result
+is inferred.

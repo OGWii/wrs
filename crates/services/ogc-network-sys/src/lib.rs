@@ -282,10 +282,14 @@ fn parse_ipv4(cp: *const c_char) -> u32 {
         }
     }
 
-    if c != 0 && !c.is_ascii_whitespace() {
-        return 0xffff_ffff;
-    }
-    if c.is_ascii_whitespace() && bytes[idx..].iter().any(|byte| !byte.is_ascii_whitespace()) {
+    // Stock Wii uses the BSD parser, which requires immediate termination.
+    // GameCube providers differ on an ordinary space; preserve that existing
+    // allowance, but neither provider accepts a leading control-character tail.
+    if c != 0
+        && (!cfg!(gamecube)
+            || c != b' '
+            || bytes[idx..].iter().any(|byte| !byte.is_ascii_whitespace()))
+    {
         return 0xffff_ffff;
     }
 
