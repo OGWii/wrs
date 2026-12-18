@@ -1187,8 +1187,8 @@ fn recover_bs_read(
     }
 }
 
-fn is_native_seek(kind: RequestKind) -> bool {
-    kind == RequestKind::Seek && is_gamecube()
+fn preserves_native_progress(kind: RequestKind) -> bool {
+    matches!(kind, RequestKind::Seek | RequestKind::StopStream) && is_gamecube()
 }
 
 unsafe fn complete(request: Request, state: i32, result: i32, transferred: u32) {
@@ -1202,9 +1202,12 @@ unsafe fn complete(request: Request, state: i32, result: i32, transferred: u32) 
     unsafe {
         if !request.block.is_null() {
             (*request.block).state = state;
-            // The native C seek command transfers no payload and leaves these
-            // caller-initialized fields unchanged on successful completion.
-            if !(state == DVD_STATE_END && result == DVD_ERROR_OK && is_native_seek(request.kind)) {
+            // These native C commands transfer no payload and leave the
+            // existing progress fields unchanged on successful completion.
+            if !(state == DVD_STATE_END
+                && result == DVD_ERROR_OK
+                && preserves_native_progress(request.kind))
+            {
                 (*request.block).currtxsize = transferred;
                 (*request.block).txdsize = transferred;
             }
@@ -1625,11 +1628,11 @@ fn submit(mut request: Request, callback: DvdCbCallback) -> i32 {
         return 0;
     }
     request.callback = callback;
-    let native_seek = is_native_seek(request.kind);
+    let preserve_progress = preserves_native_progress(request.kind);
     let reject = |block: *mut DvdCmdBlk, state| unsafe {
         (*block).state = state;
         // Other commands already cleared progress before entering the queue.
-        if native_seek {
+        if preserve_progress {
             (*block).currtxsize = 0;
             (*block).txdsize = 0;
         }
@@ -1638,7 +1641,7 @@ fn submit(mut request: Request, callback: DvdCbCallback) -> i32 {
     unsafe {
         auto_invalidate_for_command(request.block);
         (*request.block).state = DVD_STATE_BUSY;
-        if !native_seek {
+        if !preserve_progress {
             (*request.block).currtxsize = 0;
             (*request.block).txdsize = 0;
         }
