@@ -3384,4 +3384,8 @@ wiikeyboard-sys,src/lib.rs,dolphin_keyboard_open_result_probe,3689,pure,hardware
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_init_provider_probe,3707,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-init-provider-probe.rs,keyboard_init_provider_main,wiikeyboard_sys::dolphin_keyboard_init_provider_probe,dolphin-partial
 ogc-asix,src/lib.rs,is_candidate,5,protocol,host-test,crates/services/ogc-asix/src/lib.rs,match_complete_pairs
 ogc-asix,src/lib.rs,decode_classic,32,protocol,host-test,crates/services/ogc-asix/src/lib.rs,split_odd_padding_and_aggregation
-ogc-asix,src/lib.rs,encode_classic,59,protocol,host-test,crates/services/ogc-asix/src/lib.rs,tx_boundaries_and_capacity
+ogc-asix,src/lib.rs,encode_classic,77,protocol,host-test,crates/services/ogc-asix/src/lib.rs,tx_boundaries_and_capacity
+ogc-asix,src/lib.rs,decode_extended,39,protocol,host-test,crates/services/ogc-asix/src/lib.rs,extended_lengths_and_flags
+ogc-asix,src/lib.rs,chip_code,166,protocol,host-test,crates/services/ogc-asix/src/lib.rs,control_reply_boundaries
+ogc-asix,src/lib.rs,node_id,177,protocol,host-test,crates/services/ogc-asix/src/lib.rs,control_reply_boundaries
+ogc-asix,src/lib.rs,mii_word,183,protocol,host-test,crates/services/ogc-asix/src/lib.rs,control_reply_boundaries

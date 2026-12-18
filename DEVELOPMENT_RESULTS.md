@@ -1,18 +1,22 @@
 # Development results
 
-## 2026-12-17 physical Wii raw IPC vector preparation
+## 2026-12-18 USB termination and AX88772 protocol
 
-A read-only /dev/es title-count probe ran on real Wii with the shared
-synchronous and asynchronous IOS vector preparation. The
-[live IPC evidence](docs/review/libipc-core.md#2026-12-17-physical-wii-read-only-vector-probe)
-records the scoped transport pass and the separate final report interruption.
+See the [transfer audit and hardware gates](docs/research/usb-termination.md).
+At baseline 3e77169e with this change, tracked host run
+`weetoolz-check-qp5hzzyi` passed 302 tests across ogc-asix, ogc-ethernet,
+ogc-usb-events, ogc-usbstorage-lifecycle and xtask. The extended parser tests
+cover all 2048 possible length fields. The new lifecycle tests model a
+proposed contract. They cannot confirm IOS termination. Inventory check
+`weetoolz-check-p5t_aj4e` passed with 3883 entries.
 
-## 2026-12-16 physical Wii diagnostics
+Agent report build `weetoolz-check-l5ep02xv` produced
+`target/xtask/probes-agent/ax88772_probe.dol` with 714816 bytes and SHA-256
+`f4da8ba5ba2d82c18dc3d11fee17bb581915c59e942faa614678b9315a275224`.
+The probe enables page reports, the VI indicator and named USB steps.
+This physical probe has no registered Dolphin scenario. No DOL ran.
+Wii readiness, adapter presence and recovery qualification remain open.
 
-The [hardware ledger](docs/wii-std-hardware-test-ledger.md) records 66/66
-std thread checks and 14/14 normal heartbeat checks. Only the heartbeat
-run confirmed a normal return to a responsive HBC browser. The
-[hardware queue](docs/wii-hardware-validation.md) starts with arena tests.
 ## 2026-12-18 AX88772 discovery
 
 The [source audit](docs/research/ax88772-audit.md) compares 87 first-party
@@ -27,6 +31,20 @@ Run `weetoolz-check-49on94yk` built the agent report probe with
 `5fac23c9b64c6e600bd15f70e9cabde74b4100d275c4c81515b0f578708344a9`.
 The build reported unused network startup items. No physical run, emulator
 result, Wiiload report, bulk abort guarantee or supported adapter is claimed.
+
+## 2026-12-17 physical Wii raw IPC vector preparation
+
+A read-only /dev/es title-count probe ran on real Wii with the shared
+synchronous and asynchronous IOS vector preparation. The
+[live IPC evidence](docs/review/libipc-core.md#2026-12-17-physical-wii-read-only-vector-probe)
+records the scoped transport pass and the separate final report interruption.
+
+## 2026-12-16 physical Wii diagnostics
+
+The [hardware ledger](docs/wii-std-hardware-test-ledger.md) records 66/66
+std thread checks and 14/14 normal heartbeat checks. Only the heartbeat
+run confirmed a normal return to a responsive HBC browser. The
+[hardware queue](docs/wii-hardware-validation.md) starts with arena tests.
 
 ## 2026-12-16 xtask host test fixes
 

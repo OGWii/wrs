@@ -2,6 +2,9 @@ use crate::probe_support::ProbeLogger;
 use ogc_usb as usb;
 
 pub(crate) fn run(log: &mut ProbeLogger) {
+    log.enable_page_reports();
+    log.enable_activity_indicator();
+    log.report_step("Inspect VEN host");
     log.section("AX88772 V5 discovery only");
     let mut entries = [usb::UsbDeviceEntry::default(); 32];
     // This standalone probe has no other task starting or stopping USB.
@@ -10,17 +13,20 @@ pub(crate) fn run(log: &mut ProbeLogger) {
         inspect(log, &entries, result);
         return;
     }
+    log.report_step("Initialize VEN");
     let rc = usb::initialize_vendor();
     log.note_i32("VEN init", rc);
     if rc != usb::USB_OK {
         log.record("VEN initialization", false);
         return;
     }
+    log.report_step("Read vendor list");
     let snapshot = usb::cached_v5_vendor_list_if_detected(&mut entries);
     log.record("VEN detected", snapshot.is_some());
     if let Some(result) = snapshot {
         inspect(log, &entries, result);
     }
+    log.report_step("Stop VEN");
     let mut rc = usb::deinitialize_vendor();
     for _ in 0..128 {
         if rc != ogc_ipc::IPC_EQUEUEFULL {
@@ -57,6 +63,7 @@ fn inspect(log: &mut ProbeLogger, entries: &[usb::UsbDeviceEntry], result: Resul
             log.record("V5 device ID", false);
             continue;
         }
+        log.report_step("Read candidate descriptors");
         match usb::descriptors(id) {
             Ok(mut d) => {
                 log.note_hex32("bcdDevice", d.bcd_device.into());
