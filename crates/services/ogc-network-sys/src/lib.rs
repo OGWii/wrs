@@ -1568,6 +1568,12 @@ mod wii_backend {
     }
 
     pub fn net_socket(domain: u32, type_: u32, protocol: u32) -> i32 {
+        if cfg!(gamecube)
+            && NET_IP_TOP_FD.load(Ordering::Acquire) < 0
+            && !matches!(type_, SOCK_RAW | SOCK_DGRAM | SOCK_STREAM)
+        {
+            return -ogc_sysbase::EINVAL;
+        }
         lwip::socket(domain as i32, type_ as i32, protocol as i32)
     }
 
