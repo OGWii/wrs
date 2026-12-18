@@ -148,11 +148,19 @@ pub unsafe fn header_decode(header: *mut MadHeader, stream_ptr: *mut MadStream) 
             }
         }
     });
-    if let Ok(decoded) = result {
-        unsafe { header.write(header_to_abi(decoded)) };
+    let stream = unsafe { &mut *stream_ptr };
+    stream::publish_header_cursor(&codec, stream);
+    match result {
+        Ok(decoded) => {
+            unsafe { header.write(header_to_abi(decoded)) };
+            0
+        }
+        Err(_) => {
+            // The C ABI reports the last error independently of a successful return.
+            stream.error = codec.error as i32;
+            -1
+        }
     }
-    unsafe { stream::publish_header_stream_fields(&codec, &mut *stream_ptr) };
-    if result.is_ok() { 0 } else { -1 }
 }
 
 /// Initialize a frame structure.
