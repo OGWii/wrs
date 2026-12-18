@@ -1,0 +1,11 @@
+[package]
+name = "pad-output-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ogc-input-sys = { path = "../../crates/services/ogc-input-sys", features = ["diagnostics"] }
+ogc-system = { path = "../../crates/core/ogc-system" }
+ogc-alloc = { path = "../../crates/core/ogc-alloc" }
+
+[workspace]

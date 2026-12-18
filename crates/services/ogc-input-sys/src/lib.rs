@@ -1206,10 +1206,70 @@ pub fn pad_debug_make_status(chan: i32, data: [u32; 2]) -> PadStatus {
     status
 }
 
+// SAFETY: output is one writable, aligned, backed status slot.
+unsafe fn write_empty_pad_status(output: *mut PadStatus, err: i32) {
+    // C's empty branches clear the complete record, including trailing padding.
+    unsafe {
+        output.write_bytes(0, 1);
+        core::ptr::addr_of_mut!((*output).err).write(err as i8);
+    }
+}
+
+// SAFETY: output is one writable, aligned, backed status slot disjoint from decoded.
+unsafe fn write_decoded_pad_status(output: *mut PadStatus, decoded: &PadStatus) {
+    // The initialized fields occupy bytes 0..11; C leaves trailing padding untouched.
+    const FIELD_BYTES: usize = core::mem::offset_of!(PadStatus, err) + 1;
+    const _: () = assert!(FIELD_BYTES == 11 && core::mem::size_of::<PadStatus>() == 12);
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            core::ptr::from_ref(decoded).cast::<u8>(),
+            output.cast::<u8>(),
+            FIELD_BYTES,
+        );
+    }
+}
+
+// SAFETY: output is one writable, aligned, backed status slot.
+unsafe fn write_pad_report(output: *mut PadStatus, mut decoded: PadStatus) -> bool {
+    if (decoded.button & 0x2000) != 0 {
+        unsafe { write_empty_pad_status(output, PAD_ERR_TRANSFER) };
+        true
+    } else {
+        decoded.err = PAD_ERR_NONE as i8;
+        decoded.button &= !0x80;
+        unsafe { write_decoded_pad_status(output, &decoded) };
+        false
+    }
+}
+
+/// Inert native report write proof; no SI initialization, requests or hardware reads.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn pad_diagnostic_output_projection() -> u32 {
+    #[repr(align(2))]
+    struct Backing([u8; core::mem::size_of::<PadStatus>()]);
+
+    let mut bytes = Backing([0x5a; core::mem::size_of::<PadStatus>()]);
+    let output = bytes.0.as_mut_ptr().cast::<PadStatus>();
+    let data = [0x0180_8190, 0x8375_3045];
+    let decoded = pad_debug_make_status(0, data);
+    // SAFETY: Initialized bytes back the complete aligned slot; named writes remain bounded.
+    let origin_requested = unsafe { write_pad_report(output, decoded) };
+    let decoded_ok =
+        !origin_requested && bytes.0 == [0x01, 0, 1, 16, 3, 0xf5, 0x30, 0x45, 0, 0, 0, 0x5a];
+    bytes.0.fill(0x5a);
+    let decoded = pad_debug_make_status(0, [data[0] | 0x2000_0000, data[1]]);
+    // SAFETY: Same writable output slot; the origin-request result is software only.
+    let origin_requested = unsafe { write_pad_report(output, decoded) };
+    let mut expected = [0; core::mem::size_of::<PadStatus>()];
+    expected[core::mem::offset_of!(PadStatus, err)] = PAD_ERR_TRANSFER as i8 as u8;
+    u32::from(decoded_ok) | (u32::from(origin_requested && bytes.0 == expected) << 1)
+}
+
 /// # Safety
 ///
 /// `status` must point to at least `PAD_CHANMAX` contiguous `PadStatus`
-/// values.
+/// writable, aligned records. The output need not be initialized.
 pub unsafe fn pad_read(status: *mut PadStatus) -> u32 {
     if status.is_null() {
         return 0;
@@ -1219,28 +1279,17 @@ pub unsafe fn pad_read(status: *mut PadStatus) -> u32 {
     let mut connected = 0;
     for chan in 0..4 {
         let mask = pad_enabled_mask(chan);
-        let slot = unsafe { &mut *status.add(chan) };
+        // SAFETY: All four aligned output slots are backed by the caller.
+        let slot = unsafe { status.add(chan) };
         if (state.pending_bits & mask) != 0 {
             pad_reset_inner(state, 0);
-            *slot = PadStatus {
-                err: PAD_ERR_NOT_READY as i8,
-                ..PadStatus::default()
-            };
+            unsafe { write_empty_pad_status(slot, PAD_ERR_NOT_READY) };
         } else if (state.resetting_bits & mask) != 0 || state.resetting_chan == chan as u32 {
-            *slot = PadStatus {
-                err: PAD_ERR_NOT_READY as i8,
-                ..PadStatus::default()
-            };
+            unsafe { write_empty_pad_status(slot, PAD_ERR_NOT_READY) };
         } else if (state.enable_bits & mask) == 0 {
-            *slot = PadStatus {
-                err: PAD_ERR_NO_CONTROLLER as i8,
-                ..PadStatus::default()
-            };
+            unsafe { write_empty_pad_status(slot, PAD_ERR_NO_CONTROLLER) };
         } else if si::is_chan_busy(chan as i32) != 0 {
-            *slot = PadStatus {
-                err: PAD_ERR_TRANSFER as i8,
-                ..PadStatus::default()
-            };
+            unsafe { write_empty_pad_status(slot, PAD_ERR_TRANSFER) };
         } else {
             let sistatus = si::get_status(chan as i32);
             if (sistatus & si::SI_ERROR_NO_RESPONSE) != 0 {
@@ -1255,23 +1304,22 @@ pub unsafe fn pad_read(status: *mut PadStatus) -> u32 {
                     0,
                 );
                 if (state.waiting_bits & mask) == 0 {
-                    *slot = PadStatus::default();
-                    slot.err = PAD_ERR_NONE as i8;
+                    unsafe { write_empty_pad_status(slot, PAD_ERR_NONE) };
                     if (state.checking_bits & mask) == 0 {
                         state.checking_bits |= mask;
                         let type_ = si::get_type_async(chan as i32, Some(pad_receivecheckcallback));
                         if type_ == si::SI_ERROR_UNKNOWN {
                             state.checking_bits &= !mask;
                             pad_disable(state, chan);
-                            slot.err = PAD_ERR_NO_CONTROLLER as i8;
+                            unsafe {
+                                core::ptr::addr_of_mut!((*slot).err)
+                                    .write(PAD_ERR_NO_CONTROLLER as i8)
+                            };
                         }
                     }
                 } else {
                     pad_disable(state, chan);
-                    *slot = PadStatus {
-                        err: PAD_ERR_NO_CONTROLLER as i8,
-                        ..PadStatus::default()
-                    };
+                    unsafe { write_empty_pad_status(slot, PAD_ERR_NO_CONTROLLER) };
                 }
             } else {
                 let type_ = si::get_type(chan as i32);
@@ -1280,17 +1328,13 @@ pub unsafe fn pad_read(status: *mut PadStatus) -> u32 {
                 }
                 let mut buf = [0u32; 2];
                 if si_get_response(chan as i32, &mut buf) == 0 || (buf[0] & 0x8000_0000) != 0 {
-                    *slot = PadStatus {
-                        err: PAD_ERR_TRANSFER as i8,
-                        ..PadStatus::default()
-                    };
+                    unsafe { write_empty_pad_status(slot, PAD_ERR_TRANSFER) };
                 } else {
-                    state.make_status.apply(chan, &buf, slot, &state.origin);
-                    if (slot.button & 0x0000_2000) != 0 {
-                        *slot = PadStatus {
-                            err: PAD_ERR_TRANSFER as i8,
-                            ..PadStatus::default()
-                        };
+                    let mut decoded = PadStatus::default();
+                    state
+                        .make_status
+                        .apply(chan, &buf, &mut decoded, &state.origin);
+                    if unsafe { write_pad_report(slot, decoded) } {
                         // C keeps this channel connected when SI cannot queue
                         // the origin read and reports a transfer error here.
                         let _ = unsafe {
@@ -1304,9 +1348,6 @@ pub unsafe fn pad_read(status: *mut PadStatus) -> u32 {
                                 0,
                             )
                         };
-                    } else {
-                        slot.err = PAD_ERR_NONE as i8;
-                        slot.button &= !0x80;
                     }
                 }
             }

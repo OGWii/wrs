@@ -236,3 +236,4 @@ ogc-runtime,src/driver.rs,write_blocks,pure,wiisd-probe,Production SD implementa
 ogc-runtime,src/driver.rs,flush,pure,wiisd-probe,Production SD implementation via SdBlockDevice
 ogc-std-runtime,src/lib.rs,__wii_std_initialize,compatibility-forwarder,wii-std-startup-probe,Observed through the normal Wii std entry path
 ogc-std-runtime,src/lib.rs,initialize,compatibility-forwarder,wii-std-startup-probe,Observed through the normal Wii std entry path
+ogc-input-sys,src/lib.rs,pad_diagnostic_output_projection,pure,pad-output-probe,Feature-only raw named-field layout and inert report witness; not controller or physical SI evidence

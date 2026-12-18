@@ -38,3 +38,4 @@ video-probe,probes/ogc-system-probe/src/video_probe.rs,video_probe
 wii-std-startup-probe,probes/lwp-probe/src/std_thread_lifecycle.rs,wii_std_thread_probe
 loader-formats-probe,probes/ogc-system-probe/src/loader_formats_probe.rs,loader_formats_probe
 lwbt-name-probe,probes/lwbt-name-probe/src/main.rs,
+pad-output-probe,probes/pad-output-probe/src/main.rs,
