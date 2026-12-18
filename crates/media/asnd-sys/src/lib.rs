@@ -19,6 +19,9 @@ use ogc_audio_sys as audio;
 use ogc_cache::dc_flush_range;
 use ogc_lwp_driver::{TICKS_PER_SECOND, now_ticks};
 
+mod voice_queue;
+use voice_queue::{VOICE_SETLOOP, VOICE_UPDATE, VOICE_UPDATEADD, VoiceQueueSlot, voice_active};
+
 pub const ASND_LIB: i32 = 0x100;
 pub const SND_LIB: i32 = ASND_LIB + 2;
 
@@ -96,11 +99,8 @@ const SND_BUFFERSIZE: u32 = 4096;
 const SAMPLES_PER_TICK: u32 = SND_BUFFERSIZE / 4;
 const SYS_BASE_UNCACHED: u32 = 0xC000_0000;
 
-const VOICE_UPDATEADD: i32 = 1 << 12;
-const VOICE_UPDATE: i32 = 1 << 11;
 const VOICE_VOLUPDATE: i32 = 1 << 10;
 const VOICE_PAUSE: i32 = 1 << 9;
-const VOICE_SETLOOP: i32 = 1 << 8;
 
 static ASND_INITED: AtomicBool = AtomicBool::new(false);
 static ASND_PAUSED: AtomicI32 = AtomicI32::new(1);
@@ -383,10 +383,6 @@ unsafe extern "C" fn owned_voice_callback(voice: i32) {
         let callback = unsafe { core::mem::transmute::<usize, fn(i32)>(callback) };
         callback(voice);
     }
-}
-
-fn voice_active(flags: i32) -> bool {
-    (flags >> 16) != 0
 }
 
 fn clear_voice(slot: usize) {
@@ -1167,34 +1163,24 @@ unsafe fn add_voice_inner(
     size_snd: i32,
     owner: Option<usize>,
 ) -> i32 {
-    unsafe {
-        let Some(slot) = voice_index(voice) else {
-            return SND_INVALID;
-        };
-        if !valid_voice_buffer(snd.cast_const(), size_snd) {
-            return SND_INVALID;
-        }
-        dc_flush_range(snd.cast_const(), size_snd as u32);
-        let _guard = ogc_sys::InterruptGuard::new();
-        let flags = VOICE_FLAGS[slot].load(Ordering::Acquire);
-        if owner.is_some_and(|id| VOICE_OWNER[slot].load(Ordering::Acquire) != id)
-            || (flags & (VOICE_UPDATE | VOICE_UPDATEADD)) != 0
-            || !voice_active(flags)
-        {
-            return SND_INVALID;
-        }
-        if VOICE_PTR_2[slot].load(Ordering::Acquire) != 0 {
-            return SND_BUSY;
-        }
-        let start = mem_virtual_to_physical(snd.cast_const()) as usize;
-        VOICE_PTR_2[slot].store(start, Ordering::Release);
-        VOICE_END_2[slot].store(start.wrapping_add(size_snd as usize), Ordering::Release);
-        VOICE_FLAGS[slot].store(
-            (flags & !VOICE_SETLOOP) | VOICE_UPDATEADD,
-            Ordering::Release,
-        );
-        SND_OK
+    let Some(slot) = voice_index(voice) else {
+        return SND_INVALID;
+    };
+    if !valid_voice_buffer(snd.cast_const(), size_snd) {
+        return SND_INVALID;
     }
+
+    let queue = VoiceQueueSlot {
+        flags: &VOICE_FLAGS[slot],
+        owner: &VOICE_OWNER[slot],
+        start: &VOICE_PTR_2[slot],
+        end: &VOICE_END_2[slot],
+    };
+    let start = mem_virtual_to_physical(snd.cast_const()) as usize;
+    // SAFETY: This raw API requires a valid cache-aligned range for the call.
+    queue.add(owner, start, size_snd as usize, || unsafe {
+        dc_flush_range(snd.cast_const(), size_snd as u32);
+    })
 }
 
 /// Starts a finite ASND voice while transferring ownership of its sample data.
