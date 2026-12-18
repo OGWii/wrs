@@ -2204,6 +2204,7 @@ pub unsafe fn stop_stream_at_end_async(block: *mut DvdCmdBlk, cb: DvdCbCallback)
     submit(
         Request {
             kind: RequestKind::StopStream,
+            priority: 1,
             block,
             ..Request::empty()
         },
