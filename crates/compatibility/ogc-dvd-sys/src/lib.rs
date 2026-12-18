@@ -2213,6 +2213,9 @@ pub unsafe fn stop_stream_at_end_async(block: *mut DvdCmdBlk, cb: DvdCbCallback)
 
 /// Stops streaming synchronously.
 ///
+/// The legacy return is `-1` even when the command reaches END. Use the
+/// command block status to distinguish completion from an error.
+///
 /// # Safety
 ///
 /// `block` must point to a valid, exclusively accessible `DvdCmdBlk` for the
@@ -2221,7 +2224,7 @@ pub unsafe fn stop_stream_at_end(block: *mut DvdCmdBlk) -> i32 {
     if unsafe { stop_stream_at_end_async(block, None) } == 0 {
         -1
     } else {
-        wait_block(block)
+        wait_block_with_result(block, |_| -1)
     }
 }
 
