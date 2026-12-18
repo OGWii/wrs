@@ -12,6 +12,10 @@ use ogc_lwp_driver::{TICKS_PER_SECOND, now_ticks};
 
 #[path = "bba_link.rs"]
 mod link;
+#[path = "bba_owner.rs"]
+pub(crate) mod owner;
+
+use owner::BbaOwner;
 
 const CHANNEL: i32 = exi::EXI_CHANNEL_0;
 const DEVICE: i32 = exi::EXI_DEVICE_2;
@@ -70,6 +74,7 @@ const BBA_RX_RING_BOTTOM: usize = (BBA_INIT_RRP as usize) << 8;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum BbaError {
+    AlreadyOwned,
     ExiLock,
     ExiTransfer,
     NotPresent,
@@ -79,8 +84,8 @@ pub(crate) enum BbaError {
     BufferTooSmall,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BbaDevice {
+    _owner: BbaOwner,
     revision: u8,
     device_id: u16,
     acstart: u8,
@@ -133,6 +138,7 @@ impl Drop for Selection {
 impl BbaDevice {
     pub(crate) fn initialize() -> Result<Self, BbaError> {
         let mut device = Self {
+            _owner: BbaOwner::acquire().ok_or(BbaError::AlreadyOwned)?,
             revision: 0,
             device_id: 0xd107,
             acstart: 0x4e,
