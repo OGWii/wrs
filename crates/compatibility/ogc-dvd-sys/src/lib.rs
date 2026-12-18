@@ -1187,6 +1187,10 @@ fn recover_bs_read(
     }
 }
 
+fn is_native_seek(kind: RequestKind) -> bool {
+    kind == RequestKind::Seek && is_gamecube()
+}
+
 unsafe fn complete(request: Request, state: i32, result: i32, transferred: u32) {
     let mutex = unsafe { QUEUE_MUTEX };
     let cond = unsafe { QUEUE_COND };
@@ -1198,8 +1202,12 @@ unsafe fn complete(request: Request, state: i32, result: i32, transferred: u32) 
     unsafe {
         if !request.block.is_null() {
             (*request.block).state = state;
-            (*request.block).currtxsize = transferred;
-            (*request.block).txdsize = transferred;
+            // The native C seek command transfers no payload and leaves these
+            // caller-initialized fields unchanged on successful completion.
+            if !(state == DVD_STATE_END && result == DVD_ERROR_OK && is_native_seek(request.kind)) {
+                (*request.block).currtxsize = transferred;
+                (*request.block).txdsize = transferred;
+            }
         }
         DRIVE_STATUS.store(state, Ordering::Release);
         if ACTIVE == request.block {
@@ -1617,28 +1625,32 @@ fn submit(mut request: Request, callback: DvdCbCallback) -> i32 {
         return 0;
     }
     request.callback = callback;
+    let native_seek = is_native_seek(request.kind);
+    let reject = |block: *mut DvdCmdBlk, state| unsafe {
+        (*block).state = state;
+        // Other commands already cleared progress before entering the queue.
+        if native_seek {
+            (*block).currtxsize = 0;
+            (*block).txdsize = 0;
+        }
+        0
+    };
     unsafe {
         auto_invalidate_for_command(request.block);
-        if !request.block.is_null() {
-            (*request.block).state = DVD_STATE_BUSY;
+        (*request.block).state = DVD_STATE_BUSY;
+        if !native_seek {
             (*request.block).currtxsize = 0;
             (*request.block).txdsize = 0;
-            (*request.block).cb = callback;
         }
+        (*request.block).cb = callback;
         let mutex = QUEUE_MUTEX;
         let cond = QUEUE_COND;
         if lwp::mutex_lock(mutex) != lwp::LWP_SUCCESSFUL {
-            if !request.block.is_null() {
-                (*request.block).state = DVD_STATE_FATAL_ERROR;
-            }
-            return 0;
+            return reject(request.block, DVD_STATE_FATAL_ERROR);
         }
         if QUEUE_LEN >= MAX_USER_REQUESTS {
             let _ = lwp::mutex_unlock(mutex);
-            if !request.block.is_null() {
-                (*request.block).state = DVD_STATE_RETRY;
-            }
-            return 0;
+            return reject(request.block, DVD_STATE_RETRY);
         }
         let mut insertion = QUEUE_LEN;
         while insertion > 0 {
@@ -1660,6 +1672,13 @@ fn submit(mut request: Request, callback: DvdCbCallback) -> i32 {
 }
 
 fn wait_block(block: *mut DvdCmdBlk) -> i32 {
+    wait_block_with_result(block, |block| unsafe { (*block).txdsize as i32 })
+}
+
+fn wait_block_with_result(
+    block: *mut DvdCmdBlk,
+    success: impl FnOnce(*const DvdCmdBlk) -> i32,
+) -> i32 {
     if block.is_null() || !ensure_worker() {
         return -1;
     }
@@ -1679,7 +1698,7 @@ fn wait_block(block: *mut DvdCmdBlk) -> i32 {
             }
         }
         let result = if (*block).state == DVD_STATE_END {
-            (*block).txdsize as i32
+            success(block)
         } else {
             -1
         };
@@ -2147,6 +2166,8 @@ pub unsafe fn read_prio(
 pub unsafe fn seek_prio(block: *mut DvdCmdBlk, offset: i64, prio: i32) -> i32 {
     if unsafe { seek_abs_async_prio(block, offset, None, prio) } == 0 {
         -1
+    } else if is_gamecube() {
+        wait_block_with_result(block, |_| 0)
     } else {
         wait_block(block).min(0)
     }
