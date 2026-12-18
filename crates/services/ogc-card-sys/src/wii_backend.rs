@@ -24,7 +24,12 @@ use super::*;
 const EXI_SELECT_MASK: u32 = 0x0405;
 const EXI_STATUS_UNLOCKED: u8 = 0x40;
 
-const ASYNC_QUEUE_CAPACITY: usize = 16;
+#[path = "async_ring.rs"]
+mod async_ring;
+use async_ring::{AsyncRing, STORAGE_CAPACITY};
+#[path = "status_transaction.rs"]
+mod status_transaction;
+use status_transaction::{Lease, StatusBus, StatusError};
 const ASYNC_WORKER_STACK_SIZE: usize = 16 * 1024;
 const ASYNC_WORKER_PRIORITY: u8 = 105;
 const MAX_CARD_SECTOR_SIZE: usize = 0x40000;
@@ -179,6 +184,7 @@ struct AsyncRequest {
     encoding: u32,
     generation: u32,
     result_token: u32,
+    waiting_for_status_owner: bool,
 }
 
 impl AsyncRequest {
@@ -211,6 +217,7 @@ impl AsyncRequest {
             encoding: 0,
             generation: 0,
             result_token: 0,
+            waiting_for_status_owner: false,
         }
     }
 }
@@ -238,10 +245,7 @@ static mut WRITE_SCRATCH: [SectorScratch; 2] = [
     SectorScratch([0; MAX_CARD_SECTOR_SIZE]),
     SectorScratch([0; MAX_CARD_SECTOR_SIZE]),
 ];
-static mut ASYNC_QUEUE: [AsyncRequest; ASYNC_QUEUE_CAPACITY] =
-    [AsyncRequest::empty(); ASYNC_QUEUE_CAPACITY];
-static mut ASYNC_HEAD: usize = 0;
-static mut ASYNC_LEN: usize = 0;
+static mut ASYNC_QUEUE: AsyncRing<AsyncRequest> = AsyncRing::new(AsyncRequest::empty());
 
 fn encode_callback(callback: CardCallback) -> usize {
     callback.map_or(0, |callback| callback as *const () as usize)
@@ -263,29 +267,22 @@ fn cancel_queued_for_slot(chn: i32) {
     if !ASYNC_READY.load(Ordering::Acquire) {
         return;
     }
-    let mut cancelled = [AsyncRequest::empty(); ASYNC_QUEUE_CAPACITY];
+    let mut cancelled = [AsyncRequest::empty(); STORAGE_CAPACITY];
     let mut cancelled_len = 0usize;
     unsafe {
         let mutex = ASYNC_MUTEX;
         if lwp::mutex_lock(mutex) != lwp::LWP_SUCCESSFUL {
             return;
         }
-        let mut retained = [AsyncRequest::empty(); ASYNC_QUEUE_CAPACITY];
-        let mut retained_len = 0usize;
-        for index in 0..ASYNC_LEN {
-            let request = ASYNC_QUEUE[(ASYNC_HEAD + index) % ASYNC_QUEUE_CAPACITY];
+        (&mut *core::ptr::addr_of_mut!(ASYNC_QUEUE)).remove_if(AsyncRequest::empty(), |request| {
             if request.chn == chn && request.kind != AsyncKind::Mount {
                 cancelled[cancelled_len] = request;
                 cancelled_len += 1;
+                true
             } else {
-                retained[retained_len] = request;
-                retained_len += 1;
+                false
             }
-        }
-        ASYNC_QUEUE = [AsyncRequest::empty(); ASYNC_QUEUE_CAPACITY];
-        ASYNC_HEAD = 0;
-        ASYNC_LEN = retained_len;
-        ASYNC_QUEUE[..retained_len].copy_from_slice(&retained[..retained_len]);
+        });
         let _ = lwp::mutex_unlock(mutex);
     }
     for request in cancelled.into_iter().take(cancelled_len) {
@@ -320,12 +317,21 @@ fn poll_detach() {
     check_detach_slot(1);
 }
 
-fn execute_async(mut request: AsyncRequest) {
+fn execute_async(mut request: AsyncRequest) -> Option<AsyncRequest> {
     let stale = slot_index(request.chn).is_some_and(|slot| {
         let _interrupts = ogc_sys::InterruptGuard::new();
         SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed) != request.result_token
             || request.generation != current_generation(slot) as u32
     });
+    if stale
+        && request.waiting_for_status_owner
+        && ogc_exi::get_state(request.chn) as u32 & ogc_exi::EXI_FLAG_LOCKED != 0
+        && !ASYNC_STOP.load(Ordering::Acquire)
+    {
+        // A real competing owner is still on the bus. Keep the obsolete
+        // Mount pending until release, without running its body.
+        return Some(request);
+    }
     let result = if stale {
         CARD_ERROR_CANCELED
     } else {
@@ -358,6 +364,10 @@ fn execute_async(mut request: AsyncRequest) {
             AsyncKind::None => CARD_ERROR_FATAL_ERROR,
         }
     };
+    if request.kind == AsyncKind::Mount && result == CARD_ERROR_BUSY {
+        request.waiting_for_status_owner = true;
+        return Some(request);
+    }
     let committed = finish_async_result(request, result);
     let callback_result = if !committed && request.kind == AsyncKind::Mount {
         CARD_ERROR_NOCARD
@@ -365,6 +375,36 @@ fn execute_async(mut request: AsyncRequest) {
         result
     };
     finish_callback(request.chn, callback_result, request.callback);
+    None
+}
+
+fn defer_status_mount(request: AsyncRequest) {
+    // The worker must not block waiting for slot A's owner while slot B
+    // has ordinary work. Put the request behind other work and yield.
+    let result = unsafe {
+        let mutex = ASYNC_MUTEX;
+        if lwp::mutex_lock(mutex) != lwp::LWP_SUCCESSFUL {
+            CARD_ERROR_FATAL_ERROR
+        } else {
+            let result = if ASYNC_STOP.load(Ordering::Acquire) {
+                CARD_ERROR_CANCELED
+            } else {
+                (&mut *core::ptr::addr_of_mut!(ASYNC_QUEUE)).return_retry(request);
+                let retry = lwp::TimeSpec {
+                    tv_sec: 0,
+                    tv_nsec: 1_000_000,
+                };
+                let _ = lwp::cond_timed_wait(ASYNC_COND, mutex, &retry);
+                CARD_ERROR_READY
+            };
+            let _ = lwp::mutex_unlock(mutex);
+            result
+        }
+    };
+    if result != CARD_ERROR_READY {
+        let _ = finish_async_result(request, result);
+        finish_callback(request.chn, result, request.callback);
+    }
 }
 
 unsafe extern "C" fn async_worker(_arg: *mut c_void) -> *mut c_void {
@@ -377,29 +417,24 @@ unsafe extern "C" fn async_worker(_arg: *mut c_void) -> *mut c_void {
             let mutex = ASYNC_MUTEX;
             let cond = ASYNC_COND;
             let _ = lwp::mutex_lock(mutex);
-            while ASYNC_LEN == 0 && !ASYNC_STOP.load(Ordering::Acquire) {
+            let queue = core::ptr::addr_of_mut!(ASYNC_QUEUE);
+            while (*queue).is_empty() && !ASYNC_STOP.load(Ordering::Acquire) {
                 let wait = lwp::cond_timed_wait(cond, mutex, &timeout);
                 if wait != lwp::LWP_SUCCESSFUL {
                     break;
                 }
             }
-            if ASYNC_LEN == 0 && ASYNC_STOP.load(Ordering::Acquire) {
+            if (*queue).is_empty() && ASYNC_STOP.load(Ordering::Acquire) {
                 let _ = lwp::mutex_unlock(mutex);
                 return core::ptr::null_mut();
             }
-            let request = if ASYNC_LEN == 0 {
-                AsyncRequest::empty()
-            } else {
-                let request = ASYNC_QUEUE[ASYNC_HEAD];
-                ASYNC_QUEUE[ASYNC_HEAD] = AsyncRequest::empty();
-                ASYNC_HEAD = (ASYNC_HEAD + 1) % ASYNC_QUEUE_CAPACITY;
-                ASYNC_LEN -= 1;
-                request
-            };
+            let request = (*queue).pop(AsyncRequest::empty());
             let _ = lwp::mutex_unlock(mutex);
             poll_detach();
-            if request.kind != AsyncKind::None {
-                execute_async(request);
+            if let Some(request) = request
+                && let Some(request) = execute_async(request)
+            {
+                defer_status_mount(request);
             }
         }
     }
@@ -448,7 +483,8 @@ fn submit_async(mut request: AsyncRequest) -> i32 {
         if lwp::mutex_lock(mutex) != lwp::LWP_SUCCESSFUL {
             return CARD_ERROR_FATAL_ERROR;
         }
-        if ASYNC_LEN == ASYNC_QUEUE_CAPACITY {
+        let queue = &mut *core::ptr::addr_of_mut!(ASYNC_QUEUE);
+        if !queue.can_admit() {
             let _ = lwp::mutex_unlock(mutex);
             return CARD_ERROR_BUSY;
         }
@@ -464,9 +500,7 @@ fn submit_async(mut request: AsyncRequest) -> i32 {
                 }
             }
         }
-        let tail = (ASYNC_HEAD + ASYNC_LEN) % ASYNC_QUEUE_CAPACITY;
-        ASYNC_QUEUE[tail] = request;
-        ASYNC_LEN += 1;
+        queue.push_admitted(request);
         let _ = lwp::cond_signal(cond);
         let _ = lwp::mutex_unlock(mutex);
     }
@@ -1663,21 +1697,53 @@ fn exi_get_id(chn: i32) -> Option<u32> {
     if ok { Some(id) } else { None }
 }
 
-fn read_status(chn: i32) -> Option<u8> {
-    if !chan_valid(chn) || !lock_channel(chn) {
-        return None;
+struct MemoryCardStatusBus {
+    channel: i32,
+    wait: bool,
+}
+
+impl StatusBus for MemoryCardStatusBus {
+    fn acquire(&mut self) -> Lease {
+        let acquired = if self.wait {
+            // The shared synchronous primitive only waits in thread context.
+            ogc_exi::lock_sync(self.channel, EXI_DEVICE_0)
+        } else {
+            // SAFETY: No notification survives the mount or worker lifetime.
+            unsafe { ogc_exi::lock(self.channel, EXI_DEVICE_0, None) }
+        };
+        if acquired != 0 {
+            Lease::Acquired
+        } else if ogc_exi::bounded_exchange_needs_recovery(self.channel) {
+            // A stuck transfer is not a live owner that will notify/release.
+            Lease::Recovery
+        } else {
+            Lease::Contended
+        }
     }
-    if !select_raw(chn, EXI_DEVICE_0, EXI_SPEED16MHZ) {
-        unlock_channel(chn);
-        return None;
+
+    fn select(&mut self) -> bool {
+        ogc_exi::select(self.channel, EXI_DEVICE_0, EXI_SPEED16MHZ) != 0
     }
-    let mut cmd = [0x83u8, 0x00];
-    let mut status = 0u8;
-    let ok = imm_raw(chn, cmd.as_mut_ptr().cast(), cmd.len() as u32, EXI_WRITE)
-        && imm_raw(chn, (&mut status as *mut u8).cast(), 1, EXI_READ);
-    let _ = deselect_raw(chn);
-    unlock_channel(chn);
-    if ok { Some(status) } else { None }
+
+    fn send_status_command(&mut self) -> bool {
+        // SAFETY: The transaction has the shared ownership and selection.
+        unsafe { ogc_exi::immediate_word_bounded(self.channel, 0x8300_0000, 2, EXI_WRITE) }
+            .is_some()
+    }
+
+    fn receive_status(&mut self) -> Option<u8> {
+        // SAFETY: The transaction still has the shared ownership and selection.
+        unsafe { ogc_exi::immediate_word_bounded(self.channel, 0, 1, EXI_READ) }
+            .map(|word| (word >> 24) as u8)
+    }
+
+    fn deselect(&mut self) -> bool {
+        ogc_exi::deselect(self.channel) != 0
+    }
+
+    fn release(&mut self) -> bool {
+        ogc_exi::unlock(self.channel) != 0
+    }
 }
 
 fn clear_status(chn: i32) -> bool {
@@ -1858,7 +1924,14 @@ fn mount_inner(
         return mount_result(CARD_ERROR_NOCARD);
     }
 
-    let status = read_status(chn).unwrap_or(0);
+    let status = match status_transaction::read_status(MemoryCardStatusBus {
+        channel: chn,
+        wait: result_token.is_none(),
+    }) {
+        Ok(status) => status,
+        Err(StatusError::Busy) => return CARD_ERROR_BUSY,
+        Err(StatusError::Transport) => return mount_result(CARD_ERROR_NOCARD),
+    };
     if (status & EXI_STATUS_UNLOCKED) == 0 {
         return mount_result(CARD_ERROR_UNLOCKED);
     }
@@ -3824,7 +3897,7 @@ pub fn get_serial_no(chn: i32, serial1: *mut u32, serial2: *mut u32) -> i32 {
 }
 
 pub fn shutdown() -> i32 {
-    let mut cancelled = [AsyncRequest::empty(); ASYNC_QUEUE_CAPACITY];
+    let mut cancelled = [AsyncRequest::empty(); STORAGE_CAPACITY];
     let mut cancelled_len = 0usize;
     let mut result = CARD_ERROR_READY;
 
@@ -3834,11 +3907,9 @@ pub fn shutdown() -> i32 {
             let cond = ASYNC_COND;
             let thread = ASYNC_THREAD;
             if lwp::mutex_lock(mutex) == lwp::LWP_SUCCESSFUL {
-                while ASYNC_LEN != 0 {
-                    cancelled[cancelled_len] = ASYNC_QUEUE[ASYNC_HEAD];
-                    ASYNC_QUEUE[ASYNC_HEAD] = AsyncRequest::empty();
-                    ASYNC_HEAD = (ASYNC_HEAD + 1) % ASYNC_QUEUE_CAPACITY;
-                    ASYNC_LEN -= 1;
+                let queue = &mut *core::ptr::addr_of_mut!(ASYNC_QUEUE);
+                while let Some(request) = queue.pop(AsyncRequest::empty()) {
+                    cancelled[cancelled_len] = request;
                     cancelled_len += 1;
                 }
                 ASYNC_STOP.store(true, Ordering::Release);
@@ -3867,9 +3938,7 @@ pub fn shutdown() -> i32 {
             ASYNC_MUTEX = lwp::LWP_MUTEX_NULL;
             ASYNC_COND = lwp::LWP_COND_NULL;
             ASYNC_THREAD = lwp::LWP_THREAD_NULL;
-            ASYNC_QUEUE = [AsyncRequest::empty(); ASYNC_QUEUE_CAPACITY];
-            ASYNC_HEAD = 0;
-            ASYNC_LEN = 0;
+            ASYNC_QUEUE = AsyncRing::new(AsyncRequest::empty());
             ASYNC_READY.store(false, Ordering::Release);
         }
     }

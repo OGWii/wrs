@@ -56,3 +56,32 @@ protection or a failure of the already-ready path. Next: qualify normal
 mount/completion for a supported card that begins in that state, with a
 read-only fixture and an already-ready control. No hardware result is
 claimed here.
+
+## Ordinary CARD status arbitration on a shared EXI channel
+
+Pinned C revision `635e9e02878dbdc11a5077089e973df33a93fea5`. A
+competing ordinary EXI-A owner must defer CARD-A without preventing
+independently owned CARD-B from completing. Rust now acquires the
+existing shared channel for the mount status transaction. Synchronous
+mount uses the exception-aware wait; the async worker keeps accepted
+ownership, requeues on true contention and leaves its other slot
+eligible. The extra worker-only ring slot does not raise the public
+admission limit. A quarantined transfer is not another caller's lock.
+The bounded status exchange attempts valid cleanup on failure without
+operating on someone else's lease; a received status is not the same
+as a failed read.
+
+**Intentional C bug correction:** stock C clears the channel lock before
+the deferred unlock callback, then advances a fresh CARD mount past the
+stage that acquires ownership. Its next selection can fail even for an
+ordinary ready card, returning NOCARD. The pinned C observer confirmed
+READY and unlocked state in the notification chain and successfully
+mounted the same unchanged card when unheld. Rust legitimately
+acquires the EXI status lease and continues the ordinary successful
+mount after release. Actual two-card and synchronous witnesses,
+bounded inert status-failure/cleanup checks, absent-card, and
+owner-replacement/shutdown regressions run in both PowerPC modes.
+This does not accept physically locked media, promise exact scheduling
+latency, or qualify all raw ID/clear-status/data/DMA ownership,
+quarantined hardware faults, in-flight workarea lifetime or physical
+hardware.
