@@ -41,6 +41,10 @@ pub use workspace_probe::{
 };
 
 #[cfg(feature = "workspace-probe-hooks")]
+#[doc(hidden)]
+pub use runtime::{ThreadRetirement as LegacyRetirementProbe, join_legacy_retirement_probe};
+
+#[cfg(feature = "workspace-probe-hooks")]
 pub use runtime::swap_workspace_allocator_for_probe;
 
 pub use arch::LwpContext;

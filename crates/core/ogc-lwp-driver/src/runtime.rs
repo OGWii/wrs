@@ -2867,7 +2867,7 @@ fn set_thread_priority_inner(thread: LwpThread, priority: u32, dispatch: bool) {
 /// # Safety
 /// A non-null `value` must be writable for one pointer for the duration of the call.
 pub unsafe fn join_thread(thread: LwpThread, value: *mut *mut c_void) -> i32 {
-    match join_thread_inner(thread, false) {
+    match join_thread_inner(thread, false).and_then(ThreadRetirement::completion_result) {
         Ok(result) => {
             if !value.is_null() {
                 // SAFETY: The caller supplies a writable result pointer.
@@ -2887,10 +2887,41 @@ pub unsafe fn join_thread(thread: LwpThread, value: *mut *mut c_void) -> i32 {
 /// join/detach. This consumes ownership. Invalid sentinels return an error.
 pub unsafe fn join_thread_checked(thread: LwpThread) -> Result<*mut c_void, ThreadError> {
     current_thread_checked()?;
-    join_thread_inner(thread, true)
+    join_thread_inner(thread, true)?.completion_result()
 }
 
-fn join_thread_inner(thread: LwpThread, std_owned: bool) -> Result<*mut c_void, ThreadError> {
+// A retirement value can be constructed only after the finished slot and any
+// driver-owned stack have been released. It is not a producer or DMA fence.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ThreadRetirement {
+    Clean(*mut c_void),
+    CleanupFailed,
+}
+
+impl ThreadRetirement {
+    fn completion_result(self) -> Result<*mut c_void, ThreadError> {
+        match self {
+            Self::Clean(value) => Ok(value),
+            Self::CleanupFailed => Err(ThreadError::TlsCleanup),
+        }
+    }
+}
+
+#[cfg(feature = "workspace-probe-hooks")]
+#[doc(hidden)]
+/// Inspect the actual retirement boundary with a legacy-owned probe thread.
+///
+/// # Safety
+/// A non-null thread must be exclusively owned from legacy creation. No other
+/// code may join or detach it. Do not reuse the raw value after a receipt.
+pub unsafe fn join_legacy_retirement_probe(
+    thread: LwpThread,
+) -> Result<ThreadRetirement, ThreadError> {
+    current_thread_checked()?;
+    join_thread_inner(thread, false)
+}
+
+fn join_thread_inner(thread: LwpThread, std_owned: bool) -> Result<ThreadRetirement, ThreadError> {
     ensure_initialized();
     let Some(index) = thread_index(thread) else {
         return Err(ThreadError::InvalidThread);
@@ -2935,10 +2966,11 @@ fn join_thread_inner(thread: LwpThread, std_owned: bool) -> Result<*mut c_void, 
         let finished = take_finished_thread_locked(index);
         arch::restore_interrupts(irq2);
         release_finished_stack(&finished);
-        if finished.cleanup_failed {
-            return Err(ThreadError::TlsCleanup);
-        }
-        Ok(finished.result)
+        Ok(if finished.cleanup_failed {
+            ThreadRetirement::CleanupFailed
+        } else {
+            ThreadRetirement::Clean(finished.result)
+        })
     }
 }
 
