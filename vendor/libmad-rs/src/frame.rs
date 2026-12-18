@@ -227,6 +227,17 @@ fn detect_free_bitrate(stream: &Stream, header: &Header, from: usize) -> Option<
     None
 }
 pub fn decode_header(stream: &mut Stream) -> Result<Header, Error> {
+    decode_header_with_prefix(stream, |_| {})
+}
+
+/// Decode one header and report the parsed prefix if the frame's advertised
+/// extent and guard bytes are not yet available. An undersized buffer before
+/// header parsing does not report a prefix; the prefix on this terminal error
+/// is not marked ready for payload decoding.
+pub fn decode_header_with_prefix(
+    stream: &mut Stream,
+    publish_prefix: impl FnOnce(Header),
+) -> Result<Header, Error> {
     let end = stream.buffer.len();
     let mut pos = stream.next_frame;
     if !stream.buffer_set {
@@ -407,6 +418,7 @@ pub fn decode_header(stream: &mut Stream) -> Result<Header, Error> {
             stream.next_frame = stream.this_frame;
             stream.error = Error::BufferLength;
             stream.sync = false;
+            publish_prefix(h);
             return Err(stream.error);
         }
         stream.next_frame = stream.this_frame + frame_len;
