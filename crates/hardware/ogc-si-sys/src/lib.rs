@@ -1756,12 +1756,15 @@ pub fn init() {
         write(15, read(15) & !0x8000_0000);
         let _ = irq::request(IRQ_PI_SI, Some(si_irq_handler), core::ptr::null_mut());
         irq::unmask(1 << IRQ_PI_SI);
-        for chan in 0..4 {
-            let type_ = get_type(chan);
-            if type_ != SI_ERROR_BUSY {
-                SI_TYPE[chan as usize] = type_;
-            }
-        }
+        prime_initial_types(get_type);
+    }
+}
+
+fn prime_initial_types(mut query: impl FnMut(i32) -> u32) {
+    for chan in 0..4 {
+        // The return can be the old cached type while the probe owns BUSY.
+        // Let GetType's own transition publish the cache, as C does.
+        let _ = query(chan);
     }
 }
 
@@ -2593,6 +2596,73 @@ pub fn si_diagnostic_type_clock() -> u32 {
         state() == (previous.1, previous.2) && unsafe { SI_POLL } == previous.0,
     ]
     .into_iter()
+    .enumerate()
+    .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
+}
+
+/// Cold startup cache ownership witness with inert admission; no SI registers,
+/// timers, callbacks or actual startup are invoked.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn si_diagnostic_initial_type_owners() -> u32 {
+    use core::cell::Cell;
+
+    let _irq = ogc_sys::InterruptGuard::new();
+    let saved = unsafe {
+        if SI_ALIVE || SI_BUSY_CHAN != -1 || (SI_QUEUED).into_iter().any(|p| p.chan != -1) {
+            return 0;
+        }
+        (SI_POLL, SI_TYPE, SI_TYPE_TIME)
+    };
+    let run = |age, admission| {
+        unsafe {
+            SI_POLL = 0;
+            SI_TYPE = [SI_ERROR_NO_RESPONSE; 4];
+            SI_TYPE_TIME = [0; 4];
+        }
+        let counts = Cell::new([0_u32; 4]);
+        let correct_delay = Cell::new(true);
+        let probe = |chan: i32, delay| {
+            correct_delay.set(correct_delay.get() && delay == 65);
+            let mut updated = counts.get();
+            updated[chan as usize] += 1;
+            counts.set(updated);
+            if updated[chan as usize] == 1 {
+                admission
+            } else {
+                // The observer refuses a later attempt, including when the
+                // sole owner from the first accepted attempt remains live.
+                0
+            }
+        };
+        prime_initial_types(|chan| get_type_clocked(chan, || age, probe));
+        let prime = unsafe { SI_TYPE == [SI_ERROR_BUSY; 4] && SI_TYPE_TIME == [age; 4] }
+            && counts.get() == [1; 4];
+        let next = get_type_clocked(0, || age + 1, probe);
+        let subsequent = next == SI_ERROR_BUSY
+            && unsafe { SI_TYPE == [SI_ERROR_BUSY; 4] }
+            && counts.get() == [1; 4]
+            && correct_delay.get();
+        [prime, subsequent]
+    };
+    let threshold = si_millisecs_to_ticks(75);
+    let young_refused = run(threshold, 0);
+    let young_accepted = run(threshold, 1);
+    let mature_refused = run(threshold + 1, 0);
+    let mature_accepted = run(threshold + 1, 1);
+    unsafe { (SI_POLL, SI_TYPE, SI_TYPE_TIME) = saved };
+    [
+        young_refused,
+        young_accepted,
+        mature_refused,
+        mature_accepted,
+        [
+            unsafe { (SI_POLL, SI_TYPE, SI_TYPE_TIME) == saved },
+            matches!(threshold, 3_037_500 | 4_556_250),
+        ],
+    ]
+    .into_iter()
+    .flatten()
     .enumerate()
     .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
 }
