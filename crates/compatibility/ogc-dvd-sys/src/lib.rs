@@ -2150,6 +2150,10 @@ pub unsafe fn read_prio(
     offset: i64,
     prio: i32,
 ) -> i32 {
+    // Match C's synchronous admission check before preparing a command block.
+    if !(0..MAX_OFFSET).contains(&offset) {
+        return -1;
+    }
     if unsafe { read_abs_async_prio(block, buf, len, offset, None, prio) } == 0 {
         -1
     } else {
@@ -2164,6 +2168,10 @@ pub unsafe fn read_prio(
 /// `block` must point to a valid, exclusively accessible `DvdCmdBlk` for the
 /// duration of the call.
 pub unsafe fn seek_prio(block: *mut DvdCmdBlk, offset: i64, prio: i32) -> i32 {
+    // The synchronous C seek API, unlike read, excludes byte zero.
+    if !(1..MAX_OFFSET).contains(&offset) {
+        return -1;
+    }
     if unsafe { seek_abs_async_prio(block, offset, None, prio) } == 0 {
         -1
     } else if is_gamecube() {
