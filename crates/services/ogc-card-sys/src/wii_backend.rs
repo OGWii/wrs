@@ -178,6 +178,7 @@ struct AsyncRequest {
     attr: u8,
     encoding: u32,
     generation: u32,
+    result_token: u32,
 }
 
 impl AsyncRequest {
@@ -209,6 +210,7 @@ impl AsyncRequest {
             attr: 0,
             encoding: 0,
             generation: 0,
+            result_token: 0,
         }
     }
 }
@@ -224,6 +226,10 @@ static ASYNC_STARTING: AtomicBool = AtomicBool::new(false);
 static ASYNC_STOP: AtomicBool = AtomicBool::new(false);
 static SLOT_DETACH_CALLBACK: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static SLOT_GENERATION: [AtomicU32; 2] = [const { AtomicU32::new(1) }; 2];
+// Odd values reserve the result latch. Each claim/release advances its
+// token, so an old completion cannot publish into a newer reservation.
+static SLOT_RESULT_TOKEN: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+static SLOT_RESULT_GENERATION: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static mut ASYNC_MUTEX: lwp::Mutex = lwp::LWP_MUTEX_NULL;
 static mut ASYNC_COND: lwp::CondVar = lwp::LWP_COND_NULL;
 static mut ASYNC_THREAD: lwp::LwpThread = lwp::LWP_THREAD_NULL;
@@ -315,14 +321,21 @@ fn poll_detach() {
 }
 
 fn execute_async(mut request: AsyncRequest) {
-    let result = if request.kind != AsyncKind::Mount
-        && slot_index(request.chn)
-            .is_some_and(|slot| request.generation != current_generation(slot) as u32)
-    {
+    let stale = slot_index(request.chn).is_some_and(|slot| {
+        let _interrupts = ogc_sys::InterruptGuard::new();
+        SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed) != request.result_token
+            || request.generation != current_generation(slot) as u32
+    });
+    let result = if stale {
         CARD_ERROR_CANCELED
     } else {
         match request.kind {
-            AsyncKind::Mount => mount_inner(request.chn, request.workarea, request.detach_cb),
+            AsyncKind::Mount => mount_inner(
+                request.chn,
+                request.workarea,
+                request.detach_cb,
+                Some(request.result_token),
+            ),
             AsyncKind::Read => read(request.file, request.buffer, request.len, request.offset),
             AsyncKind::Write => write(request.file, request.buffer, request.len, request.offset),
             AsyncKind::Create => create(
@@ -345,8 +358,13 @@ fn execute_async(mut request: AsyncRequest) {
             AsyncKind::None => CARD_ERROR_FATAL_ERROR,
         }
     };
-    record_operation_result(request.chn, result);
-    finish_callback(request.chn, result, request.callback);
+    let committed = finish_async_result(request, result);
+    let callback_result = if !committed && request.kind == AsyncKind::Mount {
+        CARD_ERROR_NOCARD
+    } else {
+        result
+    };
+    finish_callback(request.chn, callback_result, request.callback);
 }
 
 unsafe extern "C" fn async_worker(_arg: *mut c_void) -> *mut c_void {
@@ -424,27 +442,31 @@ fn submit_async(mut request: AsyncRequest) -> i32 {
     if !ensure_async_worker() {
         return CARD_ERROR_FATAL_ERROR;
     }
-    if let Some(slot) = slot_index(request.chn) {
-        request.generation = current_generation(slot) as u32;
-    }
     unsafe {
         let mutex = ASYNC_MUTEX;
         let cond = ASYNC_COND;
         if lwp::mutex_lock(mutex) != lwp::LWP_SUCCESSFUL {
             return CARD_ERROR_FATAL_ERROR;
         }
-        if channel_busy(request.chn) {
-            let _ = lwp::mutex_unlock(mutex);
-            return CARD_ERROR_BUSY;
-        }
         if ASYNC_LEN == ASYNC_QUEUE_CAPACITY {
             let _ = lwp::mutex_unlock(mutex);
             return CARD_ERROR_BUSY;
         }
+        if let Some(slot) = slot_index(request.chn) {
+            match claim_card_result(slot, false) {
+                Ok((token, generation)) => {
+                    request.result_token = token;
+                    request.generation = generation;
+                }
+                Err(result) => {
+                    let _ = lwp::mutex_unlock(mutex);
+                    return result;
+                }
+            }
+        }
         let tail = (ASYNC_HEAD + ASYNC_LEN) % ASYNC_QUEUE_CAPACITY;
         ASYNC_QUEUE[tail] = request;
         ASYNC_LEN += 1;
-        mark_operation_busy(request.chn);
         let _ = lwp::cond_signal(cond);
         let _ = lwp::mutex_unlock(mutex);
     }
@@ -641,21 +663,85 @@ fn set_error(slot: usize, err: i32) {
     SLOT_ERROR[slot].store(err, Ordering::Release);
 }
 
-fn record_operation_result(chn: i32, result: i32) {
-    if let Some(slot) = slot_index(chn) {
-        // Match __card_putcntrlblock: an unattached card keeps its prior result unless busy.
-        if SLOT_PRESENT[slot].load(Ordering::Acquire)
-            || SLOT_ERROR[slot].load(Ordering::Acquire) == CARD_ERROR_BUSY
-        {
-            set_error(slot, result);
-        }
+// Call with external interrupts disabled, alongside any mount-state change.
+fn abandon_card_result(slot: usize) {
+    let token = SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed);
+    SLOT_RESULT_TOKEN[slot].store(token.wrapping_add(token & 1), Ordering::Release);
+}
+
+// The mount generation also invalidates owners on external CARD detach.
+fn slot_result(slot: usize, epoch: u32, generation: u32) -> i32 {
+    if epoch & 1 != 0 && SLOT_RESULT_GENERATION[slot].load(Ordering::Relaxed) == generation {
+        CARD_ERROR_BUSY
+    } else {
+        SLOT_ERROR[slot].load(Ordering::Acquire)
     }
 }
 
-fn mark_operation_busy(chn: i32) {
-    if let Some(slot) = slot_index(chn) {
-        set_error(slot, CARD_ERROR_BUSY);
+fn claim_card_result(slot: usize, require_mounted: bool) -> Result<(u32, u32), i32> {
+    let _interrupts = ogc_sys::InterruptGuard::new();
+    let epoch = SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed);
+    let generation = current_generation(slot) as u32;
+    let busy = slot_result(slot, epoch, generation) == CARD_ERROR_BUSY;
+    if require_mounted && !mounted_ok(slot) {
+        // A cached card whose first mount is pending may already be
+        // attached in C. Do not touch any geometry or workarea while busy.
+        return Err(if busy && SLOT_PRESENT[slot].load(Ordering::Acquire) {
+            CARD_ERROR_BUSY
+        } else {
+            CARD_ERROR_NOCARD
+        });
     }
+    if busy {
+        return Err(CARD_ERROR_BUSY);
+    }
+    let token = epoch.wrapping_add(1 + (epoch & 1));
+    SLOT_RESULT_GENERATION[slot].store(generation, Ordering::Relaxed);
+    SLOT_RESULT_TOKEN[slot].store(token, Ordering::Release);
+    set_error(slot, CARD_ERROR_BUSY);
+    Ok((token, generation))
+}
+
+fn finish_card_result(slot: usize, token: u32, result: Option<i32>) {
+    if token & 1 != 0 && SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed) == token {
+        if let Some(result) = result {
+            set_error(slot, result);
+        }
+        SLOT_RESULT_TOKEN[slot].store(token.wrapping_add(1), Ordering::Release);
+    }
+}
+
+fn finish_async_result(request: AsyncRequest, result: i32) -> bool {
+    let Some(slot) = slot_index(request.chn) else {
+        return false;
+    };
+    let _interrupts = ogc_sys::InterruptGuard::new();
+    // Preserve the old completion rule; detached callers without a pending
+    // result keep their last error, even when an old callback still runs.
+    // Mount advances the slot generation on success before publication.
+    // Only its still-matching reservation can commit into that generation.
+    let expected_generation = request.generation.wrapping_add(u32::from(
+        request.kind == AsyncKind::Mount && result == CARD_ERROR_READY,
+    ));
+    let current = expected_generation == current_generation(slot) as u32
+        && request.result_token == SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed);
+    let publish = current
+        && (SLOT_PRESENT[slot].load(Ordering::Acquire)
+            || SLOT_ERROR[slot].load(Ordering::Acquire) == CARD_ERROR_BUSY);
+    finish_card_result(slot, request.result_token, publish.then_some(result));
+    current
+}
+
+fn with_card_query(slot: usize, query: impl FnOnce() -> i32) -> i32 {
+    let (token, generation) = match claim_card_result(slot, true) {
+        Ok(claim) => claim,
+        Err(result) => return result,
+    };
+    let result = query();
+    let _interrupts = ogc_sys::InterruptGuard::new();
+    let current = current_generation(slot) as u32 == generation && mounted_ok(slot);
+    finish_card_result(slot, token, current.then_some(result));
+    result
 }
 
 fn channel_busy(chn: i32) -> bool {
@@ -1614,6 +1700,8 @@ pub fn init() -> i32 {
         return CARD_ERROR_FATAL_ERROR;
     }
     for slot in 0..2 {
+        let _interrupts = ogc_sys::InterruptGuard::new();
+        abandon_card_result(slot);
         SLOT_PRESENT[slot].store(false, Ordering::Release);
         SLOT_MOUNTED[slot].store(false, Ordering::Release);
         SLOT_WORKAREA[slot].store(0, Ordering::Release);
@@ -1680,39 +1768,41 @@ pub fn get_error_code(chn: i32) -> i32 {
     let Some(slot) = slot_index(chn) else {
         return CARD_ERROR_NOCARD;
     };
-    SLOT_ERROR[slot].load(Ordering::Acquire)
+    let _interrupts = ogc_sys::InterruptGuard::new();
+    let epoch = SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed);
+    slot_result(slot, epoch, current_generation(slot) as u32)
+}
+
+unsafe fn get_geometry(chn: i32, output: *mut u32, geometry: &[AtomicU32; 2]) -> i32 {
+    let Some(slot) = slot_index(chn) else {
+        return CARD_ERROR_NOCARD;
+    };
+    if !SLOT_PRESENT[slot].load(Ordering::Acquire) {
+        return CARD_ERROR_NOCARD;
+    }
+    // Preserve Rust's validation of a null output for an attached card.
+    if output.is_null() {
+        return if mounted_ok(slot) {
+            CARD_ERROR_FATAL_ERROR
+        } else {
+            CARD_ERROR_NOCARD
+        };
+    }
+    with_card_query(slot, || {
+        // SAFETY: The caller supplies a writable output, checked non-null above.
+        unsafe { *output = geometry[slot].load(Ordering::Acquire) };
+        CARD_ERROR_READY
+    })
 }
 
 pub unsafe fn get_sector_size(chn: i32, sector_size: *mut u32) -> i32 {
-    unsafe {
-        let Some(slot) = slot_index(chn) else {
-            return CARD_ERROR_NOCARD;
-        };
-        if !SLOT_PRESENT[slot].load(Ordering::Acquire) {
-            return CARD_ERROR_NOCARD;
-        }
-        if sector_size.is_null() {
-            return CARD_ERROR_FATAL_ERROR;
-        }
-        *sector_size = SLOT_SECTOR_SIZE[slot].load(Ordering::Acquire);
-        CARD_ERROR_READY
-    }
+    // SAFETY: The caller supplies a valid output pointer if non-null.
+    unsafe { get_geometry(chn, sector_size, &SLOT_SECTOR_SIZE) }
 }
 
 pub unsafe fn get_block_count(chn: i32, block_count: *mut u32) -> i32 {
-    unsafe {
-        let Some(slot) = slot_index(chn) else {
-            return CARD_ERROR_NOCARD;
-        };
-        if !SLOT_PRESENT[slot].load(Ordering::Acquire) {
-            return CARD_ERROR_NOCARD;
-        }
-        if block_count.is_null() {
-            return CARD_ERROR_FATAL_ERROR;
-        }
-        *block_count = SLOT_BLOCK_COUNT[slot].load(Ordering::Acquire);
-        CARD_ERROR_READY
-    }
+    // SAFETY: The caller supplies a valid output pointer if non-null.
+    unsafe { get_geometry(chn, block_count, &SLOT_BLOCK_COUNT) }
 }
 
 pub unsafe fn get_free_blocks(chn: i32, freeblocks: *mut u16) -> i32 {
@@ -1737,56 +1827,61 @@ pub unsafe fn get_free_blocks(chn: i32, freeblocks: *mut u16) -> i32 {
     }
 }
 
-fn mount_inner(chn: i32, workarea_ptr: *mut c_void, detach_cb: CardCallback) -> i32 {
+fn mount_inner(
+    chn: i32,
+    workarea_ptr: *mut c_void,
+    detach_cb: CardCallback,
+    result_token: Option<u32>,
+) -> i32 {
     if workarea_ptr.is_null() {
         return CARD_ERROR_NOCARD;
     }
     let Some(slot) = slot_index(chn) else {
         return CARD_ERROR_FATAL_ERROR;
     };
+    // An async worker publishes through its reserved result at completion.
+    // Keep the existing result publication at the synchronous mount path.
+    let mount_result = |result| {
+        if result_token.is_none() {
+            set_error(slot, result);
+        }
+        result
+    };
     if (workarea_ptr as usize) & 0x1f != 0 {
-        set_error(slot, CARD_ERROR_FATAL_ERROR);
-        return CARD_ERROR_FATAL_ERROR;
+        return mount_result(CARD_ERROR_FATAL_ERROR);
     }
     SLOT_WORKAREA[slot].store(workarea_ptr as usize, Ordering::Release);
     if !SLOT_PRESENT[slot].load(Ordering::Acquire) {
         let _ = unsafe { probe_ex(chn, core::ptr::null_mut(), core::ptr::null_mut()) };
     }
     if !SLOT_PRESENT[slot].load(Ordering::Acquire) {
-        set_error(slot, CARD_ERROR_NOCARD);
-        return CARD_ERROR_NOCARD;
+        return mount_result(CARD_ERROR_NOCARD);
     }
 
     let status = read_status(chn).unwrap_or(0);
     if (status & EXI_STATUS_UNLOCKED) == 0 {
-        set_error(slot, CARD_ERROR_UNLOCKED);
-        return CARD_ERROR_UNLOCKED;
+        return mount_result(CARD_ERROR_UNLOCKED);
     }
 
     let Some(base) = workarea(slot) else {
-        set_error(slot, CARD_ERROR_NOCARD);
-        return CARD_ERROR_NOCARD;
+        return mount_result(CARD_ERROR_NOCARD);
     };
     let sector_size = SLOT_SECTOR_SIZE[slot].load(Ordering::Acquire);
     if sector_size == 0 {
-        set_error(slot, CARD_ERROR_BROKEN);
-        return CARD_ERROR_BROKEN;
+        return mount_result(CARD_ERROR_BROKEN);
     }
     for idx in 0..5 {
         let dst = unsafe { base.add(idx * 8192) };
         let addr = (idx as u32).wrapping_mul(sector_size);
         if !read_range(chn, addr, dst, 8192) {
-            set_error(slot, CARD_ERROR_NOCARD);
-            return CARD_ERROR_NOCARD;
+            return mount_result(CARD_ERROR_NOCARD);
         }
     }
     if configure_metadata_copies(slot).is_err() {
-        set_error(slot, CARD_ERROR_BROKEN);
-        return CARD_ERROR_BROKEN;
+        return mount_result(CARD_ERROR_BROKEN);
     }
     let Some(fat) = current_fat(slot) else {
-        set_error(slot, CARD_ERROR_BROKEN);
-        return CARD_ERROR_BROKEN;
+        return mount_result(CARD_ERROR_BROKEN);
     };
     refresh_serials_from_header(slot);
     let mut freeblocks = 0u16;
@@ -1797,7 +1892,7 @@ fn mount_inner(chn: i32, workarea_ptr: *mut c_void, detach_cb: CardCallback) -> 
     }
     SLOT_FREE_BLOCKS[slot].store(freeblocks, Ordering::Release);
     SLOT_MOUNTED[slot].store(true, Ordering::Release);
-    set_error(slot, CARD_ERROR_READY);
+    mount_result(CARD_ERROR_READY);
     let _ = clear_status(chn);
     SLOT_DETACH_CALLBACK[slot].store(encode_callback(detach_cb), Ordering::Release);
     SLOT_GENERATION[slot].fetch_add(1, Ordering::AcqRel);
@@ -1827,18 +1922,28 @@ pub fn mount_async(
 }
 
 pub fn mount(chn: i32, workarea: *mut c_void, detach_cb: CardCallback) -> i32 {
-    mount_inner(chn, workarea, detach_cb)
+    mount_inner(chn, workarea, detach_cb, None)
 }
 
 pub fn unmount(chn: i32) -> i32 {
     let Some(slot) = slot_index(chn) else {
         return CARD_ERROR_NOCARD;
     };
-    SLOT_MOUNTED[slot].store(false, Ordering::Release);
+    let _interrupts = ogc_sys::InterruptGuard::new();
+    let epoch = SLOT_RESULT_TOKEN[slot].load(Ordering::Relaxed);
+    let was_busy = slot_result(slot, epoch, current_generation(slot) as u32) == CARD_ERROR_BUSY;
+    let was_mounted = SLOT_MOUNTED[slot].swap(false, Ordering::AcqRel);
+    abandon_card_result(slot);
     SLOT_WORKAREA[slot].store(0, Ordering::Release);
     SLOT_DETACH_CALLBACK[slot].store(0, Ordering::Release);
     SLOT_GENERATION[slot].fetch_add(1, Ordering::AcqRel);
-    set_error(slot, CARD_ERROR_READY);
+    // C reports READY from the unmount call, but an interrupted attached
+    // control block latches NOCARD. An idle detached slot changes neither.
+    if was_busy {
+        set_error(slot, CARD_ERROR_NOCARD);
+    } else if was_mounted {
+        set_error(slot, CARD_ERROR_READY);
+    }
     CARD_ERROR_READY
 }
 
@@ -1853,27 +1958,27 @@ pub fn open(chn: i32, filename: *const core::ffi::c_char, file: *mut CardFile) -
     if filename.is_null() {
         return CARD_ERROR_FATAL_ERROR;
     }
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
-    let Some(idx) = find_file_index(slot, filename) else {
-        return CARD_ERROR_NOFILE;
-    };
-    let Some(dir) = current_dir(slot) else {
-        return CARD_ERROR_BROKEN;
-    };
-    let entry = unsafe { (*dir).entries[idx] };
-    if !valid_file_block(entry.block, SLOT_BLOCK_COUNT[slot].load(Ordering::Acquire)) {
-        return CARD_ERROR_BROKEN;
-    }
-    unsafe {
-        (*file).chn = chn;
-        (*file).filenum = idx as i32;
-        (*file).offset = 0;
-        (*file).len = (entry.length as u32 * SLOT_SECTOR_SIZE[slot].load(Ordering::Acquire)) as i32;
-        (*file).iblock = entry.block;
-    }
-    CARD_ERROR_READY
+    with_card_query(slot, || {
+        let Some(idx) = find_file_index(slot, filename) else {
+            return CARD_ERROR_NOFILE;
+        };
+        let Some(dir) = current_dir(slot) else {
+            return CARD_ERROR_BROKEN;
+        };
+        let entry = unsafe { (*dir).entries[idx] };
+        if !valid_file_block(entry.block, SLOT_BLOCK_COUNT[slot].load(Ordering::Acquire)) {
+            return CARD_ERROR_BROKEN;
+        }
+        unsafe {
+            (*file).chn = chn;
+            (*file).filenum = idx as i32;
+            (*file).offset = 0;
+            (*file).len =
+                (entry.length as u32 * SLOT_SECTOR_SIZE[slot].load(Ordering::Acquire)) as i32;
+            (*file).iblock = entry.block;
+        }
+        CARD_ERROR_READY
+    })
 }
 
 pub fn open_entry(chn: i32, entry: *mut CardDir, file: *mut CardFile) -> i32 {
@@ -2051,33 +2156,32 @@ pub fn get_directory(chn: i32, dir_entries: *mut CardDir, count: *mut i32, showa
     if dir_entries.is_null() {
         return CARD_ERROR_FATAL_ERROR;
     }
-    if !mounted_ok(slot) {
-        return CARD_ERROR_NOCARD;
-    }
-    let mut written = 0usize;
-    let mut idx = 0usize;
-    while written < CARD_MAXFILES {
-        let Some(found) = find_directory_matching_index(slot, idx, showall) else {
-            break;
-        };
-        let output = unsafe { dir_entries.add(written) };
-        let Some(permissions) = fill_dir(slot, found, output) else {
-            break;
-        };
-        unsafe { (*output).permissions = permissions };
-        written += 1;
-        idx = found + 1;
-    }
-    if !count.is_null() {
-        unsafe {
-            *count = written as i32;
+    with_card_query(slot, || {
+        let mut written = 0usize;
+        let mut idx = 0usize;
+        while written < CARD_MAXFILES {
+            let Some(found) = find_directory_matching_index(slot, idx, showall) else {
+                break;
+            };
+            let output = unsafe { dir_entries.add(written) };
+            let Some(permissions) = fill_dir(slot, found, output) else {
+                break;
+            };
+            unsafe { (*output).permissions = permissions };
+            written += 1;
+            idx = found + 1;
         }
-    }
-    if written == 0 {
-        CARD_ERROR_NOFILE
-    } else {
-        CARD_ERROR_READY
-    }
+        if !count.is_null() {
+            unsafe {
+                *count = written as i32;
+            }
+        }
+        if written == 0 {
+            CARD_ERROR_NOFILE
+        } else {
+            CARD_ERROR_READY
+        }
+    })
 }
 
 pub fn get_status(chn: i32, fileno: i32, stats: *mut CardStat) -> i32 {
@@ -2838,10 +2942,18 @@ mod tests {
         );
         let previous_present =
             super::SLOT_PRESENT[0].swap(false, core::sync::atomic::Ordering::AcqRel);
-        super::mark_operation_busy(super::CARD_SLOTA);
+        let (token, generation) = super::claim_card_result(0, false).unwrap();
         assert_eq!(super::get_error_code(super::CARD_SLOTA), CARD_ERROR_BUSY);
-        assert!(super::channel_busy(super::CARD_SLOTA));
-        super::record_operation_result(super::CARD_SLOTA, CARD_ERROR_FATAL_ERROR);
+        assert_eq!(super::claim_card_result(0, false), Err(CARD_ERROR_BUSY));
+        super::finish_async_result(
+            super::AsyncRequest {
+                chn: super::CARD_SLOTA,
+                result_token: token,
+                generation,
+                ..super::AsyncRequest::empty()
+            },
+            CARD_ERROR_FATAL_ERROR,
+        );
         assert_eq!(
             super::get_error_code(super::CARD_SLOTA),
             CARD_ERROR_FATAL_ERROR
@@ -3766,7 +3878,7 @@ pub fn shutdown() -> i32 {
         // BUG FIX: A queued request marked its slot BUSY when it was accepted.
         // Shutdown cancels the request, so record the terminal result before
         // its callback to avoid leaving the slot permanently BUSY.
-        record_operation_result(request.chn, CARD_ERROR_CANCELED);
+        let _ = finish_async_result(request, CARD_ERROR_CANCELED);
         finish_callback(request.chn, CARD_ERROR_CANCELED, request.callback);
     }
     for slot in 0..2 {
