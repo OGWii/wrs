@@ -52,6 +52,8 @@ impl NetError {
         self.domain == 1 && matches!(self.code, -6 | -27)
     }
 }
+pub(super) const ENOTSOCK: i32 = 108;
+
 const IOS_ERRNO: &[i32] = &[
     0, 7,   // 1 E2BIG
     13,  // 2 EACCES
@@ -111,7 +113,9 @@ const IOS_ERRNO: &[i32] = &[
     128, // 56 ENOTCONN
     20,  // 57 ENOTDIR
     90,  // 58 ENOTEMPTY
-    108, // 59 ENOTSOCK
+    // The raw admission layer also uses this translated error.
+    ENOTSOCK, // 59 ENOTSOCK
+    // Remaining mapped IOS errors.
     134, // 60 ENOTSUP
     25,  // 61 ENOTTY
     6,   // 62 ENXIO

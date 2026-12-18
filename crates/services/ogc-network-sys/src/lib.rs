@@ -1548,6 +1548,9 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_ioctl(s: i32, cmd: u32, argp: *mut c_void) -> i32 {
+        if cfg!(gamecube) && NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
+            return -crate::socket_error::ENOTSOCK;
+        }
         let result = unsafe { lwip::ioctl(s, cmd as i64, argp) };
         if result >= 0
             && cmd == FIONBIO
