@@ -457,3 +457,135 @@ fn loss_during_submit_needs_positive_evidence() {
     s.apply(t, &[Retired, CacheDone]);
     assert!(s.close());
 }
+
+// The scheduler above permits arbitrary callback order. This separate layer
+// models a receive operation whose client may inspect data on callback entry.
+#[derive(Clone, Copy)]
+enum Route {
+    Direct,
+    Private,
+}
+
+struct Receive {
+    transfer: Transfer,
+    route: Route,
+    destination: [u8; 4],
+    delivered: Option<usize>,
+}
+
+impl Receive {
+    fn new(route: Route) -> Self {
+        let mut s = Session::new(1);
+        let t = s.reserve(0x81).unwrap();
+        Self {
+            transfer: s.slots[t.slot].unwrap(),
+            route,
+            destination: [99; 4],
+            delivered: None,
+        }
+    }
+
+    // Only a platform adapter with a proven mapping may supply these facts.
+    fn reply(&mut self, controller: bool, ios: bool) -> bool {
+        self.transfer.advance(Data(Reply))
+            && (!controller || self.transfer.advance(Retired))
+            && (!ios || self.transfer.advance(IosDone))
+    }
+
+    fn deliver(&mut self, result: i32, dma: &[u8]) -> bool {
+        let t = &mut self.transfer;
+        if !t.cache_done || !t.data.replied || t.data.callback != Callback::Pending {
+            return false;
+        }
+        let count = usize::try_from(result)
+            .ok()
+            .filter(|&n| n <= self.destination.len() && n <= dma.len());
+        if let (Route::Private, Some(n)) = (self.route, count) {
+            self.destination[..n].copy_from_slice(&dma[..n]);
+        }
+        // Direct reads expose a prefix of dma itself. Errors expose no slice.
+        self.delivered = count;
+        t.advance(Data(Enter))
+    }
+}
+
+#[test]
+fn reply_can_supply_multiple_facts_only_when_proven() {
+    for controller in [false, true] {
+        for ios in [false, true] {
+            let mut r = Receive::new(Route::Private);
+            assert!(r.reply(controller, ios));
+            assert!(!r.reply(true, true));
+            assert!(!r.deliver(2, &[1, 2]));
+            assert_eq!(r.transfer.advance(CacheDone), controller && ios);
+            assert_eq!(r.deliver(2, &[1, 2]), controller && ios);
+            assert!(!r.transfer.can_reclaim_transfer());
+            if controller && ios {
+                assert!(r.transfer.advance(Data(Exit)));
+                // Inline callback finished before the submitter returned.
+                assert!(!r.transfer.can_reclaim_transfer());
+                assert!(r.transfer.advance(Data(Accept)));
+                assert!(r.transfer.can_reclaim_transfer());
+            } else {
+                assert_eq!(r.destination, [99; 4]);
+            }
+        }
+    }
+}
+
+#[test]
+fn data_validity_does_not_control_lifetime() {
+    for route in [Route::Direct, Route::Private] {
+        for (rc, expected) in [
+            (-7022, None),
+            (-1, None),
+            (0, Some(0)),
+            (2, Some(2)),
+            (4, Some(4)),
+            (5, None),
+            (i32::MAX, None),
+        ] {
+            let mut r = Receive::new(route);
+            assert!(r.transfer.advance(Data(Accept)));
+            assert!(r.reply(true, true));
+            assert!(r.transfer.advance(CacheDone));
+            assert!(r.deliver(rc, &[1, 2, 3, 4]));
+            assert_eq!(r.delivered, expected);
+            assert!(!r.deliver(4, &[0; 4]));
+            match (route, rc) {
+                (Route::Private, 2) => assert_eq!(r.destination, [1, 2, 99, 99]),
+                (Route::Private, 4) => assert_eq!(r.destination, [1, 2, 3, 4]),
+                _ => assert_eq!(r.destination, [99; 4]),
+            }
+            assert!(!r.transfer.can_reclaim_transfer());
+            assert!(r.transfer.advance(Data(Exit)));
+            assert!(r.transfer.can_reclaim_transfer());
+        }
+    }
+}
+
+#[test]
+fn exhausted_pool_cannot_recycle_uncertain_storage() {
+    let mut s = Session::new(3);
+    let a = s.reserve(0x81).unwrap();
+    let b = s.reserve(0x82).unwrap();
+    s.apply(a, &[Data(Uncertain)]);
+    s.apply(b, &[Data(Accept), Data(Reply), Data(Enter)]);
+    assert!(s.reserve(0x83).is_none());
+    s.quarantine();
+    assert!(!s.close());
+    s.apply(a, &[Data(Reject)]);
+    assert!(s.can_reuse_slot(a));
+    assert!(s.reserve(0x83).is_none());
+    s.apply(b, &[Retired, IosDone, CacheDone]);
+    assert!(!s.close());
+    s.apply(b, &[Data(Exit)]);
+    assert!(s.close());
+    let mut next = Session::new(4);
+    let current = next.reserve(0x81).unwrap();
+    assert!(!next.event(a, Data(Reply)));
+    assert!(!next.event(b, Data(Exit)));
+    next.apply(current, &[Data(Reject)]);
+    next.serial = u64::MAX;
+    assert!(next.reserve(0x81).is_none());
+}
