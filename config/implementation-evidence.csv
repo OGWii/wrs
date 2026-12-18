@@ -1724,7 +1724,7 @@ asnd-sys,src/lib.rs,stop,682,hardware,hardware-probe,probes/ogc-system-probe/src
 asnd-sys,src/lib.rs,stop_voice,1256,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,test_pointer,1337,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,voice,625,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
-mad-sys,src/imp/decoder.rs,decoder_message,244,pure,host-test,crates/media/mad-sys/src/imp/decoder.rs,decoder_message_reports_unsupported_without_modifying_data
+mad-sys,src/imp/decoder.rs,decoder_message,252,pure,host-test,crates/media/mad-sys/src/imp/decoder.rs,decoder_message_reports_unsupported_without_modifying_data
 modplay-capi,src/lib.rs,alloc_sfx_channels_state,1753,pure,hardware-probe,probes/ogc-system-probe/src/modplay_probe.rs,probe_modplay_state_apis
 modplay-capi,src/lib.rs,get_effect_op_value,2246,pure,hardware-probe,probes/ogc-system-probe/src/modplay_probe.rs,probe_modplay_state_apis
 modplay-capi,src/lib.rs,get_effect_value,2241,pure,hardware-probe,probes/ogc-system-probe/src/modplay_probe.rs,probe_modplay_state_apis

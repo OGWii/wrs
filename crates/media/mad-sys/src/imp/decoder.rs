@@ -170,7 +170,15 @@ impl libmad_rs::decoder::driver::SyncDriver for DecoderDriver {
         let Some(input) = (unsafe { (*self.decoder).input_func }) else {
             return Flow::Stop;
         };
-        flow_from_abi(unsafe { input((*self.decoder).cb_data, &mut (*self.sync).stream) })
+        let flow =
+            flow_from_abi(unsafe { input((*self.decoder).cb_data, &mut (*self.sync).stream) });
+        // C input IGNORE reaches the loop's refill condition. Other callback
+        // stages and the typed driver do not have this ABI-specific policy.
+        if flow == Flow::Ignore && !self.needs_input() {
+            Flow::Break
+        } else {
+            flow
+        }
     }
 
     fn header(&mut self) -> Result<Flow, i32> {
@@ -413,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn input_ignore_retries_with_non_buffer_error() {
+    fn input_ignore_reports_failure_without_buffer_length_error() {
         let mut context = IgnoreInputContext {
             calls: 0,
             initial_error: MAD_ERROR_NONE,
@@ -429,10 +437,12 @@ mod tests {
                 (&mut context as *mut IgnoreInputContext).cast(),
                 callbacks,
             );
-            assert_eq!(decoder_run(&mut decoder, MAD_DECODER_MODE_SYNC), 0);
+            // Pinned C cold INPUT IGNORE reaches the non-BUFLEN exit.
+            assert_eq!(decoder_run(&mut decoder, MAD_DECODER_MODE_SYNC), -1);
+            assert!(decoder.sync.is_null());
+            assert_eq!(decoder_finish(&mut decoder), 0);
         }
-        assert_eq!(context.calls, 2);
-        assert!(decoder.sync.is_null());
+        assert_eq!(context.calls, 1);
     }
 
     #[test]
