@@ -247,3 +247,4 @@ wpad-sys,src/discard_probe.rs,dolphin_wpad_null_discard_probe,pure,pad-output-pr
 ogc-lwp-driver,src/runtime.rs,join_legacy_retirement_probe,scheduler,,Opt-in unpublished legacy worker diagnostic only; external exact replay records do not establish producer IRQ or DMA quiescence
 ogc-si-sys,src/lib.rs,si_diagnostic_type_clock,pure,pad-output-probe,Opt-in deterministic type-cache publication and phase witness; no hardware or SI transfers
 ogc-si-sys,src/lib.rs,si_diagnostic_initial_type_owners,pure,pad-output-probe,Opt-in bounded startup-loop type owner and refusal witness; no live initializer or SI bus activity
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_led_owner_probe,pure,system-probe,Opt-in Wii native LED requested-state witness with inert one-byte report observer; no USB transport or physical proof

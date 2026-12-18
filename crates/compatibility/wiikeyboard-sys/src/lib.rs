@@ -1112,28 +1112,69 @@ fn powerpc_reset_scan_state() {
 }
 
 #[cfg(target_arch = "powerpc")]
-fn powerpc_set_leds(leds: u8) -> i32 {
-    unsafe {
-        let kbd = powerpc_keyboard();
-        if !kbd.connected || kbd.fd < 0 {
-            return -1;
-        }
-        let mut report = UsbKeyboardByte([leds]);
-        let rc = usb::write_ctrl_msg(
-            kbd.fd,
+#[derive(Clone, Copy)]
+enum LedChange {
+    Replace(u8),
+    Set { mask: u8, on: bool },
+    Toggle(u8),
+}
+
+#[cfg(target_arch = "powerpc")]
+struct LedReport {
+    fd: i32,
+    interface: u8,
+    bits: u8,
+}
+
+#[cfg(target_arch = "powerpc")]
+fn prepare_led_report(kbd: &mut UsbKeyboardDevice, change: LedChange) -> Option<LedReport> {
+    if !kbd.connected || kbd.fd < 0 {
+        return None;
+    }
+    let bits = match change {
+        LedChange::Replace(bits) => bits,
+        LedChange::Set { mask, on: true } => kbd.leds | mask,
+        LedChange::Set { mask, on: false } => kbd.leds & !mask,
+        LedChange::Toggle(mask) => kbd.leds ^ mask,
+    };
+    // C tracks the desired bits, not the last acknowledged report. Keep the
+    // requested state even if the following USB operation returns an error.
+    kbd.leds = bits;
+    Some(LedReport {
+        fd: kbd.fd,
+        interface: kbd.interface,
+        bits,
+    })
+}
+
+#[cfg(target_arch = "powerpc")]
+fn send_led_report(
+    request: Option<LedReport>,
+    submit: impl FnOnce(i32, u8, &mut UsbKeyboardByte) -> i32,
+) -> i32 {
+    let Some(request) = request else { return -1 };
+    let mut report = UsbKeyboardByte([request.bits]);
+    if submit(request.fd, request.interface, &mut report) < 0 {
+        -2
+    } else {
+        1
+    }
+}
+
+#[cfg(target_arch = "powerpc")]
+fn powerpc_set_leds(change: LedChange) -> i32 {
+    let request = unsafe { prepare_led_report(powerpc_keyboard(), change) };
+    send_led_report(request, |fd, interface, report| unsafe {
+        usb::write_ctrl_msg(
+            fd,
             usb::USB_REQTYPE_INTERFACE_SET,
             usb::USB_REQ_SETREPORT,
             (usb::USB_REPTYPE_OUTPUT as u16) << 8,
-            kbd.interface as u16,
+            interface as u16,
             1,
             report.0.as_mut_ptr().cast::<c_void>(),
-        );
-        if rc < 0 {
-            return -2;
-        }
-        kbd.leds = leds;
-        1
-    }
+        )
+    })
 }
 
 #[cfg(target_arch = "powerpc")]
@@ -1333,10 +1374,10 @@ fn powerpc_find_keyboard() -> i32 {
         reset_scan_state();
         // Match libwiikeyboard: flash all lock LEDs for 200 ms before
         // publishing the connected event. LED transport errors are ignored.
-        let _ = powerpc_set_leds(0b111);
+        let _ = powerpc_set_leds(LedChange::Replace(0b111));
         LED_BITS.store(0b111, Ordering::Release);
         lwp::sleep_ticks(KBD_CONNECT_LED_FLASH_TICKS.max(1));
-        let _ = powerpc_set_leds(0);
+        let _ = powerpc_set_leds(LedChange::Replace(0));
         LED_BITS.store(0, Ordering::Release);
         push_connected_event();
         return 1;
@@ -1596,17 +1637,10 @@ pub fn set_led(led: i32, on: bool) -> i32 {
         if !(USBKEYBOARD_LEDNUM..=USBKEYBOARD_LEDSCROLL).contains(&led) {
             return -1;
         }
-        unsafe {
-            let kbd = powerpc_keyboard();
-            let mut leds = kbd.leds;
-            let mask = 1u8 << led;
-            if on {
-                leds |= mask;
-            } else {
-                leds &= !mask;
-            }
-            return powerpc_set_leds(leds);
-        }
+        return powerpc_set_leds(LedChange::Set {
+            mask: 1u8 << led,
+            on,
+        });
     }
     if !keyboard_host_compatibility_enabled() {
         return -1;
@@ -1619,11 +1653,7 @@ pub fn toggle_led(led: i32) -> i32 {
         if !(USBKEYBOARD_LEDNUM..=USBKEYBOARD_LEDSCROLL).contains(&led) {
             return -1;
         }
-        unsafe {
-            let kbd = powerpc_keyboard();
-            let leds = kbd.leds ^ (1u8 << led);
-            return powerpc_set_leds(leds);
-        }
+        return powerpc_set_leds(LedChange::Toggle(1u8 << led));
     }
     if !keyboard_host_compatibility_enabled() {
         return -1;
@@ -3565,4 +3595,76 @@ pub unsafe fn dolphin_nl_nodead_probe() -> (bool, u8, bool, bool, bool, bool) {
     KEYBOARD_LAYOUT.store(original, Ordering::Release);
     KEYBOARD_INITIALIZED.store(false, Ordering::Release);
     (selected, cells, mode, ctrl, caps, parent_dead)
+}
+
+/// Deterministic native LED command-state witness over a local device value.
+/// No keyboard lifecycle, USB request, or callback is started.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_led_owner_probe() -> u32 {
+    use core::cell::Cell;
+
+    let device = |leds| UsbKeyboardDevice {
+        connected: true,
+        fd: 11,
+        interface: 3,
+        leds,
+        ..UsbKeyboardDevice::new()
+    };
+    let set = |mask, on| LedChange::Set { mask, on };
+    let call = |kbd: &mut UsbKeyboardDevice, change, raw, expected| {
+        let seen = Cell::new(false);
+        let rc = send_led_report(prepare_led_report(kbd, change), |fd, interface, report| {
+            seen.set(
+                fd == 11
+                    && interface == 3
+                    && report.0 == [expected]
+                    && (report.0.as_ptr() as usize).is_multiple_of(32),
+            );
+            raw
+        });
+        rc == if raw < 0 { -2 } else { 1 } && seen.get() && kbd.leds == expected
+    };
+
+    let mut kbd = device(0);
+    let failed_set =
+        call(&mut kbd, set(2, true), -12, 2) && call(&mut kbd, LedChange::Toggle(2), 0, 0);
+    let mut kbd = device(1);
+    let failed_toggle = call(&mut kbd, LedChange::Toggle(2), -6, 3)
+        && call(&mut kbd, set(4, true), 1, 7)
+        && call(&mut kbd, set(1, false), 1, 6);
+    let mut kbd = device(2);
+    let failed_clear =
+        call(&mut kbd, set(2, false), -22, 0) && call(&mut kbd, LedChange::Toggle(2), 1, 2);
+    let failure_codes = [-1, -2, -6, -12, -22, i32::MIN].into_iter().all(|raw| {
+        let mut kbd = device(0);
+        call(&mut kbd, set(1, true), raw, 1) && call(&mut kbd, LedChange::Toggle(1), 0, 0)
+    });
+    let mut kbd = UsbKeyboardDevice::new();
+    let submitted = Cell::new(false);
+    let no_owner = send_led_report(prepare_led_report(&mut kbd, set(1, true)), |_, _, _| {
+        submitted.set(true);
+        0
+    }) == -1
+        && !submitted.get()
+        && kbd.leds == 0;
+    let mut kbd = device(0);
+    let flash = call(&mut kbd, LedChange::Replace(7), 1, 7)
+        && call(&mut kbd, LedChange::Replace(0), -2, 0)
+        && call(&mut kbd, LedChange::Toggle(2), 1, 2);
+    let mut reset = UsbKeyboardDevice::new();
+    let reset = reset.leds == 0 && prepare_led_report(&mut reset, LedChange::Toggle(1)).is_none();
+
+    [
+        failed_set,
+        failed_toggle,
+        failed_clear,
+        failure_codes,
+        no_owner,
+        flash,
+        reset,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
 }
