@@ -2089,9 +2089,10 @@ pub(crate) unsafe fn read_bd_addr(output: *mut BdAddr, cb: BteCallback) -> i32 {
         .ok_or(ERR_IF)
         .and_then(|host| map_error(host.read_bd_addr(&mut events)))
         .map(|address| unsafe {
-            *output = BdAddr {
-                addr: address.bytes,
-            }
+            // libogc's BTE result presents the controller address most-significant byte first.
+            let mut addr = address.bytes;
+            addr.reverse();
+            *output = BdAddr { addr };
         });
     complete(cb, result.map_or(ERR_IF, |_| ERR_OK))
 }
