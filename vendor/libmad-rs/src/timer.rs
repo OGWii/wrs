@@ -1,6 +1,7 @@
 //! Exact timer arithmetic based on libmad's `timer.c`.
 
 use alloc::{
+    format,
     string::{String, ToString},
     vec,
 };
@@ -124,8 +125,9 @@ impl Timer {
         }
     }
 
-    /// Format timer fields using the numeric C `printf` conversions used by
-    /// libmad's `mad_timer_string` (`%u`, `%lu`, optional width and zero pad).
+    /// Format timer fields using fixed C integer conversions: decimal, octal,
+    /// hexadecimal, optional flags, width and precision, and literal percent.
+    /// This does not accept arbitrary printf arguments.
     pub fn format(self, format: &str, units: Units, fracunits: Units, subparts: u64) -> String {
         let timer = self.abs();
         let mut seconds = timer.seconds.max(0) as u64;
@@ -203,23 +205,27 @@ fn format_values(template: &str, values: &[u64]) -> String {
         i += 1;
         let mut zero = false;
         let mut left = false;
+        let mut alternate = false;
+        let mut plus = false;
+        let mut space = false;
         while let Some(&flag) = bytes.get(i) {
             match flag {
                 b'0' => zero = true,
                 b'-' => left = true,
-                b'+' | b' ' => {}
+                b'#' => alternate = true,
+                b'+' => plus = true,
+                b' ' => space = true,
                 _ => break,
             }
             i += 1;
         }
-        let width_start = i;
-        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        let width = read_decimal(template, &mut i);
+        let precision = if bytes.get(i) == Some(&b'.') {
             i += 1;
-        }
-        let width = core::str::from_utf8(&bytes[width_start..i])
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(0);
+            Some(read_decimal(template, &mut i))
+        } else {
+            None
+        };
         if bytes.get(i) == Some(&b'l') {
             i += 1;
         }
@@ -228,26 +234,64 @@ fn format_values(template: &str, values: &[u64]) -> String {
             break;
         };
         i += 1;
-        if !matches!(spec, b'u' | b'd' | b'i') || arg >= values.len() {
+        if !matches!(spec, b'd' | b'i' | b'u' | b'o' | b'x' | b'X') || arg >= values.len() {
             out.push_str(&template[start..i]);
             continue;
         }
-        let digits = values[arg].to_string();
+        let value = values[arg];
         arg += 1;
-        let padding = width.saturating_sub(digits.len());
-        if left {
-            out.push_str(&digits);
-            for _ in 0..padding {
-                out.push(' ');
-            }
+        let digits = if value == 0 && precision == Some(0) {
+            String::new()
         } else {
-            for _ in 0..padding {
-                out.push(if zero { '0' } else { ' ' });
+            match spec {
+                b'o' => format!("{value:o}"),
+                b'x' => format!("{value:x}"),
+                b'X' => format!("{value:X}"),
+                _ => value.to_string(),
             }
-            out.push_str(&digits);
+        };
+        let prefix = match spec {
+            b'd' | b'i' if plus => "+",
+            b'd' | b'i' if space => " ",
+            b'x' if alternate && value != 0 => "0x",
+            b'X' if alternate && value != 0 => "0X",
+            _ => "",
+        };
+        let mut precision_zeroes = precision.unwrap_or(0).saturating_sub(digits.len());
+        if alternate && spec == b'o' && !digits.starts_with('0') {
+            precision_zeroes = precision_zeroes.max(1);
+        }
+        let padding = width
+            .saturating_sub(prefix.len())
+            .saturating_sub(digits.len())
+            .saturating_sub(precision_zeroes);
+        let width_zeroes = zero && !left && precision.is_none();
+        if !left && !width_zeroes {
+            out.extend(core::iter::repeat_n(' ', padding));
+        }
+        out.push_str(prefix);
+        if width_zeroes {
+            out.extend(core::iter::repeat_n('0', padding));
+        }
+        out.extend(core::iter::repeat_n('0', precision_zeroes));
+        out.push_str(&digits);
+        if left {
+            out.extend(core::iter::repeat_n(' ', padding));
         }
     }
     out
+}
+
+fn read_decimal(template: &str, cursor: &mut usize) -> usize {
+    let start = *cursor;
+    while template
+        .as_bytes()
+        .get(*cursor)
+        .is_some_and(u8::is_ascii_digit)
+    {
+        *cursor += 1;
+    }
+    template[start..*cursor].parse().unwrap_or(0)
 }
 
 fn drop_base(units: Units) -> Units {

@@ -317,3 +317,20 @@ codec and mad-sys stream/frame/synthesis paths match all 137 MPEG-1 frames
 Host codec 117/117 and target ABI compilation pass. Move to needs_re_review
 for the new production graph and remaining MPEG, ABI, malformed input and
 physical evidence. Do not infer full ABI or allocator parity from this test.
+
+## Fixed integer timer templates
+
+Pinned libogc C revision `635e9e02878dbdc11a5077089e973df33a93fea5`
+formats timer fields via `mad_timer_string`. The Rust ABI still delegates
+to the existing single vendor formatter. It now matches ordinary fixed
+integer rendering for the tested signed/unsigned decimal, octal and
+hexadecimal conversions, flags, field widths and numeric precisions.
+A pinned C oracle and the production Rust ABI agreed on all 46 selected
+byte strings; both exact PowerPC Dolphin modes also verified terminating
+NUL and unchanged buffer sentinels on those inputs. These are test cases,
+not 46 independently counted behaviors.
+
+General variadic formatting, unsupported conversions or invalid templates,
+all timer calculations, arbitrary ABI widths and physical execution remain
+outside this result. Existing unsafe pointer validity and output capacity
+requirements are unchanged.
