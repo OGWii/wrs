@@ -125,12 +125,12 @@ mod tests {
     fn directory_cache_keeps_neighbors_and_invalidates_only_the_written_sector() {
         let mut cache = SectorCache::<128>::default();
         let mut data = [0; 512];
-        let mut read = |out: &mut [u8]| {
+        let read = |out: &mut [u8]| {
             out.fill(17);
             Ok::<_, ()>(())
         };
         for sector in 0..66 {
-            cache.read(sector, &mut data, &mut read).unwrap();
+            cache.read(sector, &mut data, read).unwrap();
         }
         for sector in 0..66 {
             cache.read(sector, &mut data, |_| Err(())).unwrap();
@@ -139,7 +139,7 @@ mod tests {
         cache.invalidate(64);
         assert_eq!(cache.read(64, &mut data, |_| Err(())), Err(()));
         assert_eq!(cache.read(65, &mut data, |_| Err(())), Ok(()));
-        cache.read(128, &mut data, &mut read).unwrap();
+        cache.read(128, &mut data, read).unwrap();
         assert_eq!(cache.read(0, &mut data, |_| Err(())), Err(()));
         assert_eq!(cache.bytes.len(), MAX_CACHE_BYTES);
     }

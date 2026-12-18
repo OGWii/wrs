@@ -73,6 +73,27 @@ mod ipc_replacement_logic_tests;
 #[cfg(test)]
 #[path = "../../crates/services/ogc-network-sys/src/startup_ip.rs"]
 mod network_startup_tests;
+#[cfg(test)]
+#[path = "../../crates/services/ogc-network-sys/src/socket_error.rs"]
+mod socket_error;
+
+#[cfg(test)]
+#[test]
+fn network_startup_timeout_preserves_error_domain_through_ffi() {
+    use socket_error::NetError;
+
+    let timeout = network_startup_tests::startup_timeout_status();
+    let local = NetError::local(-timeout);
+    let ios = NetError::reply(Ok(-76)).unwrap_err();
+    let ipc = NetError::reply(Err(-76)).unwrap_err();
+    for (error, expected) in [(local, 116), (ios, 116), (ipc, 5)] {
+        assert_eq!(NetError::decode(error.encoded()), error);
+        assert_eq!(error.errno(), expected);
+        assert!(!error.retryable());
+    }
+    assert_ne!(local.encoded(), ios.encoded());
+    assert_ne!(ios.encoded(), ipc.encoded());
+}
 mod pad_logs;
 mod preflight;
 #[cfg(test)]
