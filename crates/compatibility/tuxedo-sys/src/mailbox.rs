@@ -61,6 +61,10 @@ impl<'a> KMailbox<'a> {
     /// ordinary context with interrupts initially enabled, a selected strictly
     /// higher-priority receiver can run before this call returns. Calls from a
     /// maskable interrupt or with interrupts already masked do not switch inline.
+    /// A send selects the waiting receiver with the highest effective priority.
+    /// At equal priority, it selects the receiver that entered that priority
+    /// first. A change moves a blocked receiver behind existing receivers at
+    /// the new priority.
     #[must_use = "false means the mailbox was full and the word was not enqueued"]
     pub fn try_send(&self, message: usize) -> bool {
         let irq = IrqMask::enter();
@@ -112,7 +116,7 @@ impl<'a> KMailbox<'a> {
             }
             // Another receiver can take the word after a wake. Test the
             // actual condition again rather than consuming an empty slot.
-            lwp::futex_wait(&self.pending, 0, None)?;
+            lwp::mailbox_wait_for_word(&self.pending)?;
         }
     }
 }

@@ -155,6 +155,7 @@ enum WaitKind {
     External,
     Deferred,
     Futex,
+    Mailbox,
 }
 
 #[derive(Copy, Clone)]
@@ -1336,6 +1337,7 @@ fn is_priority_waiter(thread: &Thread) -> bool {
                 | WaitKind::Semaphore
                 | WaitKind::MessageSend
                 | WaitKind::MessageReceive
+                | WaitKind::Mailbox
         )
 }
 
@@ -3679,6 +3681,22 @@ pub fn futex_wait(
     expected: u32,
     timeout_ticks: Option<u64>,
 ) -> Result<FutexWait, FutexError> {
+    wait_on_word(word, expected, timeout_ticks, WaitKind::Futex)
+}
+
+/// Wait for a receiver word to become nonzero. Mailbox waiters requeue on
+/// effective priority changes, unlike generic futex waiters.
+#[doc(hidden)]
+pub fn mailbox_wait_for_word(word: &AtomicU32) -> Result<FutexWait, FutexError> {
+    wait_on_word(word, 0, None, WaitKind::Mailbox)
+}
+
+fn wait_on_word(
+    word: &AtomicU32,
+    expected: u32,
+    timeout_ticks: Option<u64>,
+    kind: WaitKind,
+) -> Result<FutexWait, FutexError> {
     if arch::in_exception() {
         return Err(FutexError::ExceptionContext);
     }
@@ -3710,15 +3728,8 @@ pub fn futex_wait(
     };
     // SAFETY: Interrupts remain masked from the comparison through publication
     // of the blocked thread. The scheduler restores irq when it switches out.
-    match unsafe {
-        block_current_locked(
-            WaitKind::Futex,
-            word as *const AtomicU32 as usize,
-            0,
-            deadline,
-            irq,
-        )
-    } {
+    match unsafe { block_current_locked(kind, word as *const AtomicU32 as usize, 0, deadline, irq) }
+    {
         WaitResult::Signaled => Ok(FutexWait::Woken),
         WaitResult::TimedOut => Ok(FutexWait::TimedOut),
         WaitResult::Cancelled => Err(FutexError::Cancelled),
@@ -3733,12 +3744,12 @@ pub fn futex_wake(word: &AtomicU32, all: bool) -> usize {
     let irq = arch::disable_interrupts();
     let key = word as *const AtomicU32 as usize;
     // SAFETY: Interrupts are masked until the wake has completed.
-    let (count, _) = unsafe { wake_futex_locked(key, all) };
+    let (count, _) = unsafe { wake_word_locked(key, WaitKind::Futex, all) };
     arch::restore_interrupts(irq);
     count
 }
 
-unsafe fn wake_futex_locked(key: usize, all: bool) -> (usize, Option<usize>) {
+unsafe fn wake_word_locked(key: usize, kind: WaitKind, all: bool) -> (usize, Option<usize>) {
     let mut count = 0;
     let mut nominee = None;
     // SAFETY: Interrupt masking serializes all scheduler state. Wake does not
@@ -3749,7 +3760,7 @@ unsafe fn wake_futex_locked(key: usize, all: bool) -> (usize, Option<usize>) {
             for index in 0..thread_capacity() {
                 let thread = &THREADS[index];
                 if thread.state == ThreadState::Blocked
-                    && thread.wait_kind == WaitKind::Futex
+                    && thread.wait_kind == kind
                     && thread.wait_object == key
                 {
                     if all {
@@ -3786,7 +3797,7 @@ unsafe fn wake_futex_locked(key: usize, all: bool) -> (usize, Option<usize>) {
 #[doc(hidden)]
 pub unsafe fn mailbox_wake_one_and_exit(key: usize, irq: u32) {
     // SAFETY: The caller keeps the key live and the critical section active.
-    let (_, nominee) = unsafe { wake_futex_locked(key, false) };
+    let (_, nominee) = unsafe { wake_word_locked(key, WaitKind::Mailbox, false) };
     if irq != 0
         && let Some(index) = nominee
         // SAFETY: No scheduler borrow is live. The helper checks exception
