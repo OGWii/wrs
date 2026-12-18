@@ -1,5 +1,18 @@
 # Development results
 
+## 2026-12-18 IOS58 v6176 controller and ownership research
+
+Baseline eb91018f. See the [firmware trace](docs/research/ios58-v6176-controller-sync.md),
+[ownership contract](docs/research/ios58-v6176-ownership.md) and
+[open mouse review](docs/review/libusb.md). No production USB changes.
+Host run `weetoolz-check-xzvscavv` passed 307 tests across ogc-usb-events,
+ogc-usbstorage-lifecycle, ogc-asix, ogc-ethernet and xtask. The eight
+transfer model tests include 3360 completion orders after acceptance.
+Inventory run `weetoolz-check-kfxssmya` passed with 3883 entries.
+The model requires separate controller and IOS evidence. Neither reply
+proves the end of DMA. No PowerPC, Dolphin or physical run was attempted
+for this research and host-test change. Independent review remains open.
+
 ## 2026-12-18 USB termination and AX88772 protocol
 
 See the [transfer audit and hardware gates](docs/research/usb-termination.md).

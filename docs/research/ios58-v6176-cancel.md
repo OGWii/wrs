@@ -4,6 +4,9 @@ This report updates the [USB termination study](usb-termination.md) for
 one Wii firmware version. It covers USB_VEN, EHCI and OHCI0. It excludes
 USB_HID, V0, custom IOS and other builds. No hardware test ran.
 
+See the later [controller and kernel trace](ios58-v6176-controller-sync.md)
+and [HID and VEN comparison](ios58-v6176-ownership.md).
+
 ## Decision
 
 | Event | Evidence | SDK decision |

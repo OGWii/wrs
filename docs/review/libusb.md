@@ -216,3 +216,44 @@ I inspected the existing report at `target/dolphin-validation/1791173913-6293e07
 ## 2026-10-06 source-status reconciliation
 
 The named USB source blockers are closed in the current tree. V5 close callback return behavior, teardown callback order, HID v5 preflight, descriptor-length conversion, device-list fallback, unknown-handle close behavior, dynamic mouse event storage, and mouse deinitialization failure cleanup have fixes with bounded independent passes; the fixed-input HID behavior also has passing DOL evidence. Remaining IOS transport, real-device, and hotplug timing questions are runtime validation scope rather than confirmed source mismatches. `ogc-usb` and `ogc-usb-sys` move to `needs_re_review`.
+
+## USB-10. Mouse transfer lifetime review request
+
+**Open for independent review.** Baseline eb91018f. This source finding
+does not change previous results for wake, join and cleanup error handling.
+See the [service contract](../research/ios58-v6176-ownership.md).
+Paths below start at `crates/services/ogc-usb/src/`.
+
+**VERIFIED in source.** The thread owns a local MouseTransfer (lib.rs
+610, 1018–1024). The interrupt read at 1054–1061 supplies its raw bytes
+and a pointer to the whole object. The callback at 845–869 dereferences
+that pointer and writes the event. The worker at 1066–1075 waits on the
+same semaphore used by data, disconnect and change callbacks (724–728,
+869–883). It ignores the wait result. It reads and clears the event
+without checking the identity of the operation that woke it.
+
+Shutdown sets thread_quit at 746–758. The shutdown path at 761–779 and
+1158–1181 signals the semaphore and joins the thread before cleanup.
+`mouse_shutdown.rs` 3–16 checks wake and join results. Neither identifies
+an outstanding interrupt request.
+
+| Worker | Other execution path | Outstanding obligation |
+|---|---|---|
+| Submit read and wait | IOS accepts read | Keep local bytes and callback pointer live |
+| Wake and consume event | Shutdown posts, or disconnect signals | No matching completion is established |
+| Observe quit and return | Join succeeds | A late callback can still require the local object |
+| Worker is gone | Close and destroy semaphore | Close cannot substitute for a transfer reply |
+
+**INFERRED risk.** A non-data wake can permit early event reuse or thread
+exit. A static stack allocation does not extend a Rust local's lifetime.
+No physical late access was demonstrated. HID cancellation also needs
+separate local and backend evidence. Do not assume that a cancel reply
+repairs the worker lifetime.
+
+The independent reviewer must trace callback exclusion and semaphore
+credits. Delay the original callback, then exercise quit, removal, change,
+failed wait and immediate reinitialization separately. Require no event
+read, resubmission, thread exit with borrowed storage, or destruction of
+callback state until matching completion and ownership handoff. Test a late
+reply from a prior generation. If exclusion cannot be established, retain
+a session-owned request and require explicit drain in a separate fix.
