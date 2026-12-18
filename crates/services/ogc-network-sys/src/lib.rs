@@ -1655,7 +1655,10 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_poll(sds: *mut PollSd, nsds: i32, timeout: i32) -> i32 {
-        if sds.is_null() || nsds <= 0 {
+        let invalid = sds.is_null() || nsds <= 0;
+        // The raw poll is an SDK compatibility path on GameCube, where
+        // the pinned C archive has no public net_poll implementation.
+        if cfg!(gamecube) && invalid {
             return -22;
         }
         // Poll belongs to the initialized network session. Opening and closing
@@ -1664,6 +1667,9 @@ mod wii_backend {
         let raw_fd = NET_IP_TOP_FD.load(Ordering::Acquire);
         if raw_fd < 0 {
             return -ENXIO;
+        }
+        if invalid {
+            return -22;
         }
         let fd = FileDescriptor::new(raw_fd);
         let count = nsds as usize;

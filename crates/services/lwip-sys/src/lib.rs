@@ -9,6 +9,7 @@ compile_error!(
 extern crate alloc;
 
 use core::ffi::c_void;
+#[cfg(test)]
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -18,6 +19,8 @@ mod recv_address;
 mod socket_option_reply;
 #[cfg(any(target_arch = "powerpc", test))]
 mod socket_send;
+#[cfg(target_arch = "powerpc")]
+mod wii_select;
 pub use ios_socket_flags::option_to_ios;
 
 macro_rules! powerpc_return {
@@ -1226,85 +1229,15 @@ mod wii_backend {
         exceptset: *mut FdSet,
         timeout: *mut TimeVal,
     ) -> i32 {
-        if maxfdp1 > FD_SETSIZE as i32 {
-            return -EINVAL;
-        }
         unsafe {
-            let mut sds = [PollFd {
-                fd: -1,
-                events: 0,
-                revents: 0,
-            }; FD_SETSIZE];
-            let mut count = 0usize;
-
-            {
-                for fd in 0..maxfdp1.max(0) as usize {
-                    let mut events = 0i16;
-                    if !readset.is_null() && ((*readset).fd_bits[fd / 8] & (1 << (fd & 7))) != 0 {
-                        events |= POLLIN;
-                    }
-                    if !writeset.is_null() && ((*writeset).fd_bits[fd / 8] & (1 << (fd & 7))) != 0 {
-                        events |= POLLOUT;
-                    }
-                    if !exceptset.is_null() && ((*exceptset).fd_bits[fd / 8] & (1 << (fd & 7))) != 0
-                    {
-                        events |= POLLPRI;
-                    }
-                    if events != 0 {
-                        sds[count] = PollFd {
-                            fd: fd as i32,
-                            events,
-                            revents: 0,
-                        };
-                        count += 1;
-                    }
-                }
-            }
-
-            let timeout_ms = if timeout.is_null() {
-                -1
-            } else {
-                (*timeout).tv_sec.saturating_mul(1000) + (*timeout).tv_usec / 1000
-            };
-            let ret = poll(sds.as_mut_ptr(), count as i32, timeout_ms);
-            if ret < 0 {
-                return ret;
-            }
-
-            let mut ready = 0;
-            {
-                if !readset.is_null() {
-                    ptr::write_bytes(readset.cast::<u8>(), 0, size_of::<FdSet>());
-                }
-                if !writeset.is_null() {
-                    ptr::write_bytes(writeset.cast::<u8>(), 0, size_of::<FdSet>());
-                }
-                if !exceptset.is_null() {
-                    ptr::write_bytes(exceptset.cast::<u8>(), 0, size_of::<FdSet>());
-                }
-                if ret > 0 {
-                    // poll counts descriptors; select counts each ready set bit.
-                    let sets = [
-                        (readset, POLLIN, POLLIN),
-                        (writeset, POLLOUT, POLLOUT),
-                        (exceptset, POLLPRI, POLLERR | POLLPRI | POLLHUP),
-                    ];
-                    for entry in &sds[..count] {
-                        let fd = entry.fd as usize;
-                        for (set, interest, result) in sets {
-                            if !set.is_null()
-                                && entry.events & interest != 0
-                                && entry.revents & result != 0
-                            {
-                                (*set).fd_bits[fd / 8] |= 1 << (fd & 7);
-                                ready += 1;
-                            }
-                        }
-                    }
-                }
-            }
-
-            ready
+            crate::wii_select::select_with(
+                maxfdp1,
+                readset,
+                writeset,
+                exceptset,
+                timeout,
+                |fds, timeout_ms| poll(fds.as_mut_ptr(), fds.len() as i32, timeout_ms),
+            )
         }
     }
 
