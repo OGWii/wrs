@@ -177,3 +177,21 @@ and reported the directory metadata after the fixture recovered. The
 in-tree runtime probe retains the same failure and recovery check. A
 separate source review confirmed the scoped C error and output ordering.
 This fixture does not test a real optical drive or disc.
+
+## Raw absolute dot-component lookup
+
+Pinned C revision `635e9e02878dbdc11a5077089e973df33a93fea5` does
+not normalize a literal dot in the raw absolute ISO devoptab path.
+On the ordinary authored image, absolute `/.`, `/./` and `/./F`
+return ENOENT through open, stat, chdir and directory-open.
+Rust now matches that behavior while preserving existing relative
+dot lookup. Ordinary root and file paths are unchanged: opening a
+directory reports EISDIR and using a file as a directory reports
+ENOTDIR. Higher-level explicit path canonicalization is not changed
+by this resolver decision; a wrapper that passes a raw absolute
+dotted path receives the raw lookup error.
+
+Exact Wii and GameCube DOLs ran all four actual callbacks on six
+authored paths, plus normal file contents/read/seek/close, relative
+lookup, volume label and unmount controls. This is not full path
+grammar, dot-dot, write, optical transport or physical coverage.

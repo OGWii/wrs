@@ -422,12 +422,18 @@ fn resolve_entry(mount: &Mount, path: &CStr) -> Option<Entry> {
     if let Some(colon) = bytes.iter().position(|byte| *byte == b':') {
         bytes = &bytes[colon + 1..];
     }
+    let absolute = bytes.starts_with(b"/");
     let mut current = mount.root;
     for component in bytes
         .split(|byte| *byte == b'/')
         .filter(|part| !part.is_empty())
     {
         if component == b"." {
+            // C looks for an actual entry in an absolute path; it does
+            // not fold the ISO current-directory record into the path.
+            if absolute {
+                return None;
+            }
             continue;
         }
         let entries = directory_entries(mount, &current)?;
@@ -1424,6 +1430,34 @@ mod tests {
             -1
         );
         assert_eq!(unsafe { (*reent)._errno }, sysbase::ENOENT);
+        assert!(unmount(c"disc"));
+    }
+
+    #[test]
+    fn absolute_dot_is_missing_but_relative_dot_and_ordinary_entries_are_unchanged() {
+        let _guard = match TEST_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        clear_mounts();
+        prepare_file_image(b"ABS-DOT");
+        let disc = test_disc();
+        assert!(mount(c"disc", &disc));
+        let mounted = mount_from_path(c"disc:/").unwrap();
+        for path in [
+            c"disc:/.",
+            c"disc:/./",
+            c"disc:/./HELLO.TXT",
+            c"disc:/HELLO.TXT/.",
+        ] {
+            assert!(resolve_entry(mounted, path).is_none(), "{path:?}");
+        }
+        assert!(resolve_entry(mounted, c"disc:/").unwrap().is_dir());
+        assert!(resolve_entry(mounted, c"disc:.").unwrap().is_dir());
+        for path in [c"disc:/HELLO.TXT", c"disc:./HELLO.TXT"] {
+            assert!(!resolve_entry(mounted, path).unwrap().is_dir(), "{path:?}");
+        }
+        assert!(resolve_entry(mounted, c"disc:/MISSING").is_none());
         assert!(unmount(c"disc"));
     }
 
