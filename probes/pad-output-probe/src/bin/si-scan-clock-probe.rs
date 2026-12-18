@@ -20,7 +20,26 @@ pub extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
         ));
     }
     ogc_system::report(format_args!("SI_SCAN_CLOCK_RESULT mask={mask:x}\n"));
-    i32::from(mask != 0xf)
+    let type_mask = ogc_si_sys::si_diagnostic_type_clock();
+    for (i, name) in [
+        "fresh_polled_stamp",
+        "younger_than_fifty_no_probe",
+        "seventy_five_accepted",
+        "seventy_five_refused",
+        "initial_no_response_idle",
+        "initial_no_response_polled",
+        "cache_restored",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ogc_system::report(format_args!(
+            "SI_TYPE_CLOCK {name}={}\n",
+            type_mask & (1 << i) != 0
+        ));
+    }
+    ogc_system::report(format_args!("SI_TYPE_CLOCK_RESULT mask={type_mask:x}\n"));
+    i32::from(mask != 0xf || type_mask != 0x7f)
 }
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {

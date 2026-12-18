@@ -1445,6 +1445,14 @@ pub fn cached_type(chan: i32) -> Option<u32> {
 }
 
 pub fn get_type(chan: i32) -> u32 {
+    get_type_clocked(chan, read_timebase, queue_type_probe)
+}
+
+fn get_type_clocked(
+    chan: i32,
+    mut sample_clock: impl FnMut() -> u64,
+    submit: impl FnOnce(i32, u32) -> u32,
+) -> u32 {
     if !chan_valid(chan) {
         return SI_ERROR_UNKNOWN;
     }
@@ -1454,7 +1462,7 @@ pub fn get_type(chan: i32) -> u32 {
     let _interrupt_guard = ogc_sys::InterruptGuard::new();
 
     unsafe {
-        let now = read_timebase();
+        let now = sample_clock();
         let cached = SI_TYPE[chan as usize];
         let diff = now.wrapping_sub(SI_TYPE_TIME[chan as usize]);
         let polling = (SI_POLL & (0x80 >> chan as u32)) != 0;
@@ -1464,7 +1472,7 @@ pub fn get_type(chan: i32) -> u32 {
                 refresh_time,
             } => {
                 if refresh_time {
-                    SI_TYPE_TIME[chan as usize] = now;
+                    SI_TYPE_TIME[chan as usize] = sample_clock();
                 }
                 return value;
             }
@@ -1472,12 +1480,12 @@ pub fn get_type(chan: i32) -> u32 {
         };
 
         SI_TYPE[chan as usize] = SI_ERROR_BUSY;
-        SI_TYPE_TIME[chan as usize] = now;
+        SI_TYPE_TIME[chan as usize] = sample_clock();
 
         // C keeps the cache in the BUSY state when this probe cannot be queued.
         // BUG FIX: The asynchronous SI request can read its output after this
         // function returns. Keep its command byte in static storage, as C does.
-        if queue_type_probe(chan, 65) == 0 {
+        if submit(chan, 65) == 0 {
             SI_TYPE[chan as usize] = SI_ERROR_BUSY;
         }
         return_value
@@ -2481,6 +2489,108 @@ pub fn si_diagnostic_completion_scan_clock() -> u32 {
         snapshot_fallback,
         exact_and_first,
         empty,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
+}
+
+/// Deterministic actual type-cache state transitions; no SI transfers or MMIO.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn si_diagnostic_type_clock() -> u32 {
+    use core::cell::Cell;
+
+    const CACHED: u32 = SI_GC_CONTROLLER;
+    let _irq = ogc_sys::InterruptGuard::new();
+    // This probe is cold. Delay admission below is inert and cannot dispatch
+    // callbacks, arm timers or change any state other than this cache entry.
+    let previous = unsafe {
+        if SI_ALIVE || SI_BUSY_CHAN != -1 || SI_QUEUED[0].chan != -1 {
+            return 0;
+        }
+        (SI_POLL, SI_TYPE[0], SI_TYPE_TIME[0])
+    };
+    let setup = |polling, value, time| unsafe {
+        SI_POLL = (previous.0 & !0x80) | (u32::from(polling) << 7);
+        SI_TYPE[0] = value;
+        SI_TYPE_TIME[0] = time;
+    };
+    let state = || unsafe { (SI_TYPE[0], SI_TYPE_TIME[0]) };
+    let run = |at, later, admission| {
+        let reads = Cell::new(0);
+        let submitted = Cell::new(None);
+        let second_at = Cell::new(None);
+        let result = get_type_clocked(
+            0,
+            || {
+                let n = reads.get();
+                reads.set(n + 1);
+                if n == 0 {
+                    at
+                } else {
+                    second_at.set(Some(state()));
+                    later
+                }
+            },
+            |chan, delay| {
+                submitted.set(Some((chan, delay, state())));
+                admission
+            },
+        );
+        (result, reads.get(), submitted.get(), second_at.get())
+    };
+
+    setup(true, CACHED, 0);
+    let polled =
+        run(100, 104, 0) == (CACHED, 2, None, Some((CACHED, 0))) && state() == (CACHED, 104);
+    let unpoll = || unsafe { SI_POLL &= !0x80 };
+    unpoll();
+    let fifty = 103 + si_millisecs_to_ticks(50);
+    let within_fifty =
+        run(fifty, fifty + 4, 1) == (CACHED, 1, None, None) && state() == (CACHED, 104);
+
+    // Reproduce the earlier refresh separately before each accepted/refused
+    // admission. The probe stamp must be visible before calling the submitter.
+    let seventy_five = 103 + si_millisecs_to_ticks(75);
+    let at_boundary = |admission| {
+        setup(true, CACHED, 0);
+        let _ = run(100, 104, 0);
+        unpoll();
+        run(seventy_five, seventy_five + 4, admission)
+            == (
+                CACHED,
+                2,
+                Some((0, 65, (SI_ERROR_BUSY, seventy_five + 4))),
+                Some((SI_ERROR_BUSY, 104)),
+            )
+            && state() == (SI_ERROR_BUSY, seventy_five + 4)
+    };
+    let accepted = at_boundary(1);
+    let refused = at_boundary(0);
+
+    let initial = |polling, expected| {
+        setup(polling, SI_ERROR_NO_RESPONSE, 0);
+        run(50, 54, 0)
+            == (
+                expected,
+                2,
+                Some((0, 65, (SI_ERROR_BUSY, 54))),
+                Some((SI_ERROR_BUSY, 0)),
+            )
+            && state() == (SI_ERROR_BUSY, 54)
+    };
+    let no_response_idle = initial(false, SI_ERROR_NO_RESPONSE);
+    let no_response_polled = initial(true, SI_ERROR_BUSY);
+    setup(previous.0 & 0x80 != 0, previous.1, previous.2);
+    [
+        polled,
+        within_fifty,
+        accepted,
+        refused,
+        no_response_idle,
+        no_response_polled,
+        state() == (previous.1, previous.2) && unsafe { SI_POLL } == previous.0,
     ]
     .into_iter()
     .enumerate()

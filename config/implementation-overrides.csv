@@ -245,3 +245,4 @@ ogc-si-sys,src/lib.rs,si_diagnostic_reserved_slot_mask,pure,pad-output-probe,Opt
 ogc-si-sys,src/lib.rs,si_diagnostic_completion_scan_clock,pure,pad-output-probe,Opt-in deterministic local SI selector clock and queue witness; outer wrapper host-only and no hardware timing
 wpad-sys,src/discard_probe.rs,dolphin_wpad_null_discard_probe,pure,pad-output-probe,Opt-in Wii-only inert queue snapshot witness; no paired devices or physical transport evidence
 ogc-lwp-driver,src/runtime.rs,join_legacy_retirement_probe,scheduler,,Opt-in unpublished legacy worker diagnostic only; external exact replay records do not establish producer IRQ or DMA quiescence
+ogc-si-sys,src/lib.rs,si_diagnostic_type_clock,pure,pad-output-probe,Opt-in deterministic type-cache publication and phase witness; no hardware or SI transfers
