@@ -598,7 +598,13 @@ fn rotl32(value: u32, shift: u32) -> u32 {
     value.rotate_left(shift & 31)
 }
 
-fn card_geometry_from_id(id: u32) -> Option<(u32, u32)> {
+struct CardGeometry {
+    capacity_mbit: u32,
+    sector_size: u32,
+    blocks: u32,
+}
+
+fn card_geometry_from_id(id: u32) -> Option<CardGeometry> {
     let card_type = id & 0xfc;
     let idx = (rotl32(id, 23) & 0x1c) as usize;
     let sector_size = match idx >> 2 {
@@ -618,7 +624,11 @@ fn card_geometry_from_id(id: u32) -> Option<(u32, u32)> {
         | EXI_MEMCARD2043 => {
             let blocks = ((card_type << 20) >> 3) / sector_size;
             if blocks > 8 {
-                Some((sector_size, blocks))
+                Some(CardGeometry {
+                    capacity_mbit: card_type,
+                    sector_size,
+                    blocks,
+                })
             } else {
                 None
             }
@@ -1638,21 +1648,21 @@ pub unsafe fn probe_ex(chn: i32, mem_size: *mut i32, sect_size: *mut i32) -> i32
         let Some(id) = exi_get_id(chn) else {
             return CARD_ERROR_BUSY;
         };
-        let Some((sector_size, blocks)) = card_geometry_from_id(id) else {
+        let Some(geometry) = card_geometry_from_id(id) else {
             SLOT_PRESENT[slot].store(false, Ordering::Release);
             SLOT_ID[slot].store(id, Ordering::Release);
             return CARD_ERROR_WRONGDEVICE;
         };
         SLOT_PRESENT[slot].store(true, Ordering::Release);
         SLOT_ID[slot].store(id, Ordering::Release);
-        SLOT_SECTOR_SIZE[slot].store(sector_size, Ordering::Release);
-        SLOT_BLOCK_COUNT[slot].store(blocks, Ordering::Release);
+        SLOT_SECTOR_SIZE[slot].store(geometry.sector_size, Ordering::Release);
+        SLOT_BLOCK_COUNT[slot].store(geometry.blocks, Ordering::Release);
         SLOT_LATENCY[slot].store(latency_from_id(id), Ordering::Release);
         if !mem_size.is_null() {
-            *mem_size = (sector_size * blocks) as i32;
+            *mem_size = geometry.capacity_mbit as i32;
         }
         if !sect_size.is_null() {
-            *sect_size = sector_size as i32;
+            *sect_size = geometry.sector_size as i32;
         }
         CARD_ERROR_READY
     }

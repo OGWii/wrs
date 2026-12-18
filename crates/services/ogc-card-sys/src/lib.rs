@@ -241,6 +241,8 @@ pub fn probe(chn: i32) -> i32 {
     wii_backend::probe(chn)
 }
 
+/// Reports detected capacity in megabits and sector size in bytes.
+///
 /// # Safety
 ///
 /// Each non-null output pointer must be properly aligned and valid for writes

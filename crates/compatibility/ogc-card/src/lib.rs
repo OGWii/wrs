@@ -56,7 +56,7 @@ impl TryFrom<i32> for CardSlot {
     }
 }
 
-/// Memory-card geometry reported by `probe_ex`.
+/// Memory-card geometry returned by `probe_info`, in bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CardProbeInfo {
     pub memory_size: i32,
@@ -1551,15 +1551,15 @@ pub fn probe_slot(slot: CardSlot) -> i32 {
 
 /// Returns memory and sector sizes without exposing writable raw pointers.
 pub fn probe_info(slot: CardSlot) -> Result<CardProbeInfo, i32> {
-    let mut memory_size = 0;
+    let mut capacity_mbit = 0;
     let mut sector_size = 0;
     // SAFETY: both output references are initialized, aligned, live, and
     // uniquely borrowed for the duration of the synchronous call.
-    let status = unsafe { sys::probe_ex(slot.channel(), &mut memory_size, &mut sector_size) };
+    let status = unsafe { sys::probe_ex(slot.channel(), &mut capacity_mbit, &mut sector_size) };
     status_value(
         status,
         CardProbeInfo {
-            memory_size,
+            memory_size: capacity_mbit * (128 * 1024),
             sector_size,
         },
     )
@@ -1610,6 +1610,8 @@ pub fn probe(chn: i32) -> i32 {
     sys::probe(chn)
 }
 
+/// Reports detected capacity in megabits and sector size in bytes.
+///
 /// # Safety
 ///
 /// `mem_size` and `sect_size` must either be null or valid writable pointers.

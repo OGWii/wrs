@@ -3228,7 +3228,7 @@ fn probe_card_save_data(logger: &mut ProbeLogger) {
         unsafe { card::sys::probe_ex(slot.channel(), &mut sys_memory_size, &mut sys_sector_size) };
     let sys_probe_ex_matches_geometry = geometry.as_ref().is_ok_and(|info| {
         sys_probe_ex == card::CARD_ERROR_READY
-            && sys_memory_size == info.memory_size
+            && sys_memory_size.checked_mul(128 * 1024) == Some(info.memory_size)
             && sys_sector_size == info.sector_size
     });
     logger.record(
@@ -3246,11 +3246,10 @@ fn probe_card_save_data(logger: &mut ProbeLogger) {
             &mut wrapper_sector_size,
         )
     };
-    let wrapper_probe_ex_matches_geometry = geometry.as_ref().is_ok_and(|info| {
-        wrapper_probe_ex == card::CARD_ERROR_READY
-            && wrapper_memory_size == info.memory_size
-            && wrapper_sector_size == info.sector_size
-    });
+    let wrapper_probe_ex_matches_geometry = sys_probe_ex_matches_geometry
+        && wrapper_probe_ex == card::CARD_ERROR_READY
+        && wrapper_memory_size == sys_memory_size
+        && wrapper_sector_size == sys_sector_size;
     logger.record(
         "CARD facade probe_ex reports mounted media geometry",
         wrapper_probe_ex_matches_geometry,
