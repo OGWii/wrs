@@ -118,41 +118,48 @@ pub unsafe fn header_init(header: *mut MadHeader) {
     }
 }
 
+// The caller supplies aligned writable storage; it need not be initialized.
+unsafe fn publish_standalone_header(header: *mut MadHeader, parsed: Header) {
+    let value = header_to_abi(parsed);
+    // A C caller may provide writable, uninitialized header storage.
+    // Unprotected headers leave the CRC fields untouched, not read.
+    unsafe {
+        if value.flags & MAD_FLAG_PROTECTION != 0 {
+            header.write(value);
+        } else {
+            core::ptr::addr_of_mut!((*header).layer).write(value.layer);
+            core::ptr::addr_of_mut!((*header).mode).write(value.mode);
+            core::ptr::addr_of_mut!((*header).mode_extension).write(value.mode_extension);
+            core::ptr::addr_of_mut!((*header).emphasis).write(value.emphasis);
+            core::ptr::addr_of_mut!((*header).bitrate).write(value.bitrate);
+            core::ptr::addr_of_mut!((*header).samplerate).write(value.samplerate);
+            core::ptr::addr_of_mut!((*header).flags).write(value.flags);
+            core::ptr::addr_of_mut!((*header).private_bits).write(value.private_bits);
+            core::ptr::addr_of_mut!((*header).duration).write(value.duration);
+        }
+    }
+}
+
 /// Decode one MPEG header from the stream cursor.
 ///
 /// # Safety
 /// Non-null pointers must reference valid writable structures. The stream's
 /// declared input memory must remain readable for the duration of this call.
+/// Initialize both CRC fields before reading the whole output as a Rust value:
+/// an unprotected header leaves those two fields untouched.
 pub unsafe fn header_decode(header: *mut MadHeader, stream_ptr: *mut MadStream) -> i32 {
     if header.is_null() || stream_ptr.is_null() {
         return -1;
     }
     let mut codec = stream::load_codec(unsafe { &*stream_ptr });
-    let result = frame::decode_header_with_prefix(&mut codec, |parsed| {
-        let prefix = header_to_abi(parsed);
-        // A C caller may provide writable, uninitialized header storage.
-        // Unprotected prefixes leave the CRC fields untouched, not read.
-        unsafe {
-            if prefix.flags & MAD_FLAG_PROTECTION != 0 {
-                header.write(prefix);
-            } else {
-                core::ptr::addr_of_mut!((*header).layer).write(prefix.layer);
-                core::ptr::addr_of_mut!((*header).mode).write(prefix.mode);
-                core::ptr::addr_of_mut!((*header).mode_extension).write(prefix.mode_extension);
-                core::ptr::addr_of_mut!((*header).emphasis).write(prefix.emphasis);
-                core::ptr::addr_of_mut!((*header).bitrate).write(prefix.bitrate);
-                core::ptr::addr_of_mut!((*header).samplerate).write(prefix.samplerate);
-                core::ptr::addr_of_mut!((*header).flags).write(prefix.flags);
-                core::ptr::addr_of_mut!((*header).private_bits).write(prefix.private_bits);
-                core::ptr::addr_of_mut!((*header).duration).write(prefix.duration);
-            }
-        }
+    let result = frame::decode_header_with_prefix(&mut codec, |parsed| unsafe {
+        publish_standalone_header(header, parsed)
     });
     let stream = unsafe { &mut *stream_ptr };
     stream::publish_header_cursor(&codec, stream);
     match result {
         Ok(decoded) => {
-            unsafe { header.write(header_to_abi(decoded)) };
+            unsafe { publish_standalone_header(header, decoded) };
             0
         }
         Err(_) => {
