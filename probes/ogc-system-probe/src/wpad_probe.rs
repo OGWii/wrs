@@ -31,6 +31,20 @@ pub fn run(logger: &mut ProbeLogger) {
             "WPAD Nunchuk preserves packet-local filter calibration",
             wpad::dolphin_nunchuk_orientation_probe(),
         );
+        let [without_acceleration, with_acceleration, short_rejected] =
+            wpad::dolphin_report_presence_probe();
+        logger.record(
+            "WPAD 0x36 publishes buttons and expansion without IR",
+            without_acceleration,
+        );
+        logger.record(
+            "WPAD 0x37 publishes acceleration and IR with expansion",
+            with_acceleration,
+        );
+        logger.record(
+            "WPAD rejects truncated 0x36 expansion reports",
+            short_rejected,
+        );
         let (status, disconnect) = wpad::dolphin_live_callback_probe();
         logger.record(
             "WPAD public status callback completes once per valid reply",

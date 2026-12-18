@@ -24,6 +24,11 @@ mod powerpc_backend;
 mod registered_remote;
 
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+mod report_presence_probe;
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+pub use report_presence_probe::dolphin_report_presence_probe;
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
 pub use registered_remote::dolphin_probe_registration_records;
 
 /// Raw Bluetooth HID state from the shared adapter service. Wii Remote input

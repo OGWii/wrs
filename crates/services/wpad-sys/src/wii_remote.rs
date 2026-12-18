@@ -900,22 +900,14 @@ pub(crate) fn shape_wiimote_input_report(
             current.data_present |= WPAD_DATA_BUTTONS | WPAD_DATA_ACCEL | WPAD_DATA_EXPANSION;
         }
         0x36 => {
-            if report.len() < 13 {
-                return false;
-            }
-            current.ir.dot = [
-                decode_ir_dot_basic(&report[3..], 0),
-                decode_ir_dot_basic(&report[3..], 1),
-                decode_ir_dot_basic(&report[3..], 2),
-                decode_ir_dot_basic(&report[3..], 3),
-            ];
-            interpret_ir_data(&mut current.ir, &mut current.orient);
+            // libogc publishes IR through WPAD only in reports with acceleration.
+            // The ordinary IR+extension report still carries buttons and expansion.
             let Some(expansion_report) = expansion_report_payload(report, 13, current) else {
                 return false;
             };
             let exp_buttons = expansion_buttons_and_state(prev, current, expansion_report);
             buttons = merge_expansion_buttons(buttons, exp_buttons, current);
-            current.data_present |= WPAD_DATA_BUTTONS | WPAD_DATA_IR | WPAD_DATA_EXPANSION;
+            current.data_present |= WPAD_DATA_BUTTONS | WPAD_DATA_EXPANSION;
         }
         0x37 => {
             if report.len() < 16 {
