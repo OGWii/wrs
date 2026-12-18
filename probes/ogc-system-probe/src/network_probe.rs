@@ -289,29 +289,14 @@ fn probe_smb_search_flags(logger: &mut ProbeLogger) {
     smb::set_search_flags(smb::SMB_SRCH_DIRECTORY | smb::SMB_SRCH_READONLY);
 }
 
-#[path = "../../../crates/services/ogc-network-sys/src/startup_ip.rs"]
-mod startup_ip;
+#[path = "startup_ip_probe.rs"]
+mod startup_ip_probe;
 
 fn probe_dhcp_retry(logger: &mut ProbeLogger) {
-    let mut starts = 0;
-    let mut queries = 0;
-    let mut waits = 0;
-    let address = 0xc0a8_0203u32 as i32;
-    let result = startup_ip::startup_network_ip(
-        -110,
-        || {
-            starts += 1;
-            Ok(0)
-        },
-        || {
-            queries += 1;
-            Ok(if queries < 3 { 0 } else { address })
-        },
-        || waits += 1,
-    );
+    let (result, starts, queries, waits) = startup_ip_probe::dhcp_retry();
     logger.record(
         "DHCP starts sockets once and polls for an address",
-        result == Ok(address) && (starts, queries, waits) == (1, 3, 2),
+        result == Ok(0xc0a8_0203u32 as i32) && (starts, queries, waits) == (1, 3, 2),
     );
 }
 
