@@ -334,3 +334,20 @@ General variadic formatting, unsupported conversions or invalid templates,
 all timer calculations, arbitrary ABI widths and physical execution remain
 outside this result. Existing unsafe pointer validity and output capacity
 requirements are unchanged.
+
+## Bounded timer arithmetic and fractional selectors
+
+The pinned C implementation and production Rust ABI agree on 116
+normalized finite cases across set, compare, negate, absolute value, add,
+multiply, count and fraction. Both PowerPC Dolphin modes reproduced those
+results, including signed unit counts and the defined nominal/drop 29.97
+count boundaries. The cases do not establish all timer inputs, undefined C
+signed overflow, other formatting behavior or physical execution.
+
+For one tick above 0.1 seconds and selector 1001, the pinned C
+fractional calculation performs an unsigned 32-bit intermediate
+multiplication that wraps and returns 14. Wide arithmetic yields
+floor(35,280,001 × 1001 / 352,800,000) = 100, already returned by Rust and
+verified by the ABI regression. Both target modes reproduced the C
+discrepancy and the correct Rust result. This records the difference,
+not a C parity match; no production arithmetic changed.

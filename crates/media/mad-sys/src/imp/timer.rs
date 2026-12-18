@@ -235,4 +235,15 @@ mod tests {
         assert_eq!(neg.seconds, 1);
         assert_eq!(neg.fraction, (MAD_TIMER_RESOLUTION / 2));
     }
+
+    #[test]
+    fn timer_fraction_preserves_ordinary_selector_through_wide_arithmetic() {
+        let timer = MadTimerT {
+            seconds: 0,
+            fraction: 35_280_001,
+        };
+        // The stock C 32-bit multiply wraps for this normalized input.
+        // Match floor(ticks * selector / resolution), not that wrapped result.
+        assert_eq!(timer_fraction(timer, 1001), 100);
+    }
 }
