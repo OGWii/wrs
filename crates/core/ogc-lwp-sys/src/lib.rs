@@ -147,6 +147,11 @@ pub fn now_ticks() -> u64 {
     ogc_lwp_driver::now_ticks()
 }
 
+// Internal in-platform users that need allocation-free alarm arms share the
+// same reserved backing and dispatcher as the SYS alarm API.
+#[doc(hidden)]
+pub use ogc_lwp_driver::{alarm_arm, alarm_create, alarm_disarm};
+
 /// Register a deferred timer callback that receives its stable timer key.
 ///
 /// # Safety

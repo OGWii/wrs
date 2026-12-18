@@ -240,3 +240,5 @@ ogc-input-sys,src/lib.rs,pad_diagnostic_output_projection,pure,pad-output-probe,
 ogc-si-sys,src/lib.rs,si_diagnostic_polling_table,pure,pad-output-probe,Feature-only inert polling handler table and mask-intent witness; not hardware interrupt delivery
 ogc-input-sys,src/lib.rs,pad_diagnostic_origin_reset,pure,pad-output-probe,Feature-only local origin ownership and polling intent witness; not hardware SI
 ogc-si-sys,src/lib.rs,si_diagnostic_completion_anchor,pure,pad-output-probe,Opt-in inert backed reply-copy and completion-time witness; not device or hardware SI
+ogc-si-sys,src/lib.rs,si_diagnostic_reserved_alarms,pure,pad-output-probe,Opt-in inert SI scheduling and actual virtual LWP timer witness; no physical timing
+ogc-si-sys,src/lib.rs,si_diagnostic_reserved_slot_mask,pure,pad-output-probe,Opt-in readiness check for four actual reserved SI alarm nodes; not mixed or physical timing evidence

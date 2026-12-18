@@ -40,6 +40,18 @@ pub const SI_ERROR_UNKNOWN: u32 = 0x0040;
 pub const SI_ERROR_BUSY: u32 = 0x0080;
 
 const SI_TRANSFER_TIMER_KEY_BASE: usize = 0x5349_0000;
+// Private process-lifetime backing. Zero retains the legacy keyed path.
+static mut SI_TRANSFER_ALARMS: [usize; 4] = [0; 4];
+
+fn reserve_transfer_alarms(mut create: impl FnMut() -> usize) -> [usize; 4] {
+    core::array::from_fn(|_| create())
+}
+
+fn reserved_alarm_slot(handles: &[usize; 4], key: u32) -> Option<usize> {
+    (key != 0)
+        .then(|| handles.iter().position(|handle| *handle as u32 == key))
+        .flatten()
+}
 
 pub const SI_TYPE_MASK: u32 = 0x1800_0000;
 pub const SI_TYPE_N64: u32 = 0x0000_0000;
@@ -135,6 +147,7 @@ struct SiPacket {
     in_len: u32,
     callback: SiCallback,
     fire: u64,
+    registered_ready: bool,
 }
 
 impl SiPacket {
@@ -147,6 +160,7 @@ impl SiPacket {
             in_len: 0,
             callback: None,
             fire: 0,
+            registered_ready: false,
         }
     }
 }
@@ -764,43 +778,129 @@ unsafe fn start_packet(packet: SiPacket) {
     }
 }
 
+enum ReservedSubmit {
+    Start,
+    Queued,
+    Refused,
+}
+
+/// Match the C positive SI tick->timespec->tick roundtrip when tv_nsec is
+/// representable. Long delays and unknown clocks retain nominal behavior.
+fn reserved_alarm_deadline(nominal_delta: u64, ticks_per_second: u64) -> (u64, bool) {
+    let exact_multiple = match ticks_per_second {
+        40_500_000 => 81,
+        60_750_000 => 243,
+        _ => return (nominal_delta, false),
+    };
+    // floor(delta * 1e9 / hz) must fit a signed PowerPC long (tv_nsec).
+    let representable = ((i32::MAX as u64 + 1) * ticks_per_second - 1) / 1_000_000_000;
+    if nominal_delta > representable {
+        return (nominal_delta, false);
+    }
+    // A roundtrip across an integral number of ns is exact; in every other
+    // case the two floors reduce by exactly one tick at these clock rates.
+    (
+        nominal_delta - u64::from(!nominal_delta.is_multiple_of(exact_multiple)),
+        true,
+    )
+}
+
+fn submit_reserved_packet(
+    slot: &mut SiPacket,
+    mut packet: SiPacket,
+    now: u64,
+    idle: bool,
+    ticks_per_second: u64,
+    arm: impl FnOnce(u64) -> bool,
+) -> ReservedSubmit {
+    let relative = packet.fire.wrapping_sub(now) as i64;
+    if relative <= 0 && idle {
+        return ReservedSubmit::Start;
+    }
+    let registered_delay = (relative > 0).then(|| {
+        let (delay, trusted) = reserved_alarm_deadline(relative as u64, ticks_per_second);
+        packet.registered_ready = trusted;
+        delay
+    });
+    *slot = packet;
+    if let Some(delay) = registered_delay
+        && !arm(delay)
+    {
+        *slot = SiPacket::empty();
+        return ReservedSubmit::Refused;
+    }
+    ReservedSubmit::Queued
+}
+
+fn take_next_ready(queue: &mut [SiPacket; 4], after_chan: i32, now: u64) -> Option<SiPacket> {
+    let slot = queued_packet_index(queue, after_chan, now)?;
+    Some(core::mem::replace(&mut queue[slot], SiPacket::empty()))
+}
+
+fn take_owned_ready(
+    queue: &mut [SiPacket; 4],
+    chan: i32,
+    now: u64,
+    registered: bool,
+) -> Option<SiPacket> {
+    let slot = usize::try_from(chan).ok()?;
+    let packet = queue.get(slot)?;
+    // For an ordinary representable reserved alarm, its true LWP dispatch
+    // proves eligibility. Generic fallback still needs the nominal deadline.
+    let proven = registered && packet.chan == chan && packet.registered_ready;
+    if !proven {
+        queued_packet_for_alarm(queue, chan, now)?;
+    }
+    Some(core::mem::replace(&mut queue[slot], SiPacket::empty()))
+}
+
 unsafe fn start_next_packet(after_chan: i32) {
     if unsafe { SI_BUSY_CHAN != -1 } {
         return;
     }
     let now = read_timebase();
-    let queue = unsafe { SI_QUEUED };
-    if let Some(slot) = queued_packet_index(&queue, after_chan, now) {
-        let packet = queue[slot];
-        unsafe {
-            SI_QUEUED[slot] = SiPacket::empty();
-            ogc_lwp_sys::timer_cancel(SI_TRANSFER_TIMER_KEY_BASE | slot);
-            start_packet(packet);
-        }
+    let queue = unsafe { &mut *core::ptr::addr_of_mut!(SI_QUEUED) };
+    if let Some(packet) = take_next_ready(queue, after_chan, now) {
+        cancel_transfer_wake(packet.chan as usize);
+        unsafe { start_packet(packet) };
     }
 }
 
-unsafe fn start_packet_for_alarm(chan: i32) {
+fn cancel_transfer_wake(slot: usize) {
+    let handle = unsafe { SI_TRANSFER_ALARMS[slot] };
+    if handle == 0 {
+        ogc_lwp_sys::timer_cancel(SI_TRANSFER_TIMER_KEY_BASE | slot);
+    } else {
+        let _ = ogc_lwp_sys::alarm_disarm(handle, false);
+    }
+}
+
+unsafe extern "C" fn si_reserved_alarm(key: u32, _arg: *mut c_void) {
+    if let Some(slot) = reserved_alarm_slot(&unsafe { SI_TRANSFER_ALARMS }, key) {
+        unsafe { start_packet_for_alarm(slot as i32, true) };
+    }
+}
+
+unsafe fn start_packet_for_alarm(chan: i32, registered: bool) {
     if !chan_valid(chan) || unsafe { SI_BUSY_CHAN != -1 } {
         return;
     }
     let now = read_timebase();
-    let queue = unsafe { SI_QUEUED };
-    let Some(slot) = queued_packet_for_alarm(&queue, chan, now) else {
-        return;
-    };
-    let packet = queue[slot];
-    unsafe {
-        SI_QUEUED[slot] = SiPacket::empty();
-        start_packet(packet);
+    let queue = unsafe { &mut *core::ptr::addr_of_mut!(SI_QUEUED) };
+    if let Some(packet) = take_owned_ready(queue, chan, now, registered) {
+        unsafe { start_packet(packet) };
     }
 }
 
 unsafe extern "C" fn si_transfer_alarm(key: u32, _arg: *mut c_void) {
     let chan = (key as usize & 0x3) as i32;
+    if unsafe { SI_TRANSFER_ALARMS[chan as usize] != 0 } {
+        // A pre-init keyed wake cannot acquire a later reserved packet.
+        return;
+    }
     // BUG FIX: C's alarm handler only starts the packet owned by that alarm.
     // Scanning other channels here lets a stale alarm launch unrelated work.
-    unsafe { start_packet_for_alarm(chan) };
+    unsafe { start_packet_for_alarm(chan, false) };
 }
 
 unsafe fn complete_active_transfer(invoke_callback: bool) -> u32 {
@@ -920,10 +1020,15 @@ unsafe fn transfer_now(
         return 0;
     }
     let now = read_timebase();
-    let fire = if us_delay == 0 {
-        now
+    let (fire, ticks_per_second) = if us_delay == 0 {
+        (now, 0)
     } else {
-        unsafe { SI_TRANSFER_TIME[chan as usize] }.wrapping_add(si_microsecs_to_ticks(us_delay))
+        let rate = timebase_ticks_per_second();
+        let delay = u64::from(us_delay).saturating_mul(rate) / 1_000_000;
+        (
+            unsafe { SI_TRANSFER_TIME[chan as usize] }.wrapping_add(delay),
+            rate,
+        )
     };
     let packet = SiPacket {
         chan,
@@ -933,7 +1038,43 @@ unsafe fn transfer_now(
         in_len,
         callback: cb,
         fire,
+        registered_ready: false,
     };
+    let handle = unsafe { SI_TRANSFER_ALARMS[chan as usize] };
+    if handle != 0 {
+        // The initial snapshot distinguishes due submission from positive
+        // delay, before the LWP registration samples the timebase again.
+        let idle = unsafe { SI_BUSY_CHAN == -1 };
+        let slot = unsafe { &mut *core::ptr::addr_of_mut!(SI_QUEUED[chan as usize]) };
+        return match submit_reserved_packet(
+            slot,
+            packet,
+            now,
+            idle,
+            ticks_per_second,
+            |remaining| {
+                // Arm only enqueues under this IRQ guard; it cannot invoke the
+                // callback while the temporary reference to this slot is live.
+                unsafe {
+                    ogc_lwp_sys::alarm_arm(
+                        handle,
+                        Some(si_reserved_alarm),
+                        core::ptr::null_mut(),
+                        remaining,
+                        0,
+                    ) == ogc_lwp_sys::LWP_SUCCESSFUL
+                }
+            },
+        ) {
+            ReservedSubmit::Start => {
+                unsafe { start_packet(packet) };
+                1
+            }
+            ReservedSubmit::Queued => 1,
+            ReservedSubmit::Refused => 0,
+        };
+    }
+    // Missing reservation/pre-init: preserve the past keyed path verbatim.
     unsafe {
         SI_QUEUED[chan as usize] = packet;
         start_next_packet(chan - 1);
@@ -967,10 +1108,6 @@ fn timebase_ticks_per_second() -> u64 {
 
 fn si_millisecs_to_ticks(ms: u64) -> u64 {
     ms.saturating_mul(timebase_ticks_per_second()) / 1_000
-}
-
-fn si_microsecs_to_ticks(us: u32) -> u64 {
-    u64::from(us).saturating_mul(timebase_ticks_per_second()) / 1_000_000
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1557,23 +1694,29 @@ pub fn enable_polling_interrupt(enable: i32) -> u32 {
 
 pub fn init() {
     let _guard = SI_LOCK.lock();
-    unsafe {
-        if SI_ALIVE {
-            return;
+    {
+        let _interrupt_guard = ogc_sys::InterruptGuard::new();
+        unsafe {
+            if SI_ALIVE {
+                return;
+            }
+            SI_BUSY_CHAN = -1;
+            SI_POLL = 0;
+            SI_RESPONSE_VCOUNT = [0; 4];
+            SI_SAMPLING_RATE = 0;
+            SI_TYPE = [SI_ERROR_NO_RESPONSE; 4];
+            SI_TYPE_TIME = [0; 4];
+            SI_TRANSFER_TIME = [0; 4];
+            SI_TYPE_CALLBACKS = [[None; 4]; 4];
+            SI_RESPONSE_VALID = [false; 4];
+            SI_CHANNEL_BUSY = [false; 4];
+            SI_ACTIVE = SiPacket::empty();
+            SI_QUEUED = [SiPacket::empty(); 4];
+            SI_TRANSFER_ALARMS = reserve_transfer_alarms(ogc_lwp_sys::alarm_create);
+            SI_ALIVE = true;
         }
-        SI_ALIVE = true;
-        SI_BUSY_CHAN = -1;
-        SI_POLL = 0;
-        SI_RESPONSE_VCOUNT = [0; 4];
-        SI_SAMPLING_RATE = 0;
-        SI_TYPE = [SI_ERROR_NO_RESPONSE; 4];
-        SI_TYPE_TIME = [0; 4];
-        SI_TRANSFER_TIME = [0; 4];
-        SI_TYPE_CALLBACKS = [[None; 4]; 4];
-        SI_RESPONSE_VALID = [false; 4];
-        SI_CHANNEL_BUSY = [false; 4];
-        SI_ACTIVE = SiPacket::empty();
-        SI_QUEUED = [SiPacket::empty(); 4];
+    }
+    unsafe {
         ogc_video::sys::register_si_sampling_refresh(refresh_sampling_at_vi_commit);
         set_sampling_rate(0);
         while read(13) & 1 != 0 {}
@@ -1914,4 +2057,329 @@ mod tests {
         );
         si_fault_clear();
     }
+}
+
+#[cfg(feature = "diagnostics")]
+mod reserved_alarm_witness {
+    use super::*;
+
+    const STEP: u64 = 60_000;
+    const LIMIT: u64 = 60_000_000;
+
+    struct Bus {
+        alarms: [usize; 4],
+        queue: [SiPacket; 4],
+        active: Option<i32>,
+        calls: [u32; 4],
+        starts: [u32; 4],
+        nominal_sample: Option<u64>,
+    }
+
+    fn enter_packet(bus: &mut Bus, packet: SiPacket) {
+        bus.active = Some(packet.chan);
+        bus.starts[packet.chan as usize] += 1;
+    }
+
+    unsafe extern "C" fn wake(key: u32, arg: *mut c_void) {
+        let bus = unsafe { &mut *arg.cast::<Bus>() };
+        if let Some(slot) = reserved_alarm_slot(&bus.alarms, key) {
+            bus.calls[slot] += 1;
+            if bus.active.is_none()
+                && let Some(packet) = take_owned_ready(
+                    &mut bus.queue,
+                    slot as i32,
+                    bus.nominal_sample.unwrap_or_else(read_timebase),
+                    true,
+                )
+            {
+                enter_packet(bus, packet);
+            }
+        }
+    }
+
+    struct OwnAlarms([usize; 4]);
+
+    impl Drop for OwnAlarms {
+        fn drop(&mut self) {
+            for handle in self.0.into_iter().filter(|handle| *handle != 0) {
+                // The driver unlinks a one-shot before its synchronous IRQ
+                // callback. Removal runs on this same core with IRQ exclusion.
+                let _ = ogc_lwp_sys::alarm_disarm(handle, true);
+            }
+        }
+    }
+
+    unsafe fn submit(ptr: *mut Bus, chan: usize, now: u64, fire: u64) -> bool {
+        let bus = unsafe { &mut *ptr };
+        let handle = bus.alarms[chan];
+        let idle = bus.active.is_none();
+        let packet = SiPacket {
+            chan: chan as i32,
+            fire,
+            ..SiPacket::empty()
+        };
+        match submit_reserved_packet(
+            &mut bus.queue[chan],
+            packet,
+            now,
+            idle,
+            timebase_ticks_per_second(),
+            |relative| {
+                (unsafe { ogc_lwp_sys::alarm_arm(handle, Some(wake), ptr.cast(), relative, 0) })
+                    == ogc_lwp_sys::LWP_SUCCESSFUL
+            },
+        ) {
+            ReservedSubmit::Start => {
+                enter_packet(bus, packet);
+                true
+            }
+            ReservedSubmit::Queued => true,
+            ReservedSubmit::Refused => false,
+        }
+    }
+
+    fn observe(bus: *mut Bus, report: impl Fn(&Bus) -> bool) -> bool {
+        let start = read_timebase();
+        loop {
+            let matched = {
+                let _irq = ogc_sys::InterruptGuard::new();
+                report(unsafe { &*bus })
+            };
+            if matched {
+                return true;
+            }
+            if read_timebase().wrapping_sub(start) >= LIMIT {
+                return false;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    fn wait_crossing(fire: u64) -> bool {
+        let start = read_timebase();
+        loop {
+            let now = read_timebase();
+            if now.wrapping_sub(fire) as i64 >= 0 {
+                return true;
+            }
+            if now.wrapping_sub(start) >= LIMIT {
+                return false;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    fn small_tick_plan(rate: u64) -> bool {
+        let mut q = [SiPacket::empty(); 4];
+        let packet = |fire| SiPacket {
+            chan: 0,
+            fire,
+            ..SiPacket::empty()
+        };
+        if !matches!(
+            submit_reserved_packet(&mut q[0], packet(100), 100, true, rate, |_| {
+                panic!("due request must not arm")
+            }),
+            ReservedSubmit::Start
+        ) || q[0].chan != -1
+        {
+            return false;
+        }
+        for (nominal, registered) in [(1, 0), (2, 1)] {
+            let mut actual = None;
+            let result = submit_reserved_packet(
+                &mut q[0],
+                packet(100 + nominal),
+                100,
+                true,
+                rate,
+                |ticks| {
+                    actual = Some(ticks);
+                    true
+                },
+            );
+            if !matches!(result, ReservedSubmit::Queued)
+                || actual != Some(registered)
+                || q[0].fire != 100 + nominal
+                || !q[0].registered_ready
+                || take_next_ready(&mut q, 3, 100).is_some()
+                || take_owned_ready(&mut q, 0, 100, false).is_some()
+            {
+                return false;
+            }
+            q[0] = SiPacket::empty();
+        }
+        true
+    }
+
+    pub(super) fn run() -> u32 {
+        let mut bus = Bus {
+            alarms: [0; 4],
+            queue: [SiPacket::empty(); 4],
+            active: None,
+            calls: [0; 4],
+            starts: [0; 4],
+            nominal_sample: None,
+        };
+        let ptr = core::ptr::addr_of_mut!(bus);
+        let alarms = OwnAlarms(reserve_transfer_alarms(ogc_lwp_sys::alarm_create));
+        if alarms.0.contains(&0) {
+            return 0;
+        }
+        let mut result = 1;
+        {
+            let _irq = ogc_sys::InterruptGuard::new();
+            unsafe { (*ptr).alarms = alarms.0 };
+            let now = read_timebase();
+            if unsafe { submit(ptr, 0, now, now) && (*ptr).active == Some(0) } {
+                result |= 2;
+            }
+            unsafe {
+                (*ptr).active = None;
+                (*ptr).starts = [0; 4];
+            }
+            let now = read_timebase();
+            let fire = now.wrapping_add(STEP);
+            if !unsafe { submit(ptr, 0, now, fire) } || !wait_crossing(fire) {
+                return result;
+            }
+            // Owner 0 is due, but its interrupt remains excluded. Submitting
+            // owner 1 still in the future must not run owner 0 from this call.
+            let later = read_timebase();
+            if unsafe {
+                submit(ptr, 1, later, later.wrapping_add(8 * STEP))
+                    && (*ptr).active.is_none()
+                    && (*ptr).calls == [0; 4]
+                    && (*ptr).queue[0].chan == 0
+                    && (*ptr).queue[1].chan == 1
+            } {
+                result |= 4;
+            }
+        }
+        if observe(ptr, |bus| bus.calls[0] == 1 && bus.starts[0] == 1) {
+            result |= 8;
+        }
+        {
+            let _irq = ogc_sys::InterruptGuard::new();
+            // Keep 1 inert and independent while using fresh crossed cases.
+            let _ = ogc_lwp_sys::alarm_disarm(unsafe { (*ptr).alarms[1] }, false);
+            unsafe { (*ptr).queue[1] = SiPacket::empty() };
+            let start = read_timebase();
+            let fire = start.wrapping_add(STEP);
+            if !wait_crossing(fire)
+                || !unsafe {
+                    submit(ptr, 2, start, fire)
+                        && (*ptr).active == Some(0)
+                        && (*ptr).queue[2].chan == 2
+                }
+            {
+                return result;
+            }
+        }
+        if observe(ptr, |bus| {
+            bus.calls[2] == 1 && bus.starts[2] == 0 && bus.queue[2].chan == 2
+        }) {
+            let _irq = ogc_sys::InterruptGuard::new();
+            let bus = unsafe { &mut *ptr };
+            bus.active = None;
+            if let Some(packet) = take_next_ready(&mut bus.queue, 0, read_timebase())
+                && packet.chan == 2
+            {
+                enter_packet(bus, packet);
+                result |= 16;
+            }
+        }
+        {
+            let _irq = ogc_sys::InterruptGuard::new();
+            unsafe { (*ptr).active = None };
+            let now = read_timebase();
+            let fire = now.wrapping_add(STEP);
+            if !wait_crossing(fire)
+                || !unsafe {
+                    submit(ptr, 3, now, fire)
+                        && (*ptr).active.is_none()
+                        && (*ptr).queue[3].chan == 3
+                }
+            {
+                return result;
+            }
+        }
+        if observe(ptr, |bus| {
+            bus.calls[3] == 1 && bus.starts[3] == 1 && bus.queue[3].chan == -1
+        }) {
+            result |= 32;
+        }
+        // A valid private reserved handle cannot need another allocation for
+        // a subsequent arm; once delivered, verify no spontaneous repeat.
+        let settle = read_timebase().wrapping_add(2 * STEP);
+        if wait_crossing(settle) {
+            let _irq = ogc_sys::InterruptGuard::new();
+            let bus = unsafe { &*ptr };
+            if bus.calls[0] == 1 && bus.calls[2] == 1 && bus.calls[3] == 1 {
+                result |= 64;
+            }
+        }
+        if small_tick_plan(40_500_000) {
+            result |= 128;
+        }
+        if small_tick_plan(60_750_000) {
+            result |= 256;
+        }
+
+        // Real PowerPC/LWP owns the zero-relative one-shot. Only the local
+        // SI state projection freezes its nominal clock, since one physical
+        // tick need not remain after the interrupt entry instructions.
+        let armed = {
+            let _irq = ogc_sys::InterruptGuard::new();
+            let now = read_timebase();
+            unsafe {
+                (*ptr).active = None;
+                (*ptr).nominal_sample = Some(now);
+                submit(ptr, 3, now, now.wrapping_add(1))
+                    && (*ptr).queue[3].fire == now.wrapping_add(1)
+                    && take_next_ready(&mut (*ptr).queue, 2, now).is_none()
+                    && (*ptr).calls[3] == 1
+            }
+        };
+        if armed
+            && observe(ptr, |bus| {
+                bus.calls[3] == 2
+                    && bus.starts[3] == 2
+                    && bus.queue[3].chan == -1
+                    && bus.active == Some(3)
+            })
+        {
+            let until = read_timebase().wrapping_add(2 * STEP);
+            if wait_crossing(until) {
+                let _irq = ogc_sys::InterruptGuard::new();
+                if unsafe { (*ptr).calls[3] == 2 && (*ptr).starts[3] == 2 } {
+                    result |= 512;
+                }
+            }
+        }
+        result
+    }
+}
+
+/// Read-only owner coverage for the private normal no-controller probe.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub fn si_diagnostic_reserved_slot_mask() -> u32 {
+    let _irq = ogc_sys::InterruptGuard::new();
+    unsafe { SI_TRANSFER_ALARMS }
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (slot, handle)| {
+            mask | (u32::from(handle != 0) << slot)
+        })
+}
+
+/// Real LWP alarms, inert local SI command state, and no peripheral operations.
+/// # Safety
+/// Call only from the dedicated timer witness after CPU/LWP initialization
+/// and with its private bounded workspace installed.
+#[cfg(feature = "diagnostics")]
+#[doc(hidden)]
+pub unsafe fn si_diagnostic_reserved_alarms() -> u32 {
+    reserved_alarm_witness::run()
 }
