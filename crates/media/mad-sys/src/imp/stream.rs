@@ -94,16 +94,21 @@ pub(crate) unsafe fn publish_codec(owner: &StreamOwner, stream: &mut MadStream) 
 }
 
 pub(crate) fn publish_stream_fields(codec: &Stream, stream: &mut MadStream) {
+    publish_header_stream_fields(codec, stream);
+    stream.anc_ptr = bitptr_to_abi(stream.buffer, codec.anc_ptr);
+    stream.anc_bitlen = codec.anc_bitlen;
+    stream.md_len = codec.md_len;
+    stream.options = codec.options as i32;
+}
+
+// Header parsing advances the transport cursor, but does not own ancillary data.
+pub(crate) fn publish_header_stream_fields(codec: &Stream, stream: &mut MadStream) {
     stream.skiplen = codec.skiplen;
     stream.sync = i32::from(codec.sync);
     stream.freerate = codec.freerate;
     stream.this_frame = pointer_at(stream.buffer, codec.this_frame);
     stream.next_frame = pointer_at(stream.buffer, codec.next_frame);
     stream.ptr = bitptr_to_abi(stream.buffer, codec.ptr);
-    stream.anc_ptr = bitptr_to_abi(stream.buffer, codec.anc_ptr);
-    stream.anc_bitlen = codec.anc_bitlen;
-    stream.md_len = codec.md_len;
-    stream.options = codec.options as i32;
     stream.error = codec.error as i32;
 }
 

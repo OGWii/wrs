@@ -1590,11 +1590,11 @@ mad-sys,src/imp/decoder.rs,decoder_finish,54,pure,host-test,crates/media/mad-sys
 mad-sys,src/imp/decoder.rs,decoder_init,20,pure,host-test,crates/media/mad-sys/src/imp/decoder.rs,terminal_buffer_pointer_error_fails_and_releases_sync_state
 mad-sys,src/imp/decoder.rs,decoder_run,68,pure,host-test,crates/media/mad-sys/src/imp/decoder.rs,terminal_buffer_pointer_error_fails_and_releases_sync_state
 mad-sys,src/imp/frame.rs,frame_decode,177,pure,host-test,crates/media/mad-sys/src/imp/frame.rs,layer1_decode_sets_ancillary_range_after_audio_bits
-mad-sys,src/imp/stream.rs,stream_buffer,214,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
-mad-sys,src/imp/stream.rs,stream_errorstr,282,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_error_strings_preserve_bad_mode_exception_and_unknown_values
-mad-sys,src/imp/stream.rs,stream_init,181,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
-mad-sys,src/imp/stream.rs,stream_skip,243,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
-mad-sys,src/imp/stream.rs,stream_sync,259,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
+mad-sys,src/imp/stream.rs,stream_buffer,219,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
+mad-sys,src/imp/stream.rs,stream_errorstr,287,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_error_strings_preserve_bad_mode_exception_and_unknown_values
+mad-sys,src/imp/stream.rs,stream_init,186,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
+mad-sys,src/imp/stream.rs,stream_skip,248,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
+mad-sys,src/imp/stream.rs,stream_sync,264,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_buffer_skip_and_sync_preserve_real_cursor_state
 mad-sys,src/imp/synth.rs,synth_frame,106,pure,host-test,crates/media/mad-sys/src/imp/synth.rs,synth_uses_abi_subband_samples_and_persists_core_filter_state
 mad-sys,src/imp/synth.rs,synth_init,76,pure,host-test,crates/media/mad-sys/src/imp/synth.rs,synth_init_and_mute_reset_filter_and_preserve_pcm_on_mute
 mad-sys,src/imp/synth.rs,synth_mute,90,pure,host-test,crates/media/mad-sys/src/imp/synth.rs,synth_init_and_mute_reset_filter_and_preserve_pcm_on_mute
@@ -1603,7 +1603,7 @@ mad-sys,src/imp/frame.rs,frame_init,143,pure,host-test,crates/media/mad-sys/src/
 mad-sys,src/imp/frame.rs,frame_mute,270,pure,host-test,crates/media/mad-sys/src/imp/frame.rs,frame_init_mute_and_finish_clear_owned_state
 mad-sys,src/imp/frame.rs,header_decode,126,pure,host-test,crates/media/mad-sys/src/imp/frame.rs,header_decode_reads_fixed_mpeg_header_and_reports_truncation
 mad-sys,src/imp/frame.rs,header_init,115,pure,host-test,crates/media/mad-sys/src/imp/frame.rs,header_decode_reads_fixed_mpeg_header_and_reports_truncation
-mad-sys,src/imp/stream.rs,stream_finish,195,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_finish_releases_allocated_owner
+mad-sys,src/imp/stream.rs,stream_finish,200,pure,host-test,crates/media/mad-sys/src/imp/stream.rs,stream_finish_releases_allocated_owner
 mad-sys,src/imp/timer.rs,timer_string,138,pure,host-test,crates/media/mad-sys/src/imp/timer.rs,timer_string_writes_expected_text_and_rejects_invalid_units
 ogc-ui,src/tree.rs,add_label,353,pure,host-test,crates/services/ogc-ui/src/tree.rs,public_layout_helpers_produce_exact_child_bounds
 ogc-ui,src/tree.rs,bounds,326,pure,host-test,crates/services/ogc-ui/src/tree.rs,public_layout_helpers_produce_exact_child_bounds

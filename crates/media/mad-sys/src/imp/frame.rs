@@ -132,7 +132,7 @@ pub unsafe fn header_decode(header: *mut MadHeader, stream_ptr: *mut MadStream) 
     if let Ok(decoded) = result {
         unsafe { *header = header_to_abi(decoded) };
     }
-    unsafe { stream::publish_stream_fields(&codec, &mut *stream_ptr) };
+    unsafe { stream::publish_header_stream_fields(&codec, &mut *stream_ptr) };
     if result.is_ok() { 0 } else { -1 }
 }
 
