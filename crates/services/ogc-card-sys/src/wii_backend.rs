@@ -16,7 +16,7 @@ use ogc_system_sys::{_sys_lock_sram, _sys_lock_sram_ex, _sys_unlock_sram, _sys_u
 
 use ogc_exi::{
     EXI_DEVICE_0, EXI_MEMCARD59, EXI_MEMCARD123, EXI_MEMCARD251, EXI_MEMCARD507, EXI_MEMCARD1019,
-    EXI_MEMCARD2043, EXI_READ, EXI_SPEED1MHZ, EXI_SPEED16MHZ, EXI_WRITE,
+    EXI_MEMCARD2043, EXI_READ, EXI_SPEED16MHZ, EXI_WRITE,
 };
 
 use super::*;
@@ -1680,23 +1680,6 @@ fn imm_raw_chunk(chn: i32, data: *mut c_void, len: u32, mode: u32) -> bool {
     true
 }
 
-fn exi_get_id(chn: i32) -> Option<u32> {
-    if !chan_valid(chn) || !lock_channel(chn) {
-        return None;
-    }
-    if !select_raw(chn, EXI_DEVICE_0, EXI_SPEED1MHZ) {
-        unlock_channel(chn);
-        return None;
-    }
-    let mut reg = 0u32;
-    let mut id = 0u32;
-    let ok = imm_raw(chn, (&mut reg as *mut u32).cast(), 2, EXI_WRITE)
-        && imm_raw(chn, (&mut id as *mut u32).cast(), 4, EXI_READ);
-    let _ = deselect_raw(chn);
-    unlock_channel(chn);
-    if ok { Some(id) } else { None }
-}
-
 struct MemoryCardStatusBus {
     channel: i32,
     wait: bool,
@@ -1799,9 +1782,12 @@ pub unsafe fn probe_ex(chn: i32, mem_size: *mut i32, sect_size: *mut i32) -> i32
             }
             return result;
         }
-        let Some(id) = exi_get_id(chn) else {
+        // Reuse EXI's insertion-keyed ID instead of reselecting a channel
+        // another client may legally own.
+        let mut id = 0;
+        if ogc_exi::get_id(chn, EXI_DEVICE_0, &mut id) == 0 {
             return CARD_ERROR_BUSY;
-        };
+        }
         let Some(geometry) = card_geometry_from_id(id) else {
             SLOT_PRESENT[slot].store(false, Ordering::Release);
             SLOT_ID[slot].store(id, Ordering::Release);

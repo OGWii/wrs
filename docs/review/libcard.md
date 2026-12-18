@@ -85,3 +85,17 @@ This does not accept physically locked media, promise exact scheduling
 latency, or qualify all raw ID/clear-status/data/DMA ownership,
 quarantined hardware faults, in-flight workarea lifetime or physical
 hardware.
+
+## CARD ProbeEx borrows the shared insertion ID
+
+When an ordinary card's insertion ID is already cached by EXI,
+`CARD_ProbeEx` reads that shared observation instead of issuing a
+second raw ID exchange. This preserves a legitimate independent
+EXI owner's actual device selection. On the tested cold/contended
+path, the probe returns BUSY without modifying either geometry out
+parameter; after legitimate release normal unheld probing returns
+capacity and sector size; an absent card is NOCARD and leaves both
+outputs unchanged. These are separate from CARD mount admission and
+from a genuine foreign attachment, whose refusal remains unresolved.
+This change does not qualify raw metadata/data/DMA transactions,
+physical insertion/removal or a hardware/protected path.
