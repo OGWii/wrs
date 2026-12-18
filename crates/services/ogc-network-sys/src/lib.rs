@@ -1117,7 +1117,7 @@ mod wii_backend {
     pub unsafe fn net_get_mac_address(mac_buf: *mut c_void) -> i32 {
         unsafe {
             if mac_buf.is_null() {
-                return SOCKET_ERROR;
+                return -ogc_sysbase::error::EINVAL;
             }
             let Ok(path) = core::ffi::CStr::from_bytes_with_nul(MANAGE_PATH) else {
                 return SOCKET_ERROR;

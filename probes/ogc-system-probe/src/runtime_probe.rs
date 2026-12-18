@@ -11865,7 +11865,7 @@ fn probe_network_mac_address(logger: &mut ProbeLogger) {
             && guarded[7] == 0xa5,
     );
     let null_rc = unsafe { raw::net_get_mac_address(core::ptr::null_mut()) };
-    logger.record("Network MAC rejects null output", null_rc == -1);
+    logger.record("Network MAC rejects null output", null_rc == -22);
 }
 
 #[cfg(feature = "dolphin-automation")]
