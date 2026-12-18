@@ -128,9 +128,49 @@ struct DirState {
     mount: *const Mount,
 }
 
+enum DiscBinding {
+    Owned(DiscInterface),
+    // Valid through the mount lifetime by the raw C entry's caller contract.
+    Borrowed(*const DiscInterface),
+}
+
+impl DiscBinding {
+    fn snapshot(disc: &DiscInterface) -> Self {
+        let DiscInterface {
+            io_type,
+            features,
+            startup,
+            is_inserted,
+            read_sectors,
+            write_sectors,
+            clear_status,
+            shutdown,
+        } = *disc;
+        Self::Owned(DiscInterface {
+            io_type,
+            features,
+            startup,
+            is_inserted,
+            read_sectors,
+            write_sectors,
+            clear_status,
+            shutdown,
+        })
+    }
+
+    fn interface(&self) -> &DiscInterface {
+        match self {
+            Self::Owned(disc) => disc,
+            // SAFETY: only the raw mount entry constructs a Borrowed binding;
+            // its caller keeps the table readable for this mount's lifetime.
+            Self::Borrowed(disc) => unsafe { &**disc },
+        }
+    }
+}
+
 struct Mount {
     volume_id: [u8; VOLUME_ID_SIZE],
-    disc_interface: usize,
+    disc: DiscBinding,
     unicode: bool,
     root: Entry,
     device_name: Vec<u8>,
@@ -138,6 +178,7 @@ struct Mount {
     devoptab: Box<Devoptab>,
 }
 
+// The table is owned or covered by the raw ABI lifetime and access contract.
 unsafe impl Send for Mount {}
 
 static MOUNTS: SpinLock<BTreeMap<Vec<u8>, Box<Mount>>> = SpinLock::new(BTreeMap::new());
@@ -322,10 +363,6 @@ fn parse_iso9660(disc: &DiscInterface) -> Option<VolumeDescriptor> {
     Some(descriptor)
 }
 
-fn mount_disc(mount: &Mount) -> &DiscInterface {
-    unsafe { &*(mount.disc_interface as *const DiscInterface) }
-}
-
 fn decode_record_name(record: &[u8], unicode: bool, out: &mut [u8; ISO_MAXPATHLEN]) -> usize {
     let name_len = record[32] as usize;
     if name_len == 1 && record[33] <= 1 {
@@ -360,7 +397,7 @@ fn directory_entries(mount: &Mount, directory: &Entry) -> Option<Vec<Entry>> {
         return Some(Vec::new());
     }
     let data = read_range(
-        mount_disc(mount),
+        mount.disc.interface(),
         u64::from(directory.sector) * SECTOR_SIZE as u64,
         directory.size as usize,
     )?;
@@ -562,7 +599,7 @@ unsafe extern "C" fn iso_read(
     }
     let mount = unsafe { &*file.mount };
     let offset = u64::from(file.entry.sector) * SECTOR_SIZE as u64 + file.offset as u64;
-    let Some(data) = read_range(mount_disc(mount), offset, count) else {
+    let Some(data) = read_range(mount.disc.interface(), offset, count) else {
         unsafe { set_errno(r, sysbase::EIO) };
         return -1;
     };
@@ -862,10 +899,11 @@ fn make_devoptab(name: *const c_char, mount: *mut c_void) -> Devoptab {
     }
 }
 
-fn mount_impl(name: &CStr, disc_interface: &DiscInterface) -> bool {
+fn mount_impl(name: &CStr, disc: DiscBinding) -> bool {
     let Some(name_key) = normalize_mount_name(name) else {
         return false;
     };
+    let disc_interface = disc.interface();
     let Some(startup) = disc_interface.startup else {
         return false;
     };
@@ -893,7 +931,7 @@ fn mount_impl(name: &CStr, disc_interface: &DiscInterface) -> bool {
 
     let mut mount = Box::new(Mount {
         volume_id,
-        disc_interface: disc_interface as *const DiscInterface as usize,
+        disc,
         unicode: descriptor.unicode,
         root: descriptor.root,
         device_name,
@@ -944,8 +982,12 @@ fn volume_label_impl(name: &CStr) -> *const c_char {
     })
 }
 
+/// Mounts with an owned snapshot of the interface table.
+///
+/// The table itself need not outlive this call. Data or devices used by its
+/// callbacks are not copied and must remain available as the callbacks require.
 pub fn mount(name: &CStr, disc_interface: &DiscInterface) -> bool {
-    mount_impl(name, disc_interface)
+    mount_impl(name, DiscBinding::snapshot(disc_interface))
 }
 
 pub fn unmount(name: &CStr) -> bool {
@@ -959,15 +1001,17 @@ pub fn volume_label(name: &CStr) -> *const c_char {
 /// # Safety
 ///
 /// `name` must point to a valid NUL-terminated device name and `disc_interface`
-/// must point to a valid `DiscInterface` for the duration of the call.
+/// must point to an initialized, readable `DiscInterface` until a successful
+/// mount is unmounted. It must not be modified concurrently with this
+/// filesystem's operations. Resources used by the callbacks must remain valid
+/// for as long as the filesystem can call them.
 pub unsafe fn iso9660_mount(name: *const c_char, disc_interface: *const DiscInterface) -> bool {
     if name.is_null() || disc_interface.is_null() {
         return false;
     }
 
     let name = unsafe { CStr::from_ptr(name) };
-    let disc_interface = unsafe { &*disc_interface };
-    mount_impl(name, disc_interface)
+    mount_impl(name, DiscBinding::Borrowed(disc_interface))
 }
 
 /// # Safety
@@ -1001,7 +1045,10 @@ pub unsafe fn iso9660_get_volume_label(name: *const c_char) -> *const c_char {
 /// # Safety
 ///
 /// `name` must point to a valid NUL-terminated device name and `disc_interface`
-/// must point to a valid `DiscInterface` for the duration of the call.
+/// must point to an initialized, readable `DiscInterface` until a successful
+/// mount is unmounted. It must not be modified concurrently with this
+/// filesystem's operations. Resources used by the callbacks must remain valid
+/// for as long as the filesystem can call them.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ISO9660_Mount(
     name: *const c_char,
