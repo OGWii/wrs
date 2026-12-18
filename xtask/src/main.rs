@@ -756,9 +756,9 @@ mod probe_artifact_tests {
                 );
             }
             let expected_count = match mode {
-                Plain => 49,
-                MountedLog | Dolphin => 59,
-                AgentReport => 44,
+                Plain => 50,
+                MountedLog | Dolphin => 60,
+                AgentReport => 45,
             };
             assert_eq!(binaries.len(), expected_count, "output count in {mode:?}");
         }
