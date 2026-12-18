@@ -1068,9 +1068,6 @@ pub fn control_speaker(chan: i32, enable: i32) -> i32 {
         let Some(chan) = valid_chan(chan) else {
             return WPAD_ERR_BAD_CHANNEL as i32;
         };
-        if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED {
-            return WPAD_ERR_NOT_READY as i32;
-        }
         return powerpc_backend::control_speaker_if_present(chan, enable != 0);
     }
     if !wpad_host_compatibility_enabled() {
@@ -1530,7 +1527,7 @@ pub fn is_speaker_enabled(chan: i32) -> i32 {
         };
         if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED
             || !WPAD_CONNECTED[chan].load(Ordering::Acquire)
-            || !WPAD_SPEAKER[chan].load(Ordering::Acquire)
+            || !powerpc_backend::speaker_confirmed(chan)
         {
             return WPAD_ERR_NOT_READY as i32;
         }

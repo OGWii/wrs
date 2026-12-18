@@ -291,6 +291,22 @@ const STREAM_SLOT_MASK: usize = (1 << STREAM_SLOT_BITS) - 1;
 const STREAM_GENERATION_MASK: u32 = (1 << (usize::BITS as usize - STREAM_SLOT_BITS)) - 1;
 
 const MAX_POWERPC_SLOTS: usize = WPAD_MAX_DEVICES;
+const SPEAKER_REPORTED: u32 = 1;
+const SPEAKER_HANDSHAKE_COMPLETE: u32 = 2;
+// The receiver owns these bits. Keep them separate from submitted commands.
+static SPEAKER_OBSERVATION: [AtomicU32; MAX_POWERPC_SLOTS] =
+    [const { AtomicU32::new(0) }; MAX_POWERPC_SLOTS];
+
+pub(crate) fn speaker_confirmed(slot_idx: usize) -> bool {
+    SPEAKER_OBSERVATION[slot_idx].load(Ordering::Acquire)
+        == (SPEAKER_REPORTED | SPEAKER_HANDSHAKE_COMPLETE)
+}
+
+// The WPAD channel owns this request across remote disconnects. The physical
+// link and its submitted speaker state are reset separately at disconnect.
+static SPEAKER_PREFERENCE: [AtomicBool; MAX_POWERPC_SLOTS] =
+    [const { AtomicBool::new(false) }; MAX_POWERPC_SLOTS];
+
 static IR_GENERATION: [AtomicU32; MAX_POWERPC_SLOTS] =
     [const { AtomicU32::new(0) }; MAX_POWERPC_SLOTS];
 
@@ -343,7 +359,15 @@ fn request_initial_handshake_action(slot_idx: usize, action: HandshakeAction) ->
     let sent = match action {
         HandshakeAction::ReadExpansionId => request_initial_expansion_id(slot_idx),
         HandshakeAction::ReadCalibration => request_wii_calibration(slot_idx),
-        HandshakeAction::RefreshStatus => request_wii_status(slot_idx),
+        HandshakeAction::RefreshStatus => {
+            let submitted = request_wii_status(slot_idx);
+            if submitted {
+                SPEAKER_OBSERVATION[slot_idx]
+                    .fetch_or(SPEAKER_HANDSHAKE_COMPLETE, Ordering::AcqRel);
+                apply_initial_speaker_preference(slot_idx);
+            }
+            submitted
+        }
     };
     if sent {
         return true;
@@ -1225,10 +1249,38 @@ pub(crate) fn control_speaker(slot_idx: usize, enable: bool) -> i32 {
 }
 
 pub(crate) fn control_speaker_if_present(slot_idx: usize, enable: bool) -> i32 {
-    if !slot_is_wii_remote(slot_idx) {
+    let _guard = ServiceGuard(lwp::critical_enter());
+    if WPAD_GLOBAL_STATUS.load(Ordering::Acquire) == WPAD_STATE_DISABLED {
+        return WPAD_ERR_NOT_READY as i32;
+    }
+    SPEAKER_PREFERENCE[slot_idx].store(enable, Ordering::Release);
+    let ready = with_slot(slot_idx, |slot| {
+        slot.is_wii_remote() && slot.initial_handshake.is_complete()
+    })
+    .unwrap_or(false);
+    if !ready {
         return WPAD_ERR_NONE as i32;
     }
     control_speaker(slot_idx, enable)
+}
+
+fn apply_initial_speaker_preference(slot_idx: usize) {
+    // Normal setup queues seven commands and a new status request.
+    const SETUP_SLOTS: usize = 8;
+    let _guard = ServiceGuard(lwp::critical_enter());
+    if !SPEAKER_PREFERENCE[slot_idx].load(Ordering::Acquire)
+        || WPAD_SPEAKER[slot_idx].load(Ordering::Acquire)
+    {
+        return;
+    }
+    // Do not leave half a setup in the queue. The final handshake status
+    // request already owns a slot and remains independent of speaker output.
+    let room = with_slot(slot_idx, |slot| slot.command_queue.remaining_capacity());
+    if room.is_none_or(|room| room < SETUP_SLOTS) {
+        bluetooth_poll_mark("WPAD deferred speaker setup queue full");
+    } else if control_speaker(slot_idx, true) != WPAD_ERR_NONE as i32 {
+        bluetooth_poll_mark("WPAD deferred speaker setup failed");
+    }
 }
 
 /// Restore controllers to their resting output without dropping acknowledgments
@@ -1859,6 +1911,12 @@ fn handle_wii_status_report(slot_idx: usize, report: &[u8]) -> bool {
         return false;
     };
 
+    if status.speaker {
+        SPEAKER_OBSERVATION[chan].fetch_or(SPEAKER_REPORTED, Ordering::AcqRel);
+    } else {
+        SPEAKER_OBSERVATION[chan].fetch_and(!SPEAKER_REPORTED, Ordering::AcqRel);
+    }
+
     let mut needs_init = false;
     let mut handshake_complete = false;
     let mut reporting = StatusReporting::Defer;
@@ -2229,6 +2287,7 @@ fn clear_slot(slot_idx: usize) {
     let _ = with_slot_mut(slot_idx, |slot| *slot = ControllerSlot::new());
     if let Some(chan) = valid_chan(slot_idx as i32) {
         WPAD_SPEAKER[chan].store(false, Ordering::Release);
+        SPEAKER_OBSERVATION[chan].store(0, Ordering::Release);
         WPAD_RUMBLE[chan].store(false, Ordering::Release);
         WPAD_STREAM_LEN[chan].store(0, Ordering::Release);
         set_connected(chan, false);
@@ -2245,6 +2304,7 @@ fn hide_searching_wii_remote(slot_idx: usize) {
     clear_stream(slot_idx);
     if let Some(chan) = valid_chan(slot_idx as i32) {
         WPAD_SPEAKER[chan].store(false, Ordering::Release);
+        SPEAKER_OBSERVATION[chan].store(0, Ordering::Release);
         WPAD_RUMBLE[chan].store(false, Ordering::Release);
         WPAD_STREAM_LEN[chan].store(0, Ordering::Release);
         set_connected(chan, false);
@@ -2493,6 +2553,7 @@ fn process_hid_event(event: bt::HidEvent, registration_save_failed: &mut bool) -
                 };
             });
             if kind == ControllerKind::WiiRemote {
+                SPEAKER_OBSERVATION[slot].store(0, Ordering::Release);
                 set_connected(slot, true);
                 if !initialize_wii_remote(slot) {
                     if !with_host(|host| host.has_link(slot)).unwrap_or(false) {
@@ -2667,6 +2728,9 @@ fn probe_result(status: i32, type_: *mut u32, expansion_type: u32) -> i32 {
 pub(crate) fn init() -> i32 {
     {
         let _guard = ServiceGuard(lwp::critical_enter());
+        for preference in &SPEAKER_PREFERENCE {
+            preference.store(false, Ordering::Release);
+        }
         if !BT_HOST_READY.load(Ordering::Acquire) {
             unsafe {
                 addr_of_mut!(BT_HOST).write(MaybeUninit::new(bt::WiiHidHost::new()));

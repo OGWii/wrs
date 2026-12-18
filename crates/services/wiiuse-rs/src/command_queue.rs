@@ -227,6 +227,11 @@ impl WiiCommandQueue {
         })
     }
 
+    /// Return how many commands can be added without removing queued work.
+    pub const fn remaining_capacity(&self) -> usize {
+        WII_COMMAND_QUEUE_CAPACITY - self.len as usize
+    }
+
     pub fn active(&self) -> Option<&WiiCommand> {
         (self.len != 0).then(|| &self.commands[0])
     }
