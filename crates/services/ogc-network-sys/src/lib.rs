@@ -1454,7 +1454,16 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_recv(s: i32, mem: *mut c_void, len: i32, flags: u32) -> i32 {
-        unsafe { lwip::recv(s, mem, len, flags) }
+        unsafe {
+            net_recvfrom(
+                s,
+                mem,
+                len,
+                flags,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            )
+        }
     }
 
     /// # Safety
@@ -1473,6 +1482,13 @@ mod wii_backend {
         from: *mut Sockaddr,
         fromlen: *mut SockLenT,
     ) -> i32 {
+        if gc_raw_socket_service_closed() {
+            return if mem.is_null() || len <= 0 {
+                -ogc_sysbase::error::EINVAL
+            } else {
+                -crate::socket_error::ENOTSOCK
+            };
+        }
         unsafe { lwip::receive_from(s, mem, len, flags, from.cast(), fromlen) }
     }
 
@@ -1483,7 +1499,7 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_read(s: i32, mem: *mut c_void, len: i32) -> i32 {
-        unsafe { lwip::read(s, mem, len) }
+        unsafe { net_recv(s, mem, len, 0) }
     }
 
     /// # Safety
