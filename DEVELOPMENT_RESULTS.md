@@ -2851,3 +2851,14 @@ The measured count agrees with the C predicate for synchronized
 voices. Rust's publication, ownership and error rules remain distinct
 from the C getter lifecycle. No runtime code changed, no pending
 mail fault was injected, and no physical hardware ran.
+
+## 2026-12-19: ANSND ADPCM frame addressing
+
+The [ADPCM evidence](docs/review/evidence/2026-12-19-ansnd-adpcm-addresses/README.md)
+records 37 Wii and 37 GameCube Dolphin address/codec checks and the
+separate Wii playback control (1,440 exact PCM samples). C-equivalent
+nibble 18 can admit the first sample from the next frame. WRS uses
+nibble 15 for a complete 14-sample frame and emitted no PCM sample
+from the next frame in the Wii test. Valid translated loop addresses and predictor histories
+were checked separately. The bounds and runtime implementation were
+not changed. No native C executable or physical hardware ran.

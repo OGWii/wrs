@@ -18,6 +18,7 @@ lwp-probe,probes/lwp-probe,probe,lwp-runtime-stress,probes,false,probe,pure,lwp-
 lwbt-name-probe,probes/lwbt-name-probe,probe,lwbt-raw-name-diagnostic,probes,false,probe,pure,lwbt-name-probe
 pad-output-probe,probes/pad-output-probe,probe,native-pad-output-diagnostic,probes,false,probe,pure,pad-output-probe
 native-cond-order,probes/tuxedo-cond-order,probe,native-condition-order,probes,false,probe,pure,lwp-probe
+ansnd-adpcm-addresses,probes/ansnd-adpcm-addresses,probe,native-ansnd-adpcm,probes,false,probe,pure,audio-probe
 ansnd-active-count,probes/ansnd-active-count,probe,native-ansnd-count,probes,false,probe,pure,audio-probe
 startup-ip-ram,probes/startup-ip-ram,probe,startup-ip-ram,probes,false,probe,pure,network-probe
 tuxedo-mailbox-order,probes/tuxedo-mailbox-order,probe,native-mailbox-order,probes,false,probe,pure,lwp-probe

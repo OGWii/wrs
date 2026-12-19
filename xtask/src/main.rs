@@ -2496,6 +2496,7 @@ mod check_group_tests {
                 .collect::<Vec<_>>(),
             [
                 "ansnd-active-count",
+                "ansnd-adpcm-addresses",
                 "easycap-patterns",
                 "hello-wii",
                 "lwbt-name-probe",

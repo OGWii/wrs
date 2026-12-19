@@ -1,0 +1,15 @@
+[package]
+name = "ansnd-adpcm-addresses"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ansnd = { path = "../../crates/media/ansnd" }
+ogc-alloc = { path = "../../crates/core/ogc-alloc" }
+ogc-cache = { path = "../../crates/core/ogc-cache" }
+ogc-core = { path = "../../crates/core/ogc-core" }
+ogc-system = { path = "../../crates/core/ogc-system" }
+ogc-sys = { path = "../../crates/abi/ogc-sys" }
+
+[workspace]

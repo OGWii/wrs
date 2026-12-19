@@ -3388,3 +3388,4 @@ wiikeyboard-sys,src/lib.rs,dolphin_keyboard_configured_map_provider_probe,4907,p
 aesnd-sys,src/process_cycle.rs,process_time,76,pure,hardware-probe,probes/ogc-system-probe/src/aesnd_native_probe.rs,probe_process_metrics
 aesnd-sys,src/process_cycle.rs,process_usage,80,pure,hardware-probe,probes/ogc-system-probe/src/aesnd_native_probe.rs,probe_process_metrics
 ansnd,src/dsp/runtime.rs,active_voice_count,675,pure,hardware-probe,probes/ansnd-active-count/src/main.rs,observe
+ansnd,src/dsp.rs,adpcm_addresses,167,pure,hardware-probe,probes/ansnd-adpcm-addresses/src/main.rs,make_image
