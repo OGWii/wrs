@@ -3015,3 +3015,20 @@ independently against the integer decoder. C and Rust program
 different logical end addresses; the mapped guard and capture
 before the end leave natural completion unverified. No production
 code changed and no physical hardware ran.
+
+## 2026-12-19: ANSND ADPCM end and completion
+
+The [ADPCM natural-end fixture](probes/ansnd-pcm-parity/README.md#adpcm-natural-end-approved-boundary-difference)
+matched all 504 declared frames on Wii and GameCube Dolphin LLE.
+Pinned C played one guard sample at output frame 504, then went
+silent. Rust was silent starting at frame 504. Each guest reported
+exactly one completion. C and Rust reported completion at
+different retained-bank counts; callback timing remains open.
+
+Approved difference: keep Rust's declared playback boundary.
+The normal comparison rejects the mismatch. The scoped exception
+check requires the exact guard sample only from pinned C and
+validates all 960 frames from each guest. The Rust tracer still
+shows a lookahead into the deliberately mapped guard header.
+General guard-backing validation and physical output remain open.
+No production code changed.

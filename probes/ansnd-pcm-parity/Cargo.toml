@@ -13,6 +13,7 @@ gains = []
 loop = []
 loop-exit = []
 adpcm = []
+adpcm-end = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

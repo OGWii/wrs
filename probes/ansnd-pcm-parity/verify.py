@@ -10,15 +10,16 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8}
 
 
 def capture(args):
     if args.profile != "single" and args.source_rate != 48000:
         raise ValueError(f"{args.profile} profile requires a 48000 Hz source")
     is_exit = args.profile == "loop-exit"
-    bank_count = 5 if is_exit else 3
-    meta_words = 14 if is_exit else 9
+    is_adpcm_end = args.profile == "adpcm-end"
+    bank_count = 5 if is_exit else 4 if is_adpcm_end else 3
+    meta_words = 14 if is_exit else 12 if is_adpcm_end else 9
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -129,7 +130,7 @@ DebugModeEnabled=True
         raise RuntimeError(f"guest source rate {source_rate} does not match {args.source_rate}")
     if profile_id != PROFILES[args.profile]:
         raise RuntimeError(f"guest profile id {profile_id} does not match {args.profile}")
-    pointers = [first, second, third, *meta[12:14]]
+    pointers = [first, second, third, *(meta[11:12] if is_adpcm_end else meta[12:14])]
     if not (first != second and pointers == ([first, second] * 3)[:bank_count]
             and all(0x80000000 <= addr < 0x81800000 and addr % 32 == 0
                     for addr in (first, second))):
@@ -139,8 +140,8 @@ DebugModeEnabled=True
     min_distinct = 2 if args.profile == "clip" else 3
     if not any(banks[0]) or len(set(banks)) < min_distinct:
         raise RuntimeError(f"expected a nonzero first bank and {min_distinct} distinct banks")
-    if is_exit and any(banks[-1]):
-        raise RuntimeError("loop-exit terminal bank is not silent")
+    if (is_exit or is_adpcm_end) and any(banks[-1]):
+        raise RuntimeError(f"{args.profile} terminal bank is not silent")
     receipt = dict(mode=args.mode, backend=args.backend, source_rate=source_rate,
                    profile=args.profile,
                    dsp="LLE interpreter",
@@ -155,6 +156,11 @@ DebugModeEnabled=True
             raise RuntimeError(f"wrong loop-exit command, completion, or trigger: {meta[9:12]!r}")
         receipt.update(command_count=command_count, finished_count=finished_count,
                        trigger_ordinal=trigger_ordinal)
+    if is_adpcm_end:
+        finished_count, finished_retained = meta[9:11]
+        if finished_count != 1 or finished_retained > bank_count:
+            raise RuntimeError(f"invalid ADPCM completion metadata: {meta[9:11]!r}")
+        receipt.update(finished_count=finished_count, finished_retained=finished_retained)
     (run / "banks.pcm").write_bytes(samples)
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -26,6 +26,11 @@ EXIT_SOURCE_FRAMES = 458
 EXIT_BANKS = 5
 EXIT_FIRST_TAIL = 728
 EXIT_FIRST_SILENT = 960
+ADPCM_END_LOGICAL_FRAMES = 504
+ADPCM_END_BANKS = 4
+ADPCM_END_GUARD = (7168, 14336)
+ADPCM_END_C_SHA256 = "819a5614ca338cfdf6baab2261fec7d3596b3b56952b55f50b9b03756a981c1c"
+ADPCM_END_RUST_SHA256 = "8b3d90f23a1f32dc850e6d480c55f2c90191b7dda42f042a2754d30b155656f9"
 EXIT_SHA256 = "0f25947fbbd642b2a464892535d7912bf0fafb8808450b8cd277da07f243fefb"
 
 
@@ -67,16 +72,36 @@ def loop_levels():
     return (ramp_pair(loop_index(frame)) for frame in range(LOOP_CAPTURE_FRAMES))
 
 
-def adpcm_levels():
+def adpcm_levels(count=720):
     # Each eight-byte block has one predictor/scale header and 14
     # signed sample nibbles. Predictor zero has both coefficients zero
     # in this fixture, so only the signed nibble and scale contribute.
     # Derive the samples from their indices, independently of packing.
-    for frame in range(720):
+    for frame in range(count):
         block, index = divmod(frame, 14)
         code = (5 * index + 3 * block + 1) % 16
         sample = (code - 16 if code >= 8 else code) << (4 + block % 4)
         yield sample // 4, sample // 2
+
+
+def adpcm_end_evidence(data, receipt):
+    frames = tuple(struct.iter_unpack(">hh", data))
+    for frame, (actual, expected) in enumerate(zip(frames, adpcm_levels(ADPCM_END_LOGICAL_FRAMES))):
+        if actual != expected:
+            raise ValueError(f"{receipt['backend']}: independent ADPCM body differs at frame "
+                             f"{frame}: {actual} != {expected}")
+    terminal = len(frames) - 240
+    if any(pair != (0, 0) for pair in frames[terminal:]):
+        raise ValueError(f"{receipt['backend']}: ADPCM terminal bank is not silent")
+    after = [(i, *pair) for i, pair in enumerate(frames[ADPCM_END_LOGICAL_FRAMES:],
+                                               ADPCM_END_LOGICAL_FRAMES) if pair != (0, 0)]
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(), logical_frames=ADPCM_END_LOGICAL_FRAMES,
+                last_logical_frame=[ADPCM_END_LOGICAL_FRAMES - 1, *frames[ADPCM_END_LOGICAL_FRAMES - 1]],
+                first_post_logical_frames=[list(p) for p in frames[ADPCM_END_LOGICAL_FRAMES:
+                                                                 ADPCM_END_LOGICAL_FRAMES + 4]],
+                post_logical_nonzero_count=len(after), first_post_logical_nonzero=after[:8],
+                permanent_silence_start=after[-1][0] + 1 if after else ADPCM_END_LOGICAL_FRAMES,
+                finished_count=receipt["finished_count"], finished_retained=receipt["finished_retained"])
 
 
 def exit_landmarks(data):
@@ -114,13 +139,17 @@ def read_capture(directory, backend):
     profile = receipt.get("profile")
     if profile not in PROFILES or (profile != "single" and rate != 48000):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
-    count = EXIT_BANKS if profile == "loop-exit" else 3
+    count = EXIT_BANKS if profile == "loop-exit" else ADPCM_END_BANKS if profile == "adpcm-end" else 3
     if len(data) != count * 960:
         raise ValueError(f"{backend}: wrong capture bank count")
     if profile == "loop-exit":
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
             raise ValueError(f"{backend}: invalid exit event metadata {event!r}")
+    if profile == "adpcm-end":
+        finished = receipt.get("finished_count"), receipt.get("finished_retained")
+        if any(type(value) is not int for value in finished) or finished[0] != 1 or not 0 <= finished[1] <= count:
+            raise ValueError(f"{backend}: invalid ADPCM completion metadata {finished!r}")
     leading = receipt.get("leading_silent_callbacks")
     if type(leading) is not int or leading < 0:
         raise ValueError(f"{backend}: invalid leading silence count {leading!r}")
@@ -130,7 +159,29 @@ def read_capture(directory, backend):
     return receipt, data
 
 
-def main(c_directory, rust_directory, profile="single"):
+def approved_adpcm_end(expected, actual, observed, mode, source_rate):
+    end = ADPCM_END_LOGICAL_FRAMES * 4
+    terminal = bytes(len(actual) - end)
+    native_tail = struct.pack(">hh", *ADPCM_END_GUARD) + terminal[4:]
+    if expected[:end] != actual[:end] or expected[end:] != native_tail or actual[end:] != terminal:
+        raise ValueError("unexpected PCM outside the approved ADPCM end boundary difference")
+    if (observed["c"]["pcm_sha256"], observed["rust"]["pcm_sha256"]) != (
+        ADPCM_END_C_SHA256, ADPCM_END_RUST_SHA256
+    ):
+        raise ValueError("ADPCM end hashes do not match the approved fixture")
+    if (observed["c"]["finished_retained"], observed["rust"]["finished_retained"]) != (1, 2):
+        raise ValueError("ADPCM end raw FINISHED retained ordinals changed")
+    return dict(mode=mode, profile="adpcm-end", source_rate=source_rate,
+                differential_pass=False, approved_difference_pass=True,
+                approved_difference="rust_stops_at_declared_adpcm_decoded_length",
+                compared_bytes=len(actual), logical_body_matched_bytes=end,
+                oracle_frames_per_backend=ADPCM_END_LOGICAL_FRAMES,
+                callback_timing_parity_qualified=False, observed=observed)
+
+
+def main(c_directory, rust_directory, profile="single", approved_difference=False):
+    if approved_difference and profile != "adpcm-end":
+        raise ValueError("--adpcm-end-approved-difference requires --profile adpcm-end")
     c, expected = read_capture(c_directory, "c")
     rust, actual = read_capture(rust_directory, "rust")
     if c["mode"] != rust["mode"] or c["mode"] not in ("Wii", "GameCube"):
@@ -142,6 +193,17 @@ def main(c_directory, rust_directory, profile="single"):
     if c["profile"] != profile:
         raise ValueError(f"capture profile {c['profile']} does not match requested {profile}")
     source_rate = c["source_rate"]
+    end = None
+    if profile == "adpcm-end":
+        end = {"c": adpcm_end_evidence(expected, c), "rust": adpcm_end_evidence(actual, rust)}
+        if approved_difference:
+            print(json.dumps(approved_adpcm_end(expected, actual, end, c["mode"], source_rate), indent=2))
+            return
+        if actual != expected or any(r["post_logical_nonzero_count"] for r in end.values()):
+            print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                                  differential_pass=False, observed=end), indent=2))
+            if actual == expected:
+                raise ValueError("both ADPCM captures emitted samples past the logical end")
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))
                      if c_byte != rust_byte)
@@ -162,8 +224,11 @@ def main(c_directory, rust_directory, profile="single"):
                   for i, pair in enumerate(gain_levels()))
     elif profile == "loop":
         checks = ((frame, pair, 0) for frame, pair in enumerate(loop_levels()))
-    elif profile == "adpcm":
-        checks = ((frame, pair, 0) for frame, pair in enumerate(adpcm_levels()))
+    elif profile in ("adpcm", "adpcm-end"):
+        count = ADPCM_END_LOGICAL_FRAMES if profile == "adpcm-end" else 720
+        checks = ((frame, pair, 0) for frame, pair in enumerate(adpcm_levels(count)))
+        if end is not None:
+            landmarks = dict(differential_pass=True, observed=end)
     elif profile == "loop-exit":
         levels, landmarks = exit_landmarks(actual)
         landmarks["raw_trigger_ordinals"] = {r["backend"]: r["trigger_ordinal"] for r in (c, rust)}
@@ -205,8 +270,10 @@ if __name__ == "__main__":
     parser.add_argument("c", type=Path)
     parser.add_argument("rust", type=Path)
     parser.add_argument("--profile", choices=PROFILES, default="single")
+    parser.add_argument("--adpcm-end-approved-difference", action="store_true",
+                        help="validate only the approved guarded ADPCM end fixture difference")
     args = parser.parse_args()
     try:
-        main(args.c, args.rust, args.profile)
+        main(args.c, args.rust, args.profile, args.adpcm_end_approved_difference)
     except (KeyError, OSError, ValueError) as error:
         raise SystemExit(f"FAIL: {error}")

@@ -49,6 +49,19 @@
             feature = "loop",
             feature = "loop-exit"
         )
+    ),
+    all(
+        feature = "adpcm-end",
+        any(
+            feature = "half-rate",
+            feature = "clip",
+            feature = "order-a",
+            feature = "order-b",
+            feature = "gains",
+            feature = "loop",
+            feature = "loop-exit",
+            feature = "adpcm"
+        )
     )
 ))]
 compile_error!("select at most one PCM fixture feature");
@@ -65,14 +78,27 @@ extern crate ogc_sys;
 static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
 const FRAMES: usize = 1536;
-const ADPCM: bool = cfg!(feature = "adpcm");
-const ADPCM_BLOCKS: usize = 96;
+const ADPCM_END: bool = cfg!(feature = "adpcm-end");
+const ADPCM: bool = cfg!(feature = "adpcm") || ADPCM_END;
+const ADPCM_BLOCKS: usize = if ADPCM_END { 36 } else { 96 };
 const ADPCM_STORED_BLOCKS: usize = ADPCM_BLOCKS + 4;
 const ADPCM_INITIAL_SCALE: u16 = 0x04;
 const BANK_SIZE: usize = 960;
 const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
-const CAPTURED_BANKS: usize = if LOOP_EXIT { 5 } else { 3 };
-const META_WORDS: usize = if LOOP_EXIT { 14 } else { 9 };
+const CAPTURED_BANKS: usize = if LOOP_EXIT {
+    5
+} else if ADPCM_END {
+    4
+} else {
+    3
+};
+const META_WORDS: usize = if LOOP_EXIT {
+    14
+} else if ADPCM_END {
+    12
+} else {
+    9
+};
 const LOGICAL_FRAMES: u32 = if ADPCM {
     (ADPCM_BLOCKS * 14) as u32
 } else if LOOP_EXIT {
@@ -88,7 +114,9 @@ const GAINS: bool = cfg!(feature = "gains");
 const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if ADPCM {
+const PROFILE: u32 = if ADPCM_END {
+    8
+} else if ADPCM {
     7
 } else if LOOP_EXIT {
     6
@@ -153,6 +181,16 @@ const fn make_input(variant: usize) -> AlignedInput {
         let mut block = 0;
         while block < ADPCM_STORED_BLOCKS {
             let base = block * 8;
+            if ADPCM_END && block >= ADPCM_BLOCKS {
+                input[base] = 0x0c;
+                let mut byte = 1;
+                while byte < 8 {
+                    input[base + byte] = 0x78;
+                    byte += 1;
+                }
+                block += 1;
+                continue;
+            }
             input[base] = ADPCM_INITIAL_SCALE as u8 + (block % 4) as u8;
             let mut sample = 0;
             while sample < 14 {
@@ -221,8 +259,10 @@ static mut PCM_META: [u32; META_WORDS] = [0; META_WORDS];
 
 #[cfg(feature = "loop-exit")]
 static COMMAND_COUNT: AtomicU32 = AtomicU32::new(0);
-#[cfg(feature = "loop-exit")]
+#[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
 static FINISHED_COUNT: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "adpcm-end")]
+static FINISHED_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 #[cfg(feature = "loop-exit")]
 static TRIGGER_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -303,8 +343,12 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
             return;
         }
         match engine.voices.prepare_cycle(*id, block) {
-            #[cfg(feature = "loop-exit")]
+            #[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
             Ok(true) => {
+                #[cfg(feature = "adpcm-end")]
+                if FINISHED_COUNT.load(Ordering::Relaxed) == 0 {
+                    FINISHED_ORDINAL.store(COUNT.load(Ordering::Acquire), Ordering::Relaxed);
+                }
                 if FINISHED_COUNT.fetch_add(1, Ordering::Release) != 0 {
                     CALLBACK_FAILED.store(true, Ordering::Release);
                 }
@@ -346,10 +390,10 @@ fn queue_loop_exit(voices: &mut Voices<'_>, id: usize, block: &ParameterBlock) -
 
 fn capture_complete() -> bool {
     let complete = COUNT.load(Ordering::Acquire) == CAPTURED_BANKS as u32;
+    #[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
+    let complete = complete && FINISHED_COUNT.load(Ordering::Acquire) == 1;
     #[cfg(feature = "loop-exit")]
-    let complete = complete
-        && COMMAND_COUNT.load(Ordering::Acquire) == 1
-        && FINISHED_COUNT.load(Ordering::Acquire) == 1;
+    let complete = complete && COMMAND_COUNT.load(Ordering::Acquire) == 1;
     complete
 }
 
@@ -495,6 +539,12 @@ fn finish(status: u32) -> ! {
         POINTERS[3].load(Ordering::Relaxed),
         #[cfg(feature = "loop-exit")]
         POINTERS[4].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-end")]
+        FINISHED_COUNT.load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-end")]
+        FINISHED_ORDINAL.load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-end")]
+        POINTERS[3].load(Ordering::Relaxed),
     ];
     // SAFETY: Only this terminal path writes the report, before the stop symbol.
     unsafe { (&raw mut PCM_META).write_volatile(meta) };
