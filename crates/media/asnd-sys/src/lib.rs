@@ -26,8 +26,10 @@ mod voice_pause;
 mod voice_queue;
 use playback_clock::{PlaybackClock, SAMPLES_PER_TICK, SND_BUFFERSIZE};
 use process_time::ticks_to_nanoseconds;
-use stereo_volume::{VOICE_VOLUPDATE, set_stereo_volume};
-use voice_pause::{VOICE_PAUSE, set_voice_paused};
+#[cfg(test)]
+use stereo_volume::VOICE_VOLUPDATE;
+use stereo_volume::set_stereo_volume;
+use voice_pause::{VOICE_PAUSE, clear_pending_voice_flags, set_voice_paused};
 use voice_queue::{VOICE_SETLOOP, VOICE_UPDATE, VOICE_UPDATEADD, VoiceQueueSlot, voice_active};
 
 pub const ASND_LIB: i32 = 0x100;
@@ -810,19 +812,6 @@ fn voice_ready_for_mix(slot: usize) -> bool {
         && !voice_buffer_empty(slot)
 }
 
-fn clear_pending_voice_flags(slot: usize, mut flags: i32) -> i32 {
-    if (flags & VOICE_UPDATE) != 0 {
-        let clear_mask = !(VOICE_UPDATE | VOICE_VOLUPDATE | VOICE_UPDATEADD);
-        VOICE_FLAGS[slot].fetch_and(clear_mask, Ordering::AcqRel);
-        flags &= clear_mask;
-    } else if (flags & VOICE_VOLUPDATE) != 0 {
-        VOICE_FLAGS[slot].fetch_and(!VOICE_VOLUPDATE, Ordering::AcqRel);
-        flags &= !VOICE_VOLUPDATE;
-    }
-
-    flags
-}
-
 fn advance_voice_at_end(slot: usize, callback_invoked: &mut bool) -> bool {
     let flags = VOICE_FLAGS[slot].load(Ordering::Acquire);
     if (flags & VOICE_SETLOOP) != 0 {
@@ -873,7 +862,7 @@ fn mix_output_buffer(output: *mut u8) -> u32 {
             continue;
         }
 
-        clear_pending_voice_flags(slot, flags);
+        clear_pending_voice_flags(&VOICE_FLAGS[slot], flags);
         let mut callback_invoked = false;
         if claim_voice_callback(
             &mut callback_invoked,

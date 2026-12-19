@@ -37,3 +37,16 @@ target probe passed 11 named checks on Wii and 11 on GameCube in Dolphin.
 The tests did not start audio or DSP, run the native callback, or inject a
 live interrupt. Physical behavior and timing remain unverified. This is
 a safety improvement, not a new claim of C parity.
+
+## ASND first-service pause state
+
+Pinned C clears the pause bit with the other update bits when it services
+a newly set voice. The ordinary volume-only update does not clear pause.
+Rust now uses the same masks. This preserves pause on an already active
+voice that has no new voice update, and does not change the pause setter.
+
+The C first and later admission masks matched the Rust helper in the
+inert host comparison. A private Dolphin fixture passed ten named cases
+on Wii and ten on GameCube. It checked the production-shared masks and
+cold public status. It did not run audio playback, the native mixer
+callback, or physical hardware. Timing and callback order remain open.
