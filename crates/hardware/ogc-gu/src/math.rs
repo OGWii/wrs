@@ -1240,10 +1240,21 @@ pub unsafe fn mtx44_concat(a: *const Mtx44, b: *const Mtx44, ab: *mut Mtx44) {
 
         for row in 0..4 {
             for col in 0..4 {
-                m[row][col] = a[row][0] * b[0][col]
+                #[cfg(target_arch = "powerpc")]
+                let sum = {
+                    // The paired-single routine swaps the middle terms after row zero.
+                    let (second, third) = if row == 0 { (1, 2) } else { (2, 1) };
+                    let sum = b[0][col] * a[row][0];
+                    let sum = fma(b[second][col], a[row][second], sum);
+                    let sum = fma(b[third][col], a[row][third], sum);
+                    fma(b[3][col], a[row][3], sum)
+                };
+                #[cfg(not(target_arch = "powerpc"))]
+                let sum = a[row][0] * b[0][col]
                     + a[row][1] * b[1][col]
                     + a[row][2] * b[2][col]
                     + a[row][3] * b[3][col];
+                m[row][col] = sum;
             }
         }
 

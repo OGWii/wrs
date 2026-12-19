@@ -76,3 +76,20 @@ The Rust completeness count does not measure changes to the C reference.
 New C APIs and changed contracts need a separate source comparison through
 the existing parity ledger. They can require port work without increasing the
 Rust inventory count.
+
+## Projective 4×4 concatenation on PowerPC
+
+The pinned native C path uses a rounded first product, then fused
+additions. Row zero uses middle terms 1 then 2. Rows one through three
+use terms 2 then 1. Rust now uses that order on PowerPC. Its portable
+scalar path and the temporary used for either same-matrix alias stay
+unchanged.
+
+Private Wii and GameCube Dolphin fixtures checked finite normal values,
+cancellation, overflow, positive and negative subnormal values, and each
+same-matrix alias. The C and Rust results matched when the fixture set the
+same rounding and non-IEEE mode. It restored the original floating-point
+status and control register after each operation. The ordinary C and Rust
+guest startups used different denormal modes; this patch does not change
+either default. Non-finite payloads, floating-point exception effects,
+and physical results remain open.

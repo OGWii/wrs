@@ -1436,7 +1436,7 @@ ogc-gu,src/math.rs,mtx_quat,1170,compatibility-forwarder,host-test,tests/ogc-gu-
 ogc-gu,src/math.rs,mtx44_identity,1189,compatibility-forwarder,host-test,tests/ogc-gu-host-tests/src/tests.rs,full_matrix_copy_concat_and_inverse
 ogc-gu,src/math.rs,mtx44_copy,1214,compatibility-forwarder,host-test,crates/hardware/ogc-gu/src/math.rs,matrix_operations_support_in_place_outputs
 ogc-gu,src/math.rs,mtx44_concat,1225,compatibility-forwarder,host-test,tests/ogc-gu-host-tests/src/tests.rs,full_matrix_copy_concat_and_inverse
-ogc-gu,src/math.rs,mtx44_inverse,1261,compatibility-forwarder,host-test,tests/ogc-gu-host-tests/src/tests.rs,full_matrix_copy_concat_and_inverse
+ogc-gu,src/math.rs,mtx44_inverse,1272,compatibility-forwarder,host-test,tests/ogc-gu-host-tests/src/tests.rs,full_matrix_copy_concat_and_inverse
 ogc-usbstorage-lifecycle,src/transport.rs,reset,37,protocol,host-test,crates/services/ogc-usbstorage-lifecycle/src/transport.rs,reset_reports_each_failure_and_completes_recovery_in_order,reset
 ogc-usbstorage-lifecycle,src/transport.rs,suspend,121,protocol,host-test,crates/services/ogc-usbstorage-lifecycle/src/transport.rs,suspend_failure_preserves_state_and_allows_retry,suspend
 aesnd-sys,src/lib.rs,reset,699,hardware,hardware-probe,probes/ogc-system-probe/src/aesnd_stream_probe.rs,run_case
