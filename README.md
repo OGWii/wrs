@@ -1,4 +1,6 @@
-# libogc-rs
+# WRS — Wii Rust SDK
+
+<img src="docs/wrs-icon.png" width="128" height="128" alt="WRS icon with a white motion controller inside an orange gear">
 
 Build native Wii homebrew in Rust. This SDK provides a PowerPC runtime,
 hardware and system services, and Rust interfaces alongside libogc-compatible
