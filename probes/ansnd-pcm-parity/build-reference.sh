@@ -1,0 +1,54 @@
+#!/bin/sh
+# Build the read-only pinned native reference with the prebuilt libogc2 base archives.
+set -eu
+if [ "$#" -ne 4 ]; then
+    echo "Usage: $0 WRS LIBANSND LIBOGC2 WORK" >&2
+    exit 2
+fi
+sdk=$(cd "$1" && pwd)
+reference=$(cd "$2" && pwd)
+libogc2=$(cd "$3" && pwd)
+work=$(cd "$4" && pwd)
+fixture=$(cd "$(dirname "$0")" && pwd)
+: "${DEVKITPRO:?Set DEVKITPRO}"
+: "${DEVKITPPC:?Set DEVKITPPC}"
+test "$(git -C "$reference" rev-parse HEAD)" = 2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7
+test "$(git -C "$libogc2" rev-parse HEAD)" = 17ad8523181bc71258c4eb4ac4aacdd5169298ac
+test -z "$(git -C "$reference" status --porcelain)"
+test -z "$(git -C "$libogc2" diff HEAD --name-only)"
+mkdir "$work/pcm-c" "$work/pcm-c/dsp" "$work/pcm-c/generated"
+cd "$work/pcm-c"
+ln -s "$reference/src/dspmixer.s" dsp/dspmixer.s
+rustc --edition 2024 "$sdk/crates/media/ansnd/build.rs" -o assemble-mixer
+OUT_DIR="$PWD/generated" ./assemble-mixer
+python3 -B - <<'PY'
+import hashlib
+from pathlib import Path
+
+root = Path("generated")
+data = (root / "dspmixer.bin").read_bytes()
+if (len(data), hashlib.sha256(data).hexdigest()) != (
+    1184, "28bdcc1abb9083df745187ad9beac5e1e4823e628d8a2a6590a823f0d442823b"
+):
+    raise SystemExit("C DSP source did not reproduce the pinned upstream digest")
+lines = [", ".join(f"0x{b:02x}" for b in data[i:i+16]) for i in range(0, len(data), 16)]
+(root / "dspmixer.h").write_text(
+    "static const unsigned char dspmixer[] __attribute__((aligned(32))) = {\n"
+    + ",\n".join(lines)
+    + "\n};\nstatic const unsigned dspmixer_size = sizeof(dspmixer);\n"
+)
+PY
+for spec in wii:mrvl:HW_RVL cube:mogc:HW_DOL; do
+    target=${spec%%:*}
+    rest=${spec#*:}
+    machine=${rest%:*}
+    define=${rest#*:}
+    cc="$DEVKITPPC/bin/powerpc-eabi-gcc"
+    "$cc" "-$machine" -O2 -mcpu=750 -meabi -mhard-float -DGEKKO "-D$define" \
+        -fno-math-errno -I"$libogc2/include" -I"$reference/include" -I"$PWD/generated" \
+        -c "$reference/src/ansndlib.c" -o "$target-reference.o"
+    "$cc" "-$machine" -O2 -mcpu=750 -meabi -mhard-float -DGEKKO "-D$define" \
+        -I"$libogc2/include" -I"$reference/include" "$fixture/oracle.c" "$target-reference.o" \
+        -L"$libogc2/lib/$target" -Wl,--gc-sections -logc -lm -o "c-$target.elf"
+    "$DEVKITPRO/tools/bin/elf2dol" "c-$target.elf" "c-$target.dol"
+done

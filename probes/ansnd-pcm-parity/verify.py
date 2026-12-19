@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Read the three retained ANSND PCM banks from private Dolphin."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import time
+
+
+def capture(args):
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(args.support.resolve()))
+    from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
+
+    run = args.run.resolve()
+    run.mkdir(mode=0o700)
+    rebuilt = run / "converted.dol"
+    command = [str(args.converter.resolve())]
+    if args.backend == "rust":
+        command.append("elf-to-dol")
+    subprocess.run([*command, str(args.elf.resolve()), str(rebuilt)], check=True, timeout=10,
+                   capture_output=True)
+    dol_bytes = args.dol.read_bytes()
+    if rebuilt.read_bytes() != dol_bytes:
+        raise RuntimeError("ELF does not reproduce the run's DOL")
+
+    tracked = {"PCM_BANKS", "PCM_META", "pcm_complete"}
+    names = {}
+    nm = subprocess.check_output([str(args.nm), "--defined-only", str(args.elf)],
+                                 text=True, timeout=10)
+    for line in nm.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] in tracked:
+            if parts[2] in names:
+                raise RuntimeError(f"duplicate ELF symbol: {parts[2]}")
+            names[parts[2]] = int(parts[0], 16)
+    if names.keys() != tracked:
+        raise RuntimeError("missing guest report symbol")
+    config = run / "Config"
+    config.mkdir()
+    trace = run / "Dump" / "DSP" / "dsp.pcap"
+    trace.parent.mkdir(parents=True)
+    write_dolphin_config(config, """
+[Core]
+CPUThread=False
+SerialPort1=0
+WiiSDCard=False
+[Interface]
+UsePanicHandlers=False
+DebugModeEnabled=True
+""")
+    log_categories = ("BOOT", "WII_IPC", "IOS_STM", "IOS_ES", "IOS_FS")
+    (config / "Logger.ini").write_text(
+        "[Options]\nWriteToFile=True\nVerbosity=5\n[Logs]\n"
+        + "".join(f"{category}=True\n" for category in log_categories)
+    )
+    endpoint = LocalDebuggerEndpoint(run)
+    endpoint.require_unused()
+    command = [str(args.dolphin.resolve()), "-p", "headless", "-u", str(run),
+               "-e", str(args.dol.resolve()), "-v", "Null", "-C", endpoint.config,
+               "-C", "Dolphin.Core.SerialPort1=0", "-C", "Dolphin.Core.DSPHLE=False",
+               "-C", "Dolphin.DSP.EnableJIT=False", "-C", "Dolphin.DSP.CaptureLog=True",
+               "-C", "Dolphin.DSP.Backend=No Audio Output"]
+    with (run / "stdout.log").open("wb") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 8
+            while True:
+                try:
+                    conn = endpoint.connect(.25)
+                    break
+                except OSError:
+                    if process.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("private debugger did not start")
+                    time.sleep(.05)
+            with conn:
+                debugger = Debugger(conn, names)
+                debugger.command("?")
+                debugger.breakpoint(names["pcm_complete"])
+                debugger.send("c")
+                debugger.stopped_at(names["pcm_complete"], 20)
+                meta = struct.unpack(">8I", debugger.memory(names["PCM_META"], 32))
+                samples = debugger.memory(names["PCM_BANKS"], 3 * 960)
+                debugger.breakpoint(names["pcm_complete"], install=False)
+                debugger.send("c")
+                # Keep the debugger socket open until the emulator exits.
+                # Wait for the frontend's startup work before asking it to stop.
+                deadline = time.monotonic() + 3
+                while process.poll() is None and time.monotonic() < deadline:
+                    if b"| LLE" in (run / "stdout.log").read_bytes():
+                        break
+                    time.sleep(.05)
+                process.terminate()
+                process.wait(timeout=10)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            endpoint.remove_socket()
+    output = (run / "stdout.log").read_text(errors="replace")
+    if output.count(f"Starting core = {args.mode} mode") != 1:
+        raise RuntimeError("wrong console mode")
+    # The LLE core creates this stream. The status text can be skipped
+    # if a short guest finishes before the frontend prints its title.
+    with trace.open("rb") as stream:
+        if stream.read(4) not in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4") or trace.stat().st_size <= 24:
+            raise RuntimeError("missing LLE DSP activity")
+    if process.returncode != 0:
+        raise RuntimeError(f"Dolphin did not shut down cleanly: {process.returncode}")
+    marker, status, leading, count, first, second, third, reserved = meta
+    if marker != 0x50434D42 or status != 1 or count != 3 or reserved != 0:
+        raise RuntimeError(f"guest result mismatch: {meta!r}")
+    if not (first == third and first != second
+            and all(0x80000000 <= addr < 0x81800000 and addr % 32 == 0
+                    for addr in (first, second))):
+        raise RuntimeError(f"output banks did not alternate: {meta!r}")
+    banks = [samples[i:i+960] for i in range(0, len(samples), 960)]
+    if not any(banks[0]) or len(set(banks)) != 3:
+        raise RuntimeError("expected a nonzero first bank and three distinguishable banks")
+    receipt = dict(mode=args.mode, backend=args.backend, dsp="LLE interpreter",
+                   dol_sha256=hashlib.sha256(dol_bytes).hexdigest(),
+                   elf_sha256=hashlib.sha256(args.elf.read_bytes()).hexdigest(),
+                   leading_silent_callbacks=leading, bank_pointers=[first, second, third],
+                   bank_sha256=[hashlib.sha256(bank).hexdigest() for bank in banks])
+    (run / "banks.pcm").write_bytes(samples)
+    (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    print(json.dumps(receipt, indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("elf", "dol", "dolphin", "support", "converter", "nm", "run"):
+        parser.add_argument(f"--{flag}", type=Path, required=True)
+    parser.add_argument("--mode", choices=("Wii", "GameCube"), required=True)
+    parser.add_argument("--backend", choices=("c", "rust"), required=True)
+    try:
+        capture(parser.parse_args())
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"FAIL: {error}")

@@ -1,0 +1,199 @@
+/* Native libansnd control for the three-bank ANSND PCM comparison. */
+#include <gccore.h>
+#include <ogc/lwp_watchdog.h>
+#if defined(HW_DOL)
+#include <ogc/aram.h>
+#include <ogc/arqueue.h>
+#endif
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "ansndlib.h"
+
+enum {
+    FRAME_COUNT = 1536,
+    BANK_BYTES = 960,
+    BANK_COUNT = 3,
+    MARKER = 0x50434d42,
+    WAIT_MS = 2000,
+};
+enum {
+    META_MARKER,
+    META_STATUS,
+    META_LEADING_ZERO,
+    META_CAPTURED,
+    META_FIRST_POINTER,
+    META_RESERVED = 7,
+};
+
+_Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
+_Alignas(32) volatile uint32_t PCM_META[8];
+static _Alignas(32) int16_t samples[FRAME_COUNT];
+
+#if defined(HW_DOL)
+static u32 aram_allocations[1];
+static ARQRequest aram_request;
+static volatile unsigned int aram_done;
+
+static void aram_complete(ARQRequest *request)
+{
+    if (request == &aram_request) {
+        aram_done = 1;
+    }
+}
+#endif
+
+__attribute__((noinline, used, noreturn))
+void pcm_complete(void)
+{
+    // The Wii SDK marks its power event for the owner thread to handle.
+    // The debugger has already read the result when the host sends it.
+    while (SYS_MainLoop()) {
+        usleep(10000);
+    }
+    exit(0);
+}
+
+static __attribute__((noreturn)) void finish(uint32_t status)
+{
+    PCM_META[META_STATUS] = status;
+    PCM_META[META_MARKER] = MARKER;
+    DCFlushRange(PCM_BANKS, sizeof PCM_BANKS);
+    DCFlushRange((void *)PCM_META, sizeof PCM_META);
+    pcm_complete();
+}
+
+static uint32_t failure(uint32_t stage, int code)
+{
+    return (stage << 16) | ((uint32_t)code & 0xffff);
+}
+
+static int timed_out(u64 start)
+{
+    return ticks_to_millisecs(gettime() - start) >= WAIT_MS;
+}
+
+static void capture(void *buffer, u32 length, void *context)
+{
+    unsigned int count = PCM_META[META_CAPTURED];
+    if (count >= BANK_COUNT || PCM_META[META_STATUS] != 0) {
+        return;
+    }
+    if (buffer == NULL || length != BANK_BYTES || context != PCM_BANKS) {
+        PCM_META[META_STATUS] = failure(7, (int)length);
+        return;
+    }
+    const unsigned char *bytes = buffer;
+    if (count == 0) {
+        unsigned int offset = 0;
+        while (offset < BANK_BYTES && bytes[offset] == 0) {
+            ++offset;
+        }
+        if (offset == BANK_BYTES) {
+            ++PCM_META[META_LEADING_ZERO];
+            return;
+        }
+    }
+    memcpy(PCM_BANKS[count], bytes, BANK_BYTES);
+    PCM_META[META_FIRST_POINTER + count] = (uint32_t)(uintptr_t)buffer;
+    __asm__ volatile ("" ::: "memory");
+    PCM_META[META_CAPTURED] = count + 1;
+}
+
+int main(void)
+{
+    VIDEO_Init();
+    GXRModeObj *mode = VIDEO_GetPreferredMode(NULL);
+    void *framebuffer = SYS_AllocateFramebuffer(mode);
+    if (framebuffer == NULL) {
+        finish(failure(1, 1));
+    }
+    VIDEO_Configure(mode);
+    VIDEO_SetNextFramebuffer(MEM_K0_TO_K1(framebuffer));
+    VIDEO_SetBlack(false);
+    VIDEO_Flush();
+    VIDEO_WaitVSync();
+
+    for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
+        samples[i] = (int16_t)(((int)((i / 120) % 11) - 5) * 2048);
+    }
+    DCFlushRange(samples, sizeof samples);
+    u32 sample_address = MEM_VIRTUAL_TO_PHYSICAL(samples);
+
+#if defined(HW_DOL)
+    AR_Init(aram_allocations, 1);
+    ARQ_Init();
+    u32 aram_address = AR_Alloc(sizeof samples);
+    if (aram_address < AR_GetBaseAddress() || aram_address >= AR_GetSize() ||
+        sizeof samples > AR_GetSize() - aram_address) {
+        finish(failure(2, 1));
+    }
+    ARQ_PostRequestAsync(&aram_request, 0, ARQ_MRAMTOARAM, ARQ_PRIO_HI,
+                         aram_address, sample_address, sizeof samples, aram_complete);
+    u64 aram_start = gettime();
+    while (!aram_done) {
+        if (timed_out(aram_start)) {
+            finish(failure(2, 2));
+        }
+        usleep(1000);
+    }
+    sample_address = aram_address;
+#endif
+
+    int rc = ansnd_register_audio_callback(capture, PCM_BANKS);
+    if (rc != ANSND_ERROR_OK) {
+        finish(failure(3, rc));
+    }
+    rc = ansnd_initialize_samplerate(ANSND_OUTPUT_SAMPLERATE_48KHZ);
+    if (rc != ANSND_ERROR_OK) {
+        finish(failure(4, rc));
+    }
+
+    s32 voice = ansnd_allocate_voice();
+    if (voice < 0) {
+        finish(failure(5, voice));
+    }
+    const ansnd_pcm_voice_config_t config = {
+        .samplerate = 48000,
+        .format = ANSND_VOICE_PCM_FORMAT_SIGNED_16_PCM,
+        .channels = 1,
+        .pitch = 1.0f,
+        .left_volume = 0.5f,
+        .right_volume = 0.25f,
+        .frame_data_ptr = sample_address,
+        .frame_count = FRAME_COUNT,
+    };
+    rc = ansnd_configure_pcm_voice((u32)voice, &config);
+    if (rc != ANSND_ERROR_OK) {
+        finish(failure(6, rc));
+    }
+
+    u64 start = gettime();
+    do {
+        rc = ansnd_start_voice((u32)voice);
+        if (rc != ANSND_ERROR_DSP_STALLED || timed_out(start)) {
+            break;
+        }
+        usleep(1000);
+    } while (1);
+    if (rc != ANSND_ERROR_OK) {
+        finish(failure(8, rc));
+    }
+
+    start = gettime();
+    for (;;) {
+        uint32_t status = PCM_META[META_STATUS];
+        if (status != 0) {
+            finish(status);
+        }
+        if (PCM_META[META_CAPTURED] == BANK_COUNT) {
+            ansnd_uninitialize();
+            finish(1);
+        }
+        if (timed_out(start)) {
+            finish(failure(9, 1));
+        }
+        usleep(1000);
+    }
+}

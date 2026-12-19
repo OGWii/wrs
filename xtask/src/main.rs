@@ -2499,6 +2499,7 @@ mod check_group_tests {
                 "ansnd-adpcm-addresses",
                 "ansnd-allocate",
                 "ansnd-bundled-layout",
+                "ansnd-pcm-parity",
                 "easycap-patterns",
                 "hello-wii",
                 "lwbt-name-probe",

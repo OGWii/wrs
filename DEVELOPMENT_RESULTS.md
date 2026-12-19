@@ -2924,3 +2924,14 @@ independently identified the work area and both output banks.
 The normal probes also passed 35 Wii and 28 GameCube guest fields.
 No production code changed. Native C playback comparison, emulator
 timeout injection and physical hardware verification stay open.
+
+## 2026-12-19: ANSND completed PCM banks
+
+The [PCM parity probe](probes/ansnd-pcm-parity/README.md) compared the
+pinned native C and Rust implementations with the same signed mono
+48 kHz input. Wii and GameCube Dolphin each matched all 2,880 bytes
+in three consecutive completed banks. Each comparison checked six
+independent right/left sample values. C exposed three silent
+callbacks before the first retained bank; Rust exposed none.
+This fixture does not close general mixer, resampling, or physical
+audio parity. No production implementation changed.
