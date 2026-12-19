@@ -266,3 +266,60 @@ inert cases, and the extracted Rust host fixture separately exercised
 the final flag, SRAM failure, deferred insertion ordering, cursor repair,
 and reentry. Actual shutdown, physical interrupt timing and controller
 shutdown were not tested.
+
+## 2026-12-19: Development watchdog caller-stub recovery
+
+The [development wrapper probe](../../probes/ogc-system-probe/src/dev_wrapper_probe/main.rs)
+compiled and linked from WRS base `27357ec59c0d8266952d1a60d65c4980c4a6f55f`
+plus the working diff with SHA-256
+`bfe2978f0526e173712959fff40c2982358182e018849f856dbb5103d6a1bd8a`.
+The development DOL SHA-256 was
+`069e3eae4d5d1c1dd30877695c423f047998eaf58425c957295c484d4ad77b67`.
+The shared test runner used Dolphin NoGUI 2609b, headless Metal,
+debug mode, and separate private NAND profiles. It used no SD or USB
+passthrough and verified DOL identity against the linked ELF.
+
+Both cases armed the wrapper deadline before application main:
+
+- `finish-wait`: Held the normal finish path. The 10 s independent
+  deadline called loader exit with status -124 and restored the caller stub.
+- `report-stall`: The loopback receiver rejected an incomplete 375-byte
+  payload. The guest published -110. The 30 s independent deadline
+  called loader exit with status -124 and restored the caller stub.
+
+These checks did not verify execution of the restored stub, a full HBC
+return, live USB or IOS shutdown, or physical Wii recovery.
+
+## 2026-12-19: Normal Wii exit-path controls in Dolphin
+
+The [normal return probe](../../probes/ogc-system-probe/src/hbc_return_probe/main.rs)
+was built with `--no-dev` at WRS base
+`27357ec59c0d8266952d1a60d65c4980c4a6f55f` plus working-diff SHA-256
+`2a2e4c8bce8e1433cad33026eed8a629795c080ed26230cca04fb9f2ab802363`.
+DOL SHA-256:
+`4d32d8ef6cb260e35531dce1795001e2acc4e3584bf96a6af7aa5c6568662e9f`.
+ELF SHA-256:
+`e169b7e0f15ecc907ccfec2b6f892311ada9ae766359bc34936b3b0c6ac9484f`.
+
+The HBC NoGUI qualification runner at
+`79223e6dc9f9de996d68ba7981c7cd737e11db23` ran the exact artifact twice in
+Dolphin NoGUI 2609b-dirty with headless Metal and separate private profiles.
+Both runs observed the expected entry bytes, reached `main` and
+`sys_exit_to_loader` with status 0, and logged the ordered entry, system
+initialization, and return request. Both processes shut down cleanly.
+These standalone controls did not boot from an installed HBC and do not
+establish a UI return, watchdog recovery, or physical Wii behavior.
+
+### Installed-title recovery remains open
+
+A separate NoGUI Metal run used the same WRS source snapshot and the
+[development wrapper](../../probes/ogc-system-probe/src/dev_wrapper_probe/main.rs)
+DOL SHA-256
+`edc3e49776f04281e2737063ebe4281b48219b2b96ab90771f7cee8d1bea322d`.
+After its 30 s deadline, status -124 reached the restored caller stub.
+The debugger observed its real and virtual entry points, the stub main,
+and verified entry bytes for the installed OHBC title. The guest logged
+first scanout and Wiiload Listening. The independent host probe could
+not connect on loopback. This HBC build binds the assigned non-loopback
+IPv4 address; the isolated Mac test did not have a matching route.
+Full upload readiness and a post-readiness HBC screen remain unverified.

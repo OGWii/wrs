@@ -26,7 +26,7 @@ unsafe fn allocate(size: usize) -> *mut u8 {
 unsafe fn release(p: *mut u8, size: usize) {
     let start = unsafe { ptr::addr_of_mut!(WORKSPACE.0) } as usize;
     let offset = (p as usize).wrapping_sub(start);
-    if offset < 512 && offset % 128 == 0 && size != 0 && size <= 128 {
+    if offset < 512 && offset.is_multiple_of(128) && size != 0 && size <= 128 {
         FREED.fetch_or(1 << (offset / 128), Ordering::Relaxed);
     }
 }

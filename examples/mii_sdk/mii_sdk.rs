@@ -25,7 +25,7 @@ fn example() -> MiiResult<()> {
     remote.put(index, &imported)?;
     let mut image = [0; 2 * MII_REMOTE_BLOCK];
     let block = remote.build();
-    for copy in image.chunks_exact_mut(MII_REMOTE_BLOCK) {
+    for copy in image.as_chunks_mut::<MII_REMOTE_BLOCK>().0 {
         copy.copy_from_slice(&block);
     }
 

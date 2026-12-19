@@ -1098,7 +1098,7 @@ mod wii {
             lwp::create_thread(
                 &mut a,
                 Some(irq_priority_worker),
-                1usize as *mut c_void,
+                ptr::without_provenance_mut(1),
                 ptr::addr_of_mut!(IRQ_PRIORITY_A.0).cast(),
                 8192,
                 0xa0,
@@ -1106,7 +1106,7 @@ mod wii {
                 && lwp::create_thread(
                     &mut b,
                     Some(irq_priority_worker),
-                    2usize as *mut c_void,
+                    ptr::without_provenance_mut(2),
                     ptr::addr_of_mut!(IRQ_PRIORITY_B.0).cast(),
                     8192,
                     0xa0,

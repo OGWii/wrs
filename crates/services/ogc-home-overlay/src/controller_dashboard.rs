@@ -752,7 +752,9 @@ impl ControllerDashboard {
         self.joycon_session_bonds = observed.joycon_session_bonds;
         self.joycon_provisional_keys = observed.joycon_provisional_keys;
         #[cfg(feature = "native-radio-diagnostics")]
-        { self.radio_trace = observed; }
+        {
+            self.radio_trace = observed;
+        }
         let Discovery::Pending { mut initial, .. } = self.discovery else {
             return;
         };
@@ -798,8 +800,9 @@ impl ControllerDashboard {
             // A radio reset lowers cumulative counts. Use the lower baseline
             // for later events, but never count the drop itself as progress.
             initial.ready_connections = initial.ready_connections.min(observed.ready_connections);
-            initial.connection_attempts =
-                initial.connection_attempts.min(observed.connection_attempts);
+            initial.connection_attempts = initial
+                .connection_attempts
+                .min(observed.connection_attempts);
             Discovery::Pending { initial, phase }
         } else if observed.ready_connections > initial.ready_connections {
             Discovery::Connected
@@ -835,7 +838,13 @@ impl ControllerDashboard {
         can_open: bool,
         allow_find_shortcuts: bool,
     ) -> (bool, bool) {
-        self.sample_roster(snapshot, sync_pressed, can_open, allow_find_shortcuts, false)
+        self.sample_roster(
+            snapshot,
+            sync_pressed,
+            can_open,
+            allow_find_shortcuts,
+            false,
+        )
     }
 
     fn sample_roster(
@@ -852,13 +861,17 @@ impl ControllerDashboard {
         if let Some(order) = &mut self.pending_order {
             order.roster.reserve_assigned_usb(snapshot);
         }
-        let connected = snapshot.controllers().iter().copied().filter_map(|mut state| {
-            if suppress_chords {
-                state.buttons_down = Buttons::empty();
-            }
-            let id = snapshot.controller_id(state.source)?;
-            state.connected.then_some((id, state))
-        });
+        let connected = snapshot
+            .controllers()
+            .iter()
+            .copied()
+            .filter_map(|mut state| {
+                if suppress_chords {
+                    state.buttons_down = Buttons::empty();
+                }
+                let id = snapshot.controller_id(state.source)?;
+                state.connected.then_some((id, state))
+            });
         let result = self.update_roster(
             connected,
             sync_pressed,
@@ -1008,7 +1021,9 @@ fn connection_failure_label(failure: ConnectionFailure) -> alloc::string::String
         }
         ConnectionFailureDetail::L2capOpen(code) => alloc::format!("L2CAP open 0x{code:04X}"),
         ConnectionFailureDetail::L2capConfig(code) => alloc::format!("L2CAP config 0x{code:04X}"),
-        ConnectionFailureDetail::L2capCommandReject(code) => alloc::format!("L2CAP reject 0x{code:04X}"),
+        ConnectionFailureDetail::L2capCommandReject(code) => {
+            alloc::format!("L2CAP reject 0x{code:04X}")
+        }
         ConnectionFailureDetail::Timeout => "no reply".into(),
         ConnectionFailureDetail::InvalidReply => "invalid reply".into(),
         ConnectionFailureDetail::EndedWithoutStatus => unreachable!(),
@@ -1176,8 +1191,10 @@ mod tests {
             generation,
         };
         let mut dashboard = ControllerDashboard::default();
-        let mut controls = RemoteSession::default();
-        controls.rumble = false;
+        let mut controls = RemoteSession {
+            rumble: false,
+            ..RemoteSession::default()
+        };
         for _ in 0..15 {
             controls.adjust_volume(false);
         }
@@ -1467,7 +1484,10 @@ mod tests {
             dashboard.update_roster([first, pressed].into_iter(), false, false, false);
             assert_eq!(dashboard.display_slots()[0].unwrap().id, second.0);
             assert_eq!(dashboard.wii_player(3), Some(0));
-            assert_eq!(dashboard.commit_order(apply, &ControllerSnapshot::empty()), apply);
+            assert_eq!(
+                dashboard.commit_order(apply, &ControllerSnapshot::empty()),
+                apply
+            );
             assert!(!dashboard.is_ordering());
             assert_eq!(dashboard.wii_player(3), Some(u8::from(apply)));
             assert_eq!(dashboard.wii_player(2), Some(u8::from(!apply)));
@@ -1479,8 +1499,20 @@ mod tests {
         let mut dashboard = ControllerDashboard::default();
         let source = ControllerSource::WiiBluetooth(1);
         let chord = Buttons::X | Buttons::Y;
-        let first = (ControllerId { source, generation: 1 }, controller(source, chord, chord));
-        let next = (ControllerId { source, generation: 2 }, controller(source, Buttons::empty(), Buttons::empty()));
+        let first = (
+            ControllerId {
+                source,
+                generation: 1,
+            },
+            controller(source, chord, chord),
+        );
+        let next = (
+            ControllerId {
+                source,
+                generation: 2,
+            },
+            controller(source, Buttons::empty(), Buttons::empty()),
+        );
         dashboard.open_panel();
         dashboard.start_player_order();
         dashboard.update_roster([first].into_iter(), false, false, false);
@@ -1520,7 +1552,12 @@ mod tests {
         assert!(dashboard.commit_order(true, &ControllerSnapshot::empty()));
         assert_eq!(
             ids(dashboard.slots()),
-            [Some(live[1].0), Some(wired.0), Some(live[2].0), Some(other.0)]
+            [
+                Some(live[1].0),
+                Some(wired.0),
+                Some(live[2].0),
+                Some(other.0)
+            ]
         );
     }
 

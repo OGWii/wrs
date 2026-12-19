@@ -181,14 +181,19 @@ impl Volume {
         let read = disc.read_sectors.ok_or(Error::Unsupported)?;
         let write = disc.write_sectors.ok_or(Error::ReadOnly)?;
         Self::mount_writable_with_io(
-            sector_count, sector_size,
+            sector_count,
+            sector_size,
             move |sector, out| {
                 // SAFETY: the caller guarantees the DiscInterface contract.
-                unsafe { read(sector, 1, out.as_mut_ptr().cast()) }.then_some(()).ok_or(Error::Io)
+                unsafe { read(sector, 1, out.as_mut_ptr().cast()) }
+                    .then_some(())
+                    .ok_or(Error::Io)
             },
             move |sector, input| {
                 // SAFETY: the caller guarantees the DiscInterface contract.
-                unsafe { write(sector, 1, input.as_ptr().cast()) }.then_some(()).ok_or(Error::Io)
+                unsafe { write(sector, 1, input.as_ptr().cast()) }
+                    .then_some(())
+                    .ok_or(Error::Io)
             },
         )
     }
@@ -209,9 +214,15 @@ impl Volume {
         let mut scratch = Box::new(crate::context_read::Aligned([0; 4096]));
         let transfer_read: ReadSector = Box::new(move |lba, out| {
             crate::context_read::read_bounded(
-                lba, out, sector_count, sector_size, &mut scratch,
+                lba,
+                out,
+                sector_count,
+                sector_size,
+                &mut scratch,
                 |sector, count, buffer| {
-                    if count != 1 { return Err(Error::Io); }
+                    if count != 1 {
+                        return Err(Error::Io);
+                    }
                     read(sector, buffer)
                 },
             )
@@ -219,7 +230,9 @@ impl Volume {
         let mut scratch = Box::new(crate::context_read::Aligned([0; 4096]));
         let transfer_write: WriteSector = Box::new(move |lba, input| {
             let sector = u32::try_from(lba).map_err(|_| Error::Io)?;
-            if lba >= sector_count || input.len() != sector_size { return Err(Error::Io); }
+            if lba >= sector_count || input.len() != sector_size {
+                return Err(Error::Io);
+            }
             let aligned = &mut scratch.0[..sector_size];
             aligned.copy_from_slice(input);
             write(sector, aligned)

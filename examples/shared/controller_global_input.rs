@@ -111,6 +111,8 @@ pub unsafe fn draw_order(
     {
         menu.draw(&mut canvas);
     } else {
-        ogc_system::report(format_args!("Controller menu: invalid framebuffer layout\n"));
+        ogc_system::report(format_args!(
+            "Controller menu: invalid framebuffer layout\n"
+        ));
     }
 }

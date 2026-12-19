@@ -275,18 +275,27 @@ pub struct ConnectionFailure {
 pub enum JoyConWakeEvent {
     #[cfg(feature = "joycon-live-auth-probe")]
     InitialLinkAuth,
-    #[cfg(all(feature = "joycon-live-auth-probe", feature = "joycon-record-readback-probe"))]
+    #[cfg(all(
+        feature = "joycon-live-auth-probe",
+        feature = "joycon-record-readback-probe"
+    ))]
     InitialLinkWithMatchingRecord,
     OutboundReconnect,
     AcceptRole(u8),
     AcceptStatus(u8),
-    RoleChange { status: u8, role: u8 },
+    RoleChange {
+        status: u8,
+        role: u8,
+    },
     Link(u8),
     AuthRequest(u8),
     KeyRequest,
     KeyReply(u8),
     AuthComplete(u8),
-    Encryption { status: u8, enabled: u8 },
+    Encryption {
+        status: u8,
+        enabled: u8,
+    },
 }
 
 #[cfg(feature = "native-radio-diagnostics")]
@@ -614,12 +623,19 @@ impl Link {
     // ACL direction does not decide who initiates HID. A waking Joy-Con
     // may page us and still wait for the host to open both HID channels.
     fn secured_joycon(&self) -> bool {
-        self.authenticated && self.encryption == LinkEncryption::Enabled
-            && matches!(self.family, ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight)
+        self.authenticated
+            && self.encryption == LinkEncryption::Enabled
+            && matches!(
+                self.family,
+                ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight
+            )
     }
 
     fn hid_security_satisfied(&self) -> bool {
-        matches!(self.encryption, LinkEncryption::Legacy | LinkEncryption::Enabled)
+        matches!(
+            self.encryption,
+            LinkEncryption::Legacy | LinkEncryption::Enabled
+        )
     }
 
     fn is_native_wii_pairing(&self) -> bool {
@@ -713,7 +729,7 @@ impl Link {
                 // Core Vol 3, Part A §4.5: SCID identifies our local endpoint.
                 // Keep accepting the paired DCID echo for this request only.
                 && (source_cid == channel.local_cid || source_cid == channel.remote_cid))
-            .then_some(channel.local_cid)
+                .then_some(channel.local_cid)
         })
     }
 }
@@ -840,7 +856,10 @@ impl HidHost {
             command: None,
             local_address: BluetoothAddress::new([0; 6]),
             keys: [None; LINK_KEY_CAPACITY],
-            enable_session_bond_probe: cfg!(all(feature = "joycon-reconnect-probe", target_arch = "powerpc")),
+            enable_session_bond_probe: cfg!(all(
+                feature = "joycon-reconnect-probe",
+                target_arch = "powerpc"
+            )),
             #[cfg(feature = "joycon-reconnect-probe")]
             joycon_bonds: [None; HID_SLOTS],
             saved_wii_remotes: [EMPTY_ADDRESS; MAX_SAVED_WII_REMOTES],
@@ -897,7 +916,12 @@ impl HidHost {
         result
     }
     /// Return the validated stick calibration for a ready Switch-family link.
-    pub fn switch_colors(&self, slot: usize, handle: u16, peer: BluetoothAddress) -> Option<switch::SwitchColors> {
+    pub fn switch_colors(
+        &self,
+        slot: usize,
+        handle: u16,
+        peer: BluetoothAddress,
+    ) -> Option<switch::SwitchColors> {
         let link = self.links.get(slot)?.as_ref()?;
         (link.ready && link.handle == Some(handle) && link.address == peer)
             .then_some(link.switch_colors)
@@ -1167,7 +1191,11 @@ impl HidHost {
     }
     #[cfg(feature = "joycon-reconnect-probe")]
     fn joycon_session_bond(&self, address: BluetoothAddress) -> Option<JoyConSessionBond> {
-        self.joycon_bonds.iter().flatten().find(|bond| bond.address == address).copied()
+        self.joycon_bonds
+            .iter()
+            .flatten()
+            .find(|bond| bond.address == address)
+            .copied()
     }
 
     fn joycon_bond_family(&self, _address: BluetoothAddress) -> Option<ControllerFamily> {
@@ -1179,7 +1207,10 @@ impl HidHost {
 
     #[cfg(feature = "joycon-reconnect-probe")]
     fn remember_joycon_session_bond(&mut self, bond: JoyConSessionBond) {
-        let slot = self.joycon_bonds.iter().position(|entry| entry.is_some_and(|b| b.address == bond.address))
+        let slot = self
+            .joycon_bonds
+            .iter()
+            .position(|entry| entry.is_some_and(|b| b.address == bond.address))
             .or_else(|| self.joycon_bonds.iter().position(Option::is_none));
         if let Some(slot) = slot {
             self.joycon_bonds[slot] = Some(bond);
@@ -1196,19 +1227,28 @@ impl HidHost {
             && link.authenticated
             && link.joycon_key_reply == JoyConKeyReply::Acknowledged
             && link.encryption == LinkEncryption::Enabled
-            && let Some(bond) = self.joycon_bonds.iter_mut().flatten()
+            && let Some(bond) = self
+                .joycon_bonds
+                .iter_mut()
+                .flatten()
                 .find(|bond| bond.address == link.address && bond.family == link.family)
         {
             bond.verified = true;
         }
     }
 
-    #[cfg(all(feature = "joycon-live-auth-probe", any(
-        target_arch = "powerpc", all(test, feature = "joycon-record-readback-probe")
-    )))]
+    #[cfg(all(
+        feature = "joycon-live-auth-probe",
+        any(
+            target_arch = "powerpc",
+            all(test, feature = "joycon-record-readback-probe")
+        )
+    ))]
     fn start_ready_initial_joycon_auth(&mut self, slot: usize) -> bool {
         #[cfg(feature = "joycon-record-readback-probe")]
-        if !self.links[slot].as_ref().and_then(|link| link.switch_setup.as_ref())
+        if !self.links[slot]
+            .as_ref()
+            .and_then(|link| link.switch_setup.as_ref())
             .and_then(switch::SwitchSetupEngine::pairing_record_readback)
             .is_some_and(|result| result == switch::PairingRecordReadback::Match)
         {
@@ -1220,21 +1260,36 @@ impl HidHost {
     /// Test the real candidate on the original ACL, with no adapter writes.
     #[cfg(feature = "joycon-live-auth-probe")]
     fn start_initial_joycon_auth(&mut self, slot: usize) -> bool {
-        let Some(link) = self.links[slot].as_ref() else { return false };
-        let Some(handle) = link.handle else { return false };
-        if self.initial_auth_started || self.diagnostic.stage != HostStage::Ready
-            || self.hci.len() >= QUEUE_LIMIT || !link.ready || link.authenticated
+        let Some(link) = self.links[slot].as_ref() else {
+            return false;
+        };
+        let Some(handle) = link.handle else {
+            return false;
+        };
+        if self.initial_auth_started
+            || self.diagnostic.stage != HostStage::Ready
+            || self.hci.len() >= QUEUE_LIMIT
+            || !link.ready
+            || link.authenticated
             || link.family != ControllerFamily::JoyConLeft
-            || link.encryption != LinkEncryption::Legacy || link.legacy_joycon != LegacyJoyCon::Setup
-            || self.joycon_session_bond(link.address).is_none_or(|bond| bond.verified || bond.family != link.family)
+            || link.encryption != LinkEncryption::Legacy
+            || link.legacy_joycon != LegacyJoyCon::Setup
+            || self
+                .joycon_session_bond(link.address)
+                .is_none_or(|bond| bond.verified || bond.family != link.family)
         {
             return false;
         }
         self.initial_auth_started = true;
-        let mut trace = JoyConWakeTrace { scan_active: self.general_scan_active(), ..Default::default() };
+        let mut trace = JoyConWakeTrace {
+            scan_active: self.general_scan_active(),
+            ..Default::default()
+        };
         let event = JoyConWakeEvent::InitialLinkAuth;
         #[cfg(feature = "joycon-record-readback-probe")]
-        let event = if link.switch_setup.as_ref()
+        let event = if link
+            .switch_setup
+            .as_ref()
             .and_then(switch::SwitchSetupEngine::pairing_record_readback)
             == Some(switch::PairingRecordReadback::Match)
         {
@@ -1253,7 +1308,11 @@ impl HidHost {
 
     #[cfg(feature = "joycon-live-auth-probe")]
     fn finish_initial_joycon_auth(&mut self, slot: usize, end: JoyConWakeEnd) -> bool {
-        if self.links[slot].as_mut().and_then(|link| link.initial_auth_deadline.take()).is_none() {
+        if self.links[slot]
+            .as_mut()
+            .and_then(|link| link.initial_auth_deadline.take())
+            .is_none()
+        {
             return false;
         }
         self.finish_joycon_wake(slot, end);
@@ -1306,8 +1365,10 @@ impl HidHost {
     }
 
     fn can_configure_joycon_probe(&self) -> bool {
-        cfg!(all(feature = "joycon-reconnect-probe", feature = "native-radio-diagnostics"))
-            && self.diagnostic.stage == HostStage::Ready
+        cfg!(all(
+            feature = "joycon-reconnect-probe",
+            feature = "native-radio-diagnostics"
+        )) && self.diagnostic.stage == HostStage::Ready
     }
 
     /// Allow the peer to start the security exchange before sending our own
@@ -1324,7 +1385,9 @@ impl HidHost {
         if self.diagnostic.stage != HostStage::Ready || self.hci.len() >= QUEUE_LIMIT {
             return;
         }
-        let Some(link) = self.links[slot].as_mut() else { return };
+        let Some(link) = self.links[slot].as_mut() else {
+            return;
+        };
         if let Some(handle) = link.handle
             && link.joycon_auth_not_before.is_some_and(|at| now >= at)
         {
@@ -1342,7 +1405,9 @@ impl HidHost {
         if self.switch_idle_seconds == 0 {
             return;
         }
-        let Some(link) = self.links[slot].as_mut() else { return };
+        let Some(link) = self.links[slot].as_mut() else {
+            return;
+        };
         let kind = match link.family {
             ControllerFamily::JoyConLeft => ControllerKind::JoyConLeft,
             ControllerFamily::JoyConRight => ControllerKind::JoyConRight,
@@ -1365,17 +1430,21 @@ impl HidHost {
     }
 
     fn service_switch_idle(&mut self, slot: usize, now: u64) {
-        let due = self.switch_idle_seconds != 0 && self.links[slot].as_ref().is_some_and(|link| {
-            link.ready
-                && link.family.is_switch()
-                && !link.switch_idle_disconnect_requested
-                && now.saturating_sub(link.switch_last_active_ms)
-                    >= u64::from(self.switch_idle_seconds) * 1_000
-        });
+        let due = self.switch_idle_seconds != 0
+            && self.links[slot].as_ref().is_some_and(|link| {
+                link.ready
+                    && link.family.is_switch()
+                    && !link.switch_idle_disconnect_requested
+                    && now.saturating_sub(link.switch_last_active_ms)
+                        >= u64::from(self.switch_idle_seconds) * 1_000
+            });
         // A full queue is retried on the next tick. Once submitted, keep
         // the link live until the adapter reports Disconnection Complete.
         if due && self.request_disconnect(slot).is_ok() {
-            self.links[slot].as_mut().unwrap().switch_idle_disconnect_requested = true;
+            self.links[slot]
+                .as_mut()
+                .unwrap()
+                .switch_idle_disconnect_requested = true;
         }
     }
 
@@ -1393,12 +1462,18 @@ impl HidHost {
         self.now_ms = now;
         #[cfg(feature = "joycon-live-auth-probe")]
         for slot in 0..HID_SLOTS {
-            if self.links[slot].as_ref().and_then(|link| link.initial_auth_deadline)
+            if self.links[slot]
+                .as_ref()
+                .and_then(|link| link.initial_auth_deadline)
                 .is_some_and(|deadline| now >= deadline)
             {
-                self.finish_initial_joycon_auth(slot, JoyConWakeEnd::Failed(
-                    ConnectionStage::Authentication, ConnectionFailureDetail::Timeout,
-                ));
+                self.finish_initial_joycon_auth(
+                    slot,
+                    JoyConWakeEnd::Failed(
+                        ConnectionStage::Authentication,
+                        ConnectionFailureDetail::Timeout,
+                    ),
+                );
                 self.disconnect(slot);
             }
         }
@@ -1469,9 +1544,8 @@ impl HidHost {
         {
             if let Outgoing::Hci { opcode, ref params } = out {
                 if Self::is_acl_open(opcode)
-                    && let Some(slot) = self.slot_address(BluetoothAddress::new(
-                        params[..6].try_into().unwrap(),
-                    ))
+                    && let Some(slot) =
+                        self.slot_address(BluetoothAddress::new(params[..6].try_into().unwrap()))
                 {
                     self.links[slot].as_mut().unwrap().submitted_acl = Some(opcode);
                     #[cfg(feature = "native-radio-diagnostics")]
@@ -1491,9 +1565,11 @@ impl HidHost {
                     connection_handle: if matches!(
                         (opcode, params.len()),
                         (HciOpcode::AUTH_REQUESTED, 2)
-                            | (HciOpcode::SET_CONNECTION_ENCRYPTION | HciOpcode::DISCONNECT, 3)
-                    )
-                    {
+                            | (
+                                HciOpcode::SET_CONNECTION_ENCRYPTION | HciOpcode::DISCONNECT,
+                                3
+                            )
+                    ) {
                         Some(u16::from_le_bytes([params[0], params[1]]) & 0xfff)
                     } else {
                         None
@@ -1635,7 +1711,11 @@ impl HidHost {
     /// Request a probe disconnect without removing the session bond or changing
     /// scan mode. Unbonded controllers must not be used for the probe.
     pub fn disconnect_bonded_joycon(&mut self, slot: usize) -> core::result::Result<(), Failure> {
-        let link = self.links.get(slot).and_then(Option::as_ref).ok_or(Failure::Protocol)?;
+        let link = self
+            .links
+            .get(slot)
+            .and_then(Option::as_ref)
+            .ok_or(Failure::Protocol)?;
         if !link.ready || self.joycon_bond_family(link.address) != Some(link.family) {
             return Err(Failure::Protocol);
         }
@@ -1660,7 +1740,10 @@ impl HidHost {
             } else if let Some(opcode) = link.submitted_acl {
                 let address = link.address;
                 if let Some(entry) = self.retiring_acls.iter_mut().find(|entry| entry.is_none()) {
-                    *entry = Some(RetiringAcl { address, handle: None });
+                    *entry = Some(RetiringAcl {
+                        address,
+                        handle: None,
+                    });
                 }
                 if opcode == HciOpcode::CREATE_CONNECTION {
                     self.queue_hci(CREATE_CONNECTION_CANCEL, &address.bytes);
@@ -1684,9 +1767,13 @@ impl HidHost {
             );
         }
         #[cfg(feature = "joycon-live-auth-probe")]
-        self.finish_initial_joycon_auth(slot, JoyConWakeEnd::Failed(
-            ConnectionStage::Authentication, ConnectionFailureDetail::EndedWithoutStatus,
-        ));
+        self.finish_initial_joycon_auth(
+            slot,
+            JoyConWakeEnd::Failed(
+                ConnectionStage::Authentication,
+                ConnectionFailureDetail::EndedWithoutStatus,
+            ),
+        );
         if let Some(link) = self.links[slot].take() {
             #[cfg(feature = "joycon-reconnect-probe")]
             if self.joycon_bond_family(link.address).is_some() {
@@ -1712,8 +1799,10 @@ impl HidHost {
         let handle_bytes = handle.to_le_bytes();
         self.hci.retain(|entry| match entry {
             Outgoing::Hci { opcode, params } if params.starts_with(&handle_bytes) => {
-                !matches!(*opcode, HciOpcode::AUTH_REQUESTED | HciOpcode::SET_CONNECTION_ENCRYPTION)
-                    && !(radio_closed && *opcode == HciOpcode::DISCONNECT)
+                !matches!(
+                    *opcode,
+                    HciOpcode::AUTH_REQUESTED | HciOpcode::SET_CONNECTION_ENCRYPTION
+                ) && !(radio_closed && *opcode == HciOpcode::DISCONNECT)
             }
             _ => true,
         });
@@ -1745,7 +1834,10 @@ impl HidHost {
     }
 
     fn is_acl_open(opcode: HciOpcode) -> bool {
-        matches!(opcode, HciOpcode::CREATE_CONNECTION | HciOpcode::ACCEPT_CONNECTION_REQUEST)
+        matches!(
+            opcode,
+            HciOpcode::CREATE_CONNECTION | HciOpcode::ACCEPT_CONNECTION_REQUEST
+        )
     }
 
     fn drop_queued_open(&mut self, address: BluetoothAddress) {
@@ -1765,8 +1857,7 @@ impl HidHost {
         // Reserve cleanup capacity for every active link. A retired attempt
         // takes no player slot, but its address cannot be reused until terminal.
         self.retiring_acl(address).is_none()
-            && self.links.iter().flatten().count()
-                + self.retiring_acls.iter().flatten().count()
+            && self.links.iter().flatten().count() + self.retiring_acls.iter().flatten().count()
                 < HID_SLOTS
     }
 
@@ -1891,16 +1982,24 @@ impl HidHost {
     /// Page a former controller without assuming its old slot, clock or authentication.
     /// Keep the normal post-ACL name check and serialize with other setup attempts.
     pub fn reconnect_hid(&mut self, address: BluetoothAddress, now: u64) -> bool {
-        if self.diagnostic.stage != HostStage::Ready || self.diagnostic.searching
-            || address == EMPTY_ADDRESS || address.bytes == [255; 6] || address == self.local_address
-            || self.hci.len() >= QUEUE_LIMIT || self.slot_address(address).is_some()
+        if self.diagnostic.stage != HostStage::Ready
+            || self.diagnostic.searching
+            || address == EMPTY_ADDRESS
+            || address.bytes == [255; 6]
+            || address == self.local_address
+            || self.hci.len() >= QUEUE_LIMIT
+            || self.slot_address(address).is_some()
             || self.links.iter().flatten().any(|link| !link.ready)
         {
             return false;
         }
         // The launch hint does not identify a device type or prove a bond.
         // Never let it claim a Wii Remote, Board or temporary guest.
-        let stored = self.keys.iter().flatten().find(|peer| peer.address == address);
+        let stored = self
+            .keys
+            .iter()
+            .flatten()
+            .find(|peer| peer.address == address);
         if address == self.saved_balance_board
             || self.saved_active_remotes.contains(&address)
             || self.saved_wii_remotes.contains(&address)
@@ -1976,9 +2075,10 @@ impl HidHost {
     ) {
         let authentication = (stage == ConnectionStage::Authentication).then(|| {
             let source = if detail == ConnectionFailureDetail::Timeout {
-                if self.links[slot].as_ref().is_some_and(|link| {
-                    link.authenticated && !link.hid_security_satisfied()
-                }) {
+                if self.links[slot]
+                    .as_ref()
+                    .is_some_and(|link| link.authenticated && !link.hid_security_satisfied())
+                {
                     AuthenticationFailureSource::Encryption
                 } else {
                     AuthenticationFailureSource::Timeout
@@ -2026,7 +2126,11 @@ impl HidHost {
     #[cfg(feature = "native-radio-diagnostics")]
     fn begin_joycon_wake(&mut self, slot: usize, initial: Option<JoyConWakeEvent>) {
         if self.diagnostic.first_joycon_wake.is_none()
-            && !self.links.iter().flatten().any(|link| link.wake_trace.is_some())
+            && !self
+                .links
+                .iter()
+                .flatten()
+                .any(|link| link.wake_trace.is_some())
         {
             let mut trace = JoyConWakeTrace {
                 scan_active: self.diagnostic.searching,
@@ -2041,16 +2145,25 @@ impl HidHost {
 
     #[cfg(feature = "native-radio-diagnostics")]
     fn note_joycon_wake(&mut self, slot: usize, event: JoyConWakeEvent) {
-        if let Some(trace) = self.links[slot].as_mut().and_then(|link| link.wake_trace.as_mut()) {
+        if let Some(trace) = self.links[slot]
+            .as_mut()
+            .and_then(|link| link.wake_trace.as_mut())
+        {
             trace.push(event);
         }
     }
 
     #[cfg(feature = "native-radio-diagnostics")]
     fn finish_joycon_wake(&mut self, slot: usize, end: JoyConWakeEnd) {
-        if let Some(mut trace) = self.links[slot].as_mut().and_then(|link| link.wake_trace.take()) {
+        if let Some(mut trace) = self.links[slot]
+            .as_mut()
+            .and_then(|link| link.wake_trace.take())
+        {
             trace.end = Some(end);
-            #[cfg(all(feature = "joycon-live-auth-probe", feature = "joycon-record-readback-probe"))]
+            #[cfg(all(
+                feature = "joycon-live-auth-probe",
+                feature = "joycon-record-readback-probe"
+            ))]
             if trace.events[0] == Some(JoyConWakeEvent::InitialLinkWithMatchingRecord) {
                 self.diagnostic.first_joycon_wake = Some(trace);
                 return;
@@ -2061,16 +2174,25 @@ impl HidHost {
 
     #[cfg(feature = "native-radio-diagnostics")]
     fn note_joycon_wake_command(
-        &mut self, command: &PendingCommand, status: u8, complete: Option<&[u8]>,
+        &mut self,
+        command: &PendingCommand,
+        status: u8,
+        complete: Option<&[u8]>,
     ) {
         use JoyConWakeEvent as Event;
         let (slot, event) = match command.opcode {
-            HciOpcode::ACCEPT_CONNECTION_REQUEST =>
-                (command.peer_address.and_then(|a| self.slot_address(a)), Event::AcceptStatus(status)),
-            HciOpcode::AUTH_REQUESTED =>
-                (command.connection_handle.and_then(|h| self.slot_handle(h)), Event::AuthRequest(status)),
+            HciOpcode::ACCEPT_CONNECTION_REQUEST => (
+                command.peer_address.and_then(|a| self.slot_address(a)),
+                Event::AcceptStatus(status),
+            ),
+            HciOpcode::AUTH_REQUESTED => (
+                command.connection_handle.and_then(|h| self.slot_handle(h)),
+                Event::AuthRequest(status),
+            ),
             HciOpcode::LINK_KEY_REQUEST_REPLY => {
-                let Some(address) = command.peer_address else { return };
+                let Some(address) = command.peer_address else {
+                    return;
+                };
                 // A successful reply must identify the same peer. The existing
                 // security path independently enforces that same condition.
                 if !complete.is_some_and(|params| status != 0 || params == address.bytes) {
@@ -2095,7 +2217,12 @@ impl HidHost {
         #[cfg(feature = "joycon-live-auth-probe")]
         self.finish_initial_joycon_auth(slot, JoyConWakeEnd::Failed(stage, detail));
         #[cfg(feature = "native-radio-diagnostics")]
-        let ready_peers = self.links.iter().flatten().filter(|link| link.ready).count() as u8;
+        let ready_peers = self
+            .links
+            .iter()
+            .flatten()
+            .filter(|link| link.ready)
+            .count() as u8;
         let Some(link) = self.links.get_mut(slot).and_then(Option::as_mut) else {
             return;
         };
@@ -2262,12 +2389,7 @@ impl HidHost {
             });
         }
     }
-    fn command_failed(
-        &mut self,
-        opcode: HciOpcode,
-        status: u8,
-        connection_handle: Option<u16>,
-    ) {
+    fn command_failed(&mut self, opcode: HciOpcode, status: u8, connection_handle: Option<u16>) {
         self.diagnostic.failed_opcode = Some(opcode);
         self.diagnostic.hci_status = Some(status);
         self.diagnostic.hci_command_failures += 1;
@@ -2282,7 +2404,10 @@ impl HidHost {
                 link.switch_idle_disconnect_requested = false;
                 link.switch_last_active_ms = self.now_ms;
             }
-            self.emit(HidEvent::Failed { slot, failure: Failure::Protocol });
+            self.emit(HidEvent::Failed {
+                slot,
+                failure: Failure::Protocol,
+            });
         } else if let Some(handle) = connection_handle {
             let source = if opcode == HciOpcode::SET_CONNECTION_ENCRYPTION {
                 AuthenticationFailureSource::Encryption
@@ -2402,7 +2527,10 @@ impl HidHost {
                     && params == address.bytes
                     && let Some(slot) = self.slot_address(address)
                 {
-                    self.links[slot].as_mut().unwrap().acknowledge_pin_reply(now);
+                    self.links[slot]
+                        .as_mut()
+                        .unwrap()
+                        .acknowledge_pin_reply(now);
                 }
                 if self.diagnostic.stage == HostStage::AdapterPatch {
                     self.complete_adapter_patch_command(opcode, status);
@@ -2570,7 +2698,8 @@ impl HidHost {
                 } else if opcode == HciOpcode::SET_CONNECTION_ENCRYPTION
                     && let Some(slot) = command.connection_handle.and_then(|h| self.slot_handle(h))
                     && let Some(link) = self.links[slot].as_mut()
-                    && link.authenticated && link.encryption == LinkEncryption::Required
+                    && link.authenticated
+                    && link.encryption == LinkEncryption::Required
                 {
                     link.encryption = LinkEncryption::Pending;
                 }
@@ -2642,7 +2771,8 @@ impl HidHost {
                         .flatten();
                     if self.search_peer.is_some_and(|peer| peer != result.address)
                         || result.address.bytes == [0; 6]
-                        || (bonded_joycon.is_none() && !result.class_of_device.likely_game_controller())
+                        || (bonded_joycon.is_none()
+                            && !result.class_of_device.likely_game_controller())
                         || self.slot_address(result.address).is_some()
                         || self.retiring_acl(result.address).is_some()
                     {
@@ -2730,7 +2860,8 @@ impl HidHost {
                         // after submission only the adapter's terminal event settles it.
                         return;
                     }
-                    let defer_name = bonded_joycon.is_none() && !saved_wii_remote
+                    let defer_name = bonded_joycon.is_none()
+                        && !saved_wii_remote
                         && !guest_pairing
                         && self.search_mode == SearchMode::General;
                     // If our Create has not reached the adapter yet, the
@@ -2768,7 +2899,9 @@ impl HidHost {
                     let mut params = address.bytes.to_vec();
                     // Keep libogc's central role for all ordinary links.
                     // Opt in to a peripheral-role request only for a known Joy-Con.
-                    params.push(u8::from(bonded_joycon.is_some() && self.joycon_peripheral_probe));
+                    params.push(u8::from(
+                        bonded_joycon.is_some() && self.joycon_peripheral_probe,
+                    ));
                     self.queue_hci(HciOpcode::ACCEPT_CONNECTION_REQUEST, &params);
                     self.diagnostic.connection_attempts += 1;
                     if !saved_wii_remote && !defer_name && bonded_joycon.is_none() {
@@ -2800,28 +2933,42 @@ impl HidHost {
                     // A registered peer waking outside discovery is not a new
                     // legacy pairing. Name and authentication may finish in
                     // either order. Require the normal encrypted HID path.
-                    if link.incoming && !link.is_native_wii_pairing()
+                    if link.incoming
+                        && !link.is_native_wii_pairing()
                         && link.legacy_joycon == LegacyJoyCon::None
                         && link.encryption == LinkEncryption::Legacy
-                        && matches!(link.family, ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight)
+                        && matches!(
+                            link.family,
+                            ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight
+                        )
                         && self.keys.iter().flatten().any(|peer| {
                             peer.address == address && peer.origin == LinkKeyOrigin::Registered
                         })
                     {
                         link.require_encryption();
-                        if link.authenticated && let Some(handle) = link.handle {
+                        if link.authenticated
+                            && let Some(handle) = link.handle
+                        {
                             let [low, high] = handle.to_le_bytes();
                             self.queue_hci(HciOpcode::SET_CONNECTION_ENCRYPTION, &[low, high, 1]);
                             return;
                         }
                     }
                     if link.legacy_joycon == LegacyJoyCon::AwaitName {
-                        if status == 0 && !link.is_native_wii_pairing()
+                        if status == 0
+                            && !link.is_native_wii_pairing()
                             && link.handle.is_some()
-                            && matches!(link.family, ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight)
+                            && matches!(
+                                link.family,
+                                ControllerFamily::JoyConLeft | ControllerFamily::JoyConRight
+                            )
                         {
                             link.legacy_joycon = LegacyJoyCon::Setup;
-                            self.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
+                            self.connect_channel(
+                                slot,
+                                L2CAP_PSM_HID_CTRL,
+                                L2CAP_HID_CTRL_LOCAL_CID,
+                            );
                             return;
                         }
                         link.legacy_joycon = LegacyJoyCon::None;
@@ -2829,7 +2976,9 @@ impl HidHost {
                             self.queue_hci(HciOpcode::AUTH_REQUESTED, &handle.to_le_bytes());
                         }
                     }
-                    if let Some((repetition, clock)) = self.links[slot].as_mut().unwrap().pairing_candidate.take() {
+                    if let Some((repetition, clock)) =
+                        self.links[slot].as_mut().unwrap().pairing_candidate.take()
+                    {
                         let link = self.links[slot].as_mut().unwrap();
                         if status != 0 || link.family != ControllerFamily::WiiRemote {
                             let detail = if status != 0 {
@@ -2907,9 +3056,10 @@ impl HidHost {
                     self.request_name(address, repetition, clock);
                 }
                 self.diagnostic.connections += 1;
-                if self.links[slot].as_ref().is_some_and(|link| {
-                    link.legacy_joycon != LegacyJoyCon::AwaitName
-                }) {
+                if self.links[slot]
+                    .as_ref()
+                    .is_some_and(|link| link.legacy_joycon != LegacyJoyCon::AwaitName)
+                {
                     if self.joycon_peer_auth_probe
                         && self.links[slot].as_ref().is_some_and(|link| link.incoming)
                         && self.joycon_bond_family(address).is_some()
@@ -2934,9 +3084,11 @@ impl HidHost {
                 reason,
             } => {
                 self.retire_link_commands(handle, true);
-                if let Some(index) = self.retiring_acls.iter().position(|entry| {
-                    entry.is_some_and(|entry| entry.handle == Some(handle))
-                }) {
+                if let Some(index) = self
+                    .retiring_acls
+                    .iter()
+                    .position(|entry| entry.is_some_and(|entry| entry.handle == Some(handle)))
+                {
                     self.retiring_acls[index] = None;
                     return;
                 }
@@ -2994,14 +3146,17 @@ impl HidHost {
                 }
                 self.diagnostic.link_key_requests += 1;
                 #[cfg(feature = "joycon-live-auth-probe")]
-                let initial_probe = self.slot_address(address)
+                let initial_probe = self
+                    .slot_address(address)
                     .and_then(|slot| self.links[slot].as_ref())
                     .is_some_and(|link| link.initial_auth_deadline.is_some());
                 #[cfg(not(feature = "joycon-live-auth-probe"))]
                 let initial_probe = false;
-                if !initial_probe && self.slot_address(address).is_some_and(|slot| {
-                    self.links[slot].as_ref().unwrap().legacy_joycon == LegacyJoyCon::Setup
-                }) {
+                if !initial_probe
+                    && self.slot_address(address).is_some_and(|slot| {
+                        self.links[slot].as_ref().unwrap().legacy_joycon == LegacyJoyCon::Setup
+                    })
+                {
                     self.queue_hci(HciOpcode::LINK_KEY_REQUEST_NEG_REPLY, &address.bytes);
                     return;
                 }
@@ -3015,7 +3170,8 @@ impl HidHost {
                         })
                     });
                     if let Some(slot) = expected_slot {
-                        self.links[slot].as_mut().unwrap().joycon_key_reply = JoyConKeyReply::Pending;
+                        self.links[slot].as_mut().unwrap().joycon_key_reply =
+                            JoyConKeyReply::Pending;
                         let mut params = address.bytes.to_vec();
                         params.extend_from_slice(&bond.key);
                         self.diagnostic.link_key_matches += 1;
@@ -3047,7 +3203,9 @@ impl HidHost {
                 self.note_pairing(address, PairingStep::KeyReceived);
                 if let Some(slot) = self.slot_address(address) {
                     let link = self.links[slot].as_ref().unwrap();
-                    if link.legacy_joycon == LegacyJoyCon::Setup || self.joycon_bond_family(address).is_some() {
+                    if link.legacy_joycon == LegacyJoyCon::Setup
+                        || self.joycon_bond_family(address).is_some()
+                    {
                         return;
                     }
                     if link.guest_pairing {
@@ -3241,11 +3399,21 @@ impl HidHost {
                 }
             }
             #[cfg(feature = "native-radio-diagnostics")]
-            HciEvent::Unknown { event_code: 0x12, payload } => {
+            HciEvent::Unknown {
+                event_code: 0x12,
+                payload,
+            } => {
                 if let [status, a, b, c, d, e, f, role] = payload
-                    && let Some(slot) = self.slot_address(BluetoothAddress::new([*a, *b, *c, *d, *e, *f]))
+                    && let Some(slot) =
+                        self.slot_address(BluetoothAddress::new([*a, *b, *c, *d, *e, *f]))
                 {
-                    self.note_joycon_wake(slot, JoyConWakeEvent::RoleChange { status: *status, role: *role });
+                    self.note_joycon_wake(
+                        slot,
+                        JoyConWakeEvent::RoleChange {
+                            status: *status,
+                            role: *role,
+                        },
+                    );
                 }
             }
             HciEvent::Unknown {
@@ -3284,14 +3452,21 @@ impl HidHost {
                     self.finish_authentication(slot, handle);
                 }
             }
-            HciEvent::EncryptionChange { status, handle, enabled } => {
+            HciEvent::EncryptionChange {
+                status,
+                handle,
+                enabled,
+            } => {
                 let Some(slot) = self.slot_handle(handle) else {
                     return;
                 };
                 #[cfg(feature = "native-radio-diagnostics")]
                 self.note_joycon_wake(slot, JoyConWakeEvent::Encryption { status, enabled });
                 let encryption = self.links[slot].as_ref().unwrap().encryption;
-                if !matches!(encryption, LinkEncryption::Pending | LinkEncryption::Enabled) {
+                if !matches!(
+                    encryption,
+                    LinkEncryption::Pending | LinkEncryption::Enabled
+                ) {
                     return;
                 }
                 if status == 0 && matches!(enabled, 1 | 2) {
@@ -3300,7 +3475,9 @@ impl HidHost {
                         #[cfg(feature = "joycon-live-auth-probe")]
                         {
                             let link = self.links[slot].as_ref().unwrap();
-                            let end = if link.authenticated && link.joycon_key_reply == JoyConKeyReply::Acknowledged {
+                            let end = if link.authenticated
+                                && link.joycon_key_reply == JoyConKeyReply::Acknowledged
+                            {
                                 JoyConWakeEnd::InitialLinkVerified
                             } else {
                                 JoyConWakeEnd::InitialLinkKeyNotObserved
@@ -3315,15 +3492,22 @@ impl HidHost {
                         self.finish_authentication(slot, handle);
                     }
                 } else if status != 0 {
-                    self.authentication_failed(handle, status, AuthenticationFailureSource::Encryption);
+                    self.authentication_failed(
+                        handle,
+                        status,
+                        AuthenticationFailureSource::Encryption,
+                    );
                 } else {
                     self.record_authentication_failure(
-                        slot, ConnectionFailureDetail::InvalidReply,
-                        AuthenticationFailureSource::Encryption, None,
+                        slot,
+                        ConnectionFailureDetail::InvalidReply,
+                        AuthenticationFailureSource::Encryption,
+                        None,
                     );
                     self.disconnect(slot);
                     self.emit(HidEvent::Failed {
-                        slot: Some(slot), failure: Failure::Authentication,
+                        slot: Some(slot),
+                        failure: Failure::Authentication,
                     });
                 }
             }
@@ -3332,9 +3516,9 @@ impl HidHost {
     }
 
     fn finish_authentication(&mut self, slot: usize, handle: u16) {
-        let open_hid = self.links[slot].as_ref().is_some_and(|link| {
-            !link.incoming && !link.channels.control.active
-        });
+        let open_hid = self.links[slot]
+            .as_ref()
+            .is_some_and(|link| !link.incoming && !link.channels.control.active);
         let mut params = handle.to_le_bytes().to_vec();
         params.extend_from_slice(&[5, 0]);
         self.queue_hci(HciOpcode::WRITE_LINK_POLICY, &params);
@@ -3489,13 +3673,17 @@ impl HidHost {
             return false;
         }
         self.links[slot].as_mut().unwrap().switch_lights_pending = Some(SwitchLightRequest {
-            mask, deadline: self.now_ms.saturating_add(SWITCH_LIGHT_ACK_MS), attempts,
+            mask,
+            deadline: self.now_ms.saturating_add(SWITCH_LIGHT_ACK_MS),
+            attempts,
         });
         true
     }
 
     fn service_switch_lights(&mut self, slot: usize) {
-        let Some(request) = self.links[slot].as_ref().and_then(|link| link.switch_lights_pending)
+        let Some(request) = self.links[slot]
+            .as_ref()
+            .and_then(|link| link.switch_lights_pending)
         else {
             return;
         };
@@ -3505,15 +3693,17 @@ impl HidHost {
         if request.attempts < SWITCH_LIGHT_ATTEMPTS {
             if !self.queue_switch_lights(slot, request.mask, request.attempts + 1) {
                 // Do not spin with a full ACL queue or disconnect a working controller.
-                self.links[slot].as_mut().unwrap().switch_lights_pending = Some(SwitchLightRequest {
-                    deadline: self.now_ms.saturating_add(SWITCH_LIGHT_ACK_MS),
-                    attempts: request.attempts + 1,
-                    ..request
-                });
+                self.links[slot].as_mut().unwrap().switch_lights_pending =
+                    Some(SwitchLightRequest {
+                        deadline: self.now_ms.saturating_add(SWITCH_LIGHT_ACK_MS),
+                        attempts: request.attempts + 1,
+                        ..request
+                    });
             }
         } else {
             self.links[slot].as_mut().unwrap().switch_lights_pending = None;
-            self.diagnostic.switch_lights_timed_out = self.diagnostic.switch_lights_timed_out.wrapping_add(1);
+            self.diagnostic.switch_lights_timed_out =
+                self.diagnostic.switch_lights_timed_out.wrapping_add(1);
         }
     }
 
@@ -3524,18 +3714,21 @@ impl HidHost {
         if ack.subcommand != switch::SWITCH_SUBCMD_SET_PLAYER_LIGHTS {
             return false;
         }
-        let Some(pending) = self.links[slot].as_mut()
+        let Some(pending) = self.links[slot]
+            .as_mut()
             .and_then(|link| link.switch_lights_pending.as_mut())
         else {
             return false;
         };
         if ack.ack {
             self.links[slot].as_mut().unwrap().switch_lights_pending = None;
-            self.diagnostic.switch_lights_acked = self.diagnostic.switch_lights_acked.wrapping_add(1);
+            self.diagnostic.switch_lights_acked =
+                self.diagnostic.switch_lights_acked.wrapping_add(1);
         } else {
             // Retain the pending update for its bounded retry.
             pending.deadline = self.now_ms;
-            self.diagnostic.switch_lights_nacked = self.diagnostic.switch_lights_nacked.wrapping_add(1);
+            self.diagnostic.switch_lights_nacked =
+                self.diagnostic.switch_lights_nacked.wrapping_add(1);
         }
         true
     }
@@ -3614,7 +3807,8 @@ impl HidHost {
     }
 
     fn request_switch_appearance(&mut self, slot: usize, read_colors: bool) {
-        let packet = self.links[slot].as_mut()
+        let packet = self.links[slot]
+            .as_mut()
             .and_then(|link| link.switch_setup.as_mut())
             .and_then(|setup| setup.appearance_request(read_colors));
         if packet.is_some_and(|packet| self.send_hid_output(slot, packet.bytes(), false)) {
@@ -3624,10 +3818,19 @@ impl HidHost {
 
     fn receive_switch_appearance(&mut self, slot: usize, report: &[u8]) -> bool {
         let link = self.links[slot].as_mut().unwrap();
-        let Some(read_colors) = link.switch_appearance_pending else { return false; };
-        let Some(ack) = switch::parse_switch_subcommand_ack(report) else { return false; };
-        if ack.subcommand != if read_colors { switch::SWITCH_SUBCMD_SPI_FLASH_READ }
-            else { switch::SWITCH_SUBCMD_DEVICE_INFO } {
+        let Some(read_colors) = link.switch_appearance_pending else {
+            return false;
+        };
+        let Some(ack) = switch::parse_switch_subcommand_ack(report) else {
+            return false;
+        };
+        if ack.subcommand
+            != if read_colors {
+                switch::SWITCH_SUBCMD_SPI_FLASH_READ
+            } else {
+                switch::SWITCH_SUBCMD_DEVICE_INFO
+            }
+        {
             return false;
         }
         link.switch_appearance_pending = None;
@@ -3661,8 +3864,11 @@ impl HidHost {
         }
         if self.links[slot].as_ref().is_some_and(|link| {
             link.hid_security_satisfied()
-                && (!link.incoming || link.legacy_joycon == LegacyJoyCon::Setup || link.secured_joycon())
-                && link.channels.control.ready() && !link.channels.interrupt.active
+                && (!link.incoming
+                    || link.legacy_joycon == LegacyJoyCon::Setup
+                    || link.secured_joycon())
+                && link.channels.control.ready()
+                && !link.channels.interrupt.active
         }) {
             self.connect_channel(slot, L2CAP_PSM_HID_INTR, L2CAP_HID_INTR_LOCAL_CID);
         }
@@ -3670,7 +3876,9 @@ impl HidHost {
             return;
         };
         let legacy_joycon = link.legacy_joycon == LegacyJoyCon::Setup;
-        if link.ready || !link.channels.ready() || link.naming
+        if link.ready
+            || !link.channels.ready()
+            || link.naming
             || (!link.authenticated && !legacy_joycon)
             || !link.hid_security_satisfied()
         {
@@ -3682,20 +3890,24 @@ impl HidHost {
             }
             let (needs_left, needs_right) = switch_stick_requirements(link.family);
             if self.links[slot].as_ref().unwrap().switch_setup.is_none() {
-                self.links[slot].as_mut().unwrap().switch_setup =
-                    Some(if legacy_joycon {
-                        let mut setup = switch::SwitchSetupEngine::new_legacy_joycon(
-                            needs_left, self.local_address.bytes, link.address.bytes,
-                        );
-                        if cfg!(feature = "joycon-reconnect-probe") && self.enable_session_bond_probe {
-                            setup.try_session_bond();
-                            #[cfg(all(feature = "joycon-record-readback-probe", target_arch = "powerpc"))]
-                            setup.enable_pairing_record_readback();
-                        }
-                        setup
-                    } else {
-                        switch::SwitchSetupEngine::new(needs_left, needs_right)
-                    });
+                self.links[slot].as_mut().unwrap().switch_setup = Some(if legacy_joycon {
+                    let mut setup = switch::SwitchSetupEngine::new_legacy_joycon(
+                        needs_left,
+                        self.local_address.bytes,
+                        link.address.bytes,
+                    );
+                    if cfg!(feature = "joycon-reconnect-probe") && self.enable_session_bond_probe {
+                        setup.try_session_bond();
+                        #[cfg(all(
+                            feature = "joycon-record-readback-probe",
+                            target_arch = "powerpc"
+                        ))]
+                        setup.enable_pairing_record_readback();
+                    }
+                    setup
+                } else {
+                    switch::SwitchSetupEngine::new(needs_left, needs_right)
+                });
             }
             let packet = self.links[slot]
                 .as_mut()
@@ -3711,7 +3923,9 @@ impl HidHost {
 
     #[cfg(feature = "joycon-record-readback-probe")]
     fn collect_switch_pairing_record_readback(&mut self, slot: usize) {
-        if let Some(result) = self.links[slot].as_ref().and_then(|link| link.switch_setup.as_ref())
+        if let Some(result) = self.links[slot]
+            .as_ref()
+            .and_then(|link| link.switch_setup.as_ref())
             .and_then(switch::SwitchSetupEngine::pairing_record_readback)
         {
             self.diagnostic.joycon_pairing_record = Some(result);
@@ -3727,11 +3941,19 @@ impl HidHost {
             return false;
         }
         if let Some(link) = self.links[slot].as_mut() {
-            let bonding = link.switch_setup.as_ref().is_some_and(|setup| setup.bonding());
+            let bonding = link
+                .switch_setup
+                .as_ref()
+                .is_some_and(|setup| setup.bonding());
             #[cfg(feature = "joycon-record-readback-probe")]
-            let bonding = bonding || link.switch_setup.as_ref()
-                .is_some_and(switch::SwitchSetupEngine::pairing_record_read_pending);
-            link.switch_setup_deadline = self.now_ms.saturating_add(if bonding { 1200 } else { COMMAND_TIMEOUT_MS });
+            let bonding = bonding
+                || link
+                    .switch_setup
+                    .as_ref()
+                    .is_some_and(switch::SwitchSetupEngine::pairing_record_read_pending);
+            link.switch_setup_deadline =
+                self.now_ms
+                    .saturating_add(if bonding { 1200 } else { COMMAND_TIMEOUT_MS });
             true
         } else {
             false
@@ -3776,9 +3998,17 @@ impl HidHost {
         };
         #[cfg(feature = "joycon-reconnect-probe")]
         if link.legacy_joycon == LegacyJoyCon::Setup
-            && let Some(key) = link.switch_setup.as_mut().and_then(|setup| setup.take_session_key())
+            && let Some(key) = link
+                .switch_setup
+                .as_mut()
+                .and_then(|setup| setup.take_session_key())
         {
-            self.remember_joycon_session_bond(JoyConSessionBond { address, family, key, verified: false });
+            self.remember_joycon_session_bond(JoyConSessionBond {
+                address,
+                family,
+                key,
+                verified: false,
+            });
         }
         #[cfg(feature = "native-radio-diagnostics")]
         self.finish_joycon_wake(slot, JoyConWakeEnd::InputReady);
@@ -3791,10 +4021,13 @@ impl HidHost {
             guest_pairing,
             guest_key,
         });
-        let appearance = self.links[slot].as_ref()
+        let appearance = self.links[slot]
+            .as_ref()
             .and_then(|link| link.switch_setup)
             .map(|setup| setup.reports_colors());
-        if let Some(value) = appearance && value != Some(false) {
+        if let Some(value) = appearance
+            && value != Some(false)
+        {
             self.request_switch_appearance(slot, value == Some(true));
         }
         self.persist_wii_registration(slot);
@@ -3822,9 +4055,18 @@ impl HidHost {
             self.write_stored_key(address, key);
         }
     }
-    fn finish_wii_registration_write(&mut self, command: &PendingCommand, status: u8, params: &[u8]) {
-        let Some(address) = command.stored_key_address else { return };
-        let Some(slot) = self.slot_address(address) else { return };
+    fn finish_wii_registration_write(
+        &mut self,
+        command: &PendingCommand,
+        status: u8,
+        params: &[u8],
+    ) {
+        let Some(address) = command.stored_key_address else {
+            return;
+        };
+        let Some(slot) = self.slot_address(address) else {
+            return;
+        };
         let link = self.links[slot].as_mut().unwrap();
         if !link.registration_write_requested || link.registered_name.is_none() {
             return;
@@ -3838,11 +4080,19 @@ impl HidHost {
             self.diagnostic.failed_opcode = Some(command.opcode);
             self.diagnostic.hci_status = None;
             self.diagnostic.hci_command_failures += 1;
-            self.emit(HidEvent::Failed { slot: Some(slot), failure: Failure::Protocol });
+            self.emit(HidEvent::Failed {
+                slot: Some(slot),
+                failure: Failure::Protocol,
+            });
             return;
         }
         let name = link.registered_name.take().unwrap();
-        if let Some(key) = self.keys.iter_mut().flatten().find(|key| key.address == address) {
+        if let Some(key) = self
+            .keys
+            .iter_mut()
+            .flatten()
+            .find(|key| key.address == address)
+        {
             key.origin = LinkKeyOrigin::Registered;
         }
         self.emit(HidEvent::RegisteredWiiRemote { address, name });
@@ -3959,7 +4209,8 @@ impl HidHost {
                 return;
             }
             if cfg!(feature = "joycon-reconnect-probe")
-                && switch::parse_switch_subcommand_ack(hid.payload).is_some_and(|ack| ack.subcommand == switch::SWITCH_SUBCMD_MANUAL_BT_PAIRING)
+                && switch::parse_switch_subcommand_ack(hid.payload)
+                    .is_some_and(|ack| ack.subcommand == switch::SWITCH_SUBCMD_MANUAL_BT_PAIRING)
             {
                 return;
             }
@@ -3993,9 +4244,8 @@ impl HidHost {
                 let link = self.links[slot].as_ref().unwrap();
                 let native = link.is_native_wii_pairing();
                 let active = link.channels.active_local_channel(local);
-                let repeated = active.is_some_and(|channel| {
-                    channel.connected && channel.remote_cid == source_cid
-                });
+                let repeated = active
+                    .is_some_and(|channel| channel.connected && channel.remote_cid == source_cid);
                 let result = if local == 0 {
                     2 // PSM not supported.
                 } else if link.legacy_joycon != LegacyJoyCon::None
@@ -4013,7 +4263,11 @@ impl HidHost {
                     &mut response,
                     handle,
                     signal.identifier,
-                    if result == L2CAP_CONN_SUCCESS { local } else { 0 },
+                    if result == L2CAP_CONN_SUCCESS {
+                        local
+                    } else {
+                        0
+                    },
                     source_cid,
                     result,
                 ) && let Err(failure) = self.try_queue_acl(&response[..len])
@@ -4299,9 +4553,12 @@ impl HidHost {
                 };
                 let link = self.links[slot].as_ref().unwrap();
                 let id = Some(signal.identifier);
-                if [&link.control_config, &link.interrupt_config].iter().any(|pending| {
-                    pending.connection_request == id || pending.configuration_request == id
-                }) {
+                if [&link.control_config, &link.interrupt_config]
+                    .iter()
+                    .any(|pending| {
+                        pending.connection_request == id || pending.configuration_request == id
+                    })
+                {
                     self.remember_connection_failure(
                         slot,
                         ConnectionStage::InputChannels,
@@ -4316,8 +4573,7 @@ impl HidHost {
                     });
                 }
             }
-            L2capSignalPayload::Unknown { .. } if signal.code != L2CAP_ECHO_RSP =>
-            {
+            L2capSignalPayload::Unknown { .. } if signal.code != L2CAP_ECHO_RSP => {
                 // Information and other unsupported commands reach C's default
                 // case; Command Reject and Echo Response need no reply.
                 if let Ok(len) = build_l2cap_command_reject(
@@ -5519,7 +5775,10 @@ mod tests {
                 host.receive_event(&named, 1);
                 host.receive_event(&auth, 2);
             }
-            assert_eq!(next_hci(&mut host), (HciOpcode::SET_CONNECTION_ENCRYPTION, alloc::vec![1, 0, 1]));
+            assert_eq!(
+                next_hci(&mut host),
+                (HciOpcode::SET_CONNECTION_ENCRYPTION, alloc::vec![1, 0, 1])
+            );
             command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
             assert!(!host.links[0].as_ref().unwrap().channels.control.active);
             host.receive_event(&[0x08, 4, 0, 1, 0, 1], 3);
@@ -5596,7 +5855,7 @@ mod tests {
         assert!(!host.reconnect_hid(right, 1));
         let (opcode, params) = next_hci(&mut host);
         assert_eq!(opcode, HciOpcode::CREATE_CONNECTION);
-        assert_eq!(&params[..], &[1,1,1,1,1,1, 0x18,0xcc, 2,0, 0,0, 1]);
+        assert_eq!(&params[..], &[1, 1, 1, 1, 1, 1, 0x18, 0xcc, 2, 0, 0, 0, 1]);
         command_status(&mut host, opcode, 0);
         host.receive_event(&[0x03, 11, 4, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0], 2);
         assert!(host.reconnect_hid(right, 3));
@@ -5859,12 +6118,18 @@ mod tests {
         assert_eq!(next_hci(&mut host).0, CREATE_CONNECTION_CANCEL);
 
         // The peer completes before the cancel command wins the race.
-        host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], CONNECT_TIMEOUT_MS + 1);
+        host.receive_event(
+            &[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0],
+            CONNECT_TIMEOUT_MS + 1,
+        );
         assert_eq!(host.diagnostics().connections, 0);
         let mut cancel_complete = alloc::vec![0x0e, 10, 1, 0x08, 0x04, 0x0c];
         cancel_complete.extend_from_slice(&address.bytes);
         host.receive_event(&cancel_complete, CONNECT_TIMEOUT_MS + 1);
-        assert_eq!(next_hci(&mut host), (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x13]));
+        assert_eq!(
+            next_hci(&mut host),
+            (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x13])
+        );
         command_status(&mut host, HciOpcode::DISCONNECT, 0);
         assert!(host.allocate(address, CONNECT_TIMEOUT_MS + 1).is_none());
         host.receive_event(&[0x05, 4, 0, 1, 0, 0x16], CONNECT_TIMEOUT_MS + 2);
@@ -5886,7 +6151,10 @@ mod tests {
         cancel_complete.append(&mut cancel_params);
         host.receive_event(&cancel_complete, CONNECT_TIMEOUT_MS + 1);
         assert!(host.allocate(address, CONNECT_TIMEOUT_MS + 1).is_none());
-        host.receive_event(&[0x03, 11, 2, 0, 0, 6, 5, 4, 3, 2, 1, 0, 0], CONNECT_TIMEOUT_MS + 1);
+        host.receive_event(
+            &[0x03, 11, 2, 0, 0, 6, 5, 4, 3, 2, 1, 0, 0],
+            CONNECT_TIMEOUT_MS + 1,
+        );
         assert!(host.next_outgoing(CONNECT_TIMEOUT_MS + 1).is_none());
         assert!(host.allocate(address, CONNECT_TIMEOUT_MS + 1).is_some());
     }
@@ -6180,9 +6448,19 @@ mod tests {
         let mut response = alloc::vec![0x07, (7 + label.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
         response.extend_from_slice(label);
         host.receive_event(&response, 2);
-        let queued_normal_auth = host.hci.iter().any(|x| matches!(x,
-            Outgoing::Hci { opcode: HciOpcode::AUTH_REQUESTED, .. }));
-        assert_eq!(host.links[0].as_ref().unwrap().family, ControllerFamily::JoyConLeft);
+        let queued_normal_auth = host.hci.iter().any(|x| {
+            matches!(
+                x,
+                Outgoing::Hci {
+                    opcode: HciOpcode::AUTH_REQUESTED,
+                    ..
+                }
+            )
+        });
+        assert_eq!(
+            host.links[0].as_ref().unwrap().family,
+            ControllerFamily::JoyConLeft
+        );
         assert!(!queued_normal_auth);
         assert!(host.links[0].as_ref().unwrap().legacy_joycon == LegacyJoyCon::Setup);
         assert!(matches!(host.next_outgoing(2), Some(Outgoing::Acl(_))));
@@ -6195,27 +6473,43 @@ mod tests {
         let Some(Outgoing::Acl(packet)) = host.next_outgoing(3) else {
             panic!("expected HID interrupt channel open after the control channel");
         };
-        let payload = parse_l2cap_packet(parse_acl_packet(&packet).unwrap().payload).unwrap().payload;
+        let payload = parse_l2cap_packet(parse_acl_packet(&packet).unwrap().payload)
+            .unwrap()
+            .payload;
         assert!(matches!(
             parse_l2cap_signal_payload(parse_l2cap_signal(payload).unwrap()).unwrap(),
-            L2capSignalPayload::ConnectionRequest { psm: L2CAP_PSM_HID_INTR, .. }
+            L2capSignalPayload::ConnectionRequest {
+                psm: L2CAP_PSM_HID_INTR,
+                ..
+            }
         ));
     }
 
     #[test]
     fn wireless_matched_l2cap_command_reject_is_not_just_a_timeout() {
         let mut host = ready();
-        let slot = host.allocate(BluetoothAddress::new([6, 5, 4, 3, 2, 1]), 0).unwrap();
+        let slot = host
+            .allocate(BluetoothAddress::new([6, 5, 4, 3, 2, 1]), 0)
+            .unwrap();
         let link = host.links[slot].as_mut().unwrap();
         link.handle = Some(1);
         link.authenticated = true;
         host.connect_channel(slot, L2CAP_PSM_HID_CTRL, L2CAP_HID_CTRL_LOCAL_CID);
-        let id = host.links[slot].as_ref().unwrap().control_config.connection_request.unwrap();
+        let id = host.links[slot]
+            .as_ref()
+            .unwrap()
+            .control_config
+            .connection_request
+            .unwrap();
         assert!(matches!(host.next_outgoing(0), Some(Outgoing::Acl(_))));
         let mut packet = [0; 128];
         let len = build_l2cap_command_reject(
-            &mut packet, 1, id.wrapping_add(1), L2CAP_CMD_NOT_UNDERSTOOD,
-        ).unwrap();
+            &mut packet,
+            1,
+            id.wrapping_add(1),
+            L2CAP_CMD_NOT_UNDERSTOOD,
+        )
+        .unwrap();
         host.receive_acl(&packet[..len]);
         assert!(host.diagnostics().last_connection_failure.is_none());
 
@@ -6223,7 +6517,10 @@ mod tests {
         host.receive_acl(&packet[..len]);
         let failure = host.diagnostics().last_connection_failure.unwrap();
         assert_eq!(failure.stage, ConnectionStage::InputChannels);
-        assert_eq!(failure.detail, ConnectionFailureDetail::L2capCommandReject(L2CAP_CMD_NOT_UNDERSTOOD));
+        assert_eq!(
+            failure.detail,
+            ConnectionFailureDetail::L2capCommandReject(L2CAP_CMD_NOT_UNDERSTOOD)
+        );
         assert!(host.links[slot].is_none());
     }
 
@@ -6234,19 +6531,34 @@ mod tests {
         let peer = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
         let slot = host.allocate(peer, 0).unwrap();
         host.remember_joycon_session_bond(JoyConSessionBond {
-            address: peer, family: ControllerFamily::JoyConLeft, key: [0x5a; 16], verified: false,
+            address: peer,
+            family: ControllerFamily::JoyConLeft,
+            key: [0x5a; 16],
+            verified: false,
         });
         let link = host.links[slot].as_mut().unwrap();
         link.handle = Some(1);
         link.prepare_joycon_reconnect(ControllerFamily::JoyConLeft);
         host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 1);
-        assert!(matches!(host.hci.front(),
-            Some(Outgoing::Hci { opcode: HciOpcode::LINK_KEY_REQUEST_REPLY, .. })));
+        assert!(matches!(
+            host.hci.front(),
+            Some(Outgoing::Hci {
+                opcode: HciOpcode::LINK_KEY_REQUEST_REPLY,
+                ..
+            })
+        ));
         host.receive_event(&[0x05, 4, 0, 1, 0, 0x13], 2);
         assert!(host.links[slot].is_none());
-        assert!(!matches!(host.next_outgoing(3),
-            Some(Outgoing::Hci { opcode: HciOpcode::LINK_KEY_REQUEST_REPLY, .. })),
-            "SDK sends the queued key reply after the ACL has disconnected");
+        assert!(
+            !matches!(
+                host.next_outgoing(3),
+                Some(Outgoing::Hci {
+                    opcode: HciOpcode::LINK_KEY_REQUEST_REPLY,
+                    ..
+                })
+            ),
+            "SDK sends the queued key reply after the ACL has disconnected"
+        );
     }
 
     #[cfg(feature = "joycon-reconnect-probe")]
@@ -6255,7 +6567,10 @@ mod tests {
         let mut host = ready();
         let peer = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
         host.remember_joycon_session_bond(JoyConSessionBond {
-            address: peer, family: ControllerFamily::JoyConLeft, key: [0x5a; 16], verified: false,
+            address: peer,
+            family: ControllerFamily::JoyConLeft,
+            key: [0x5a; 16],
+            verified: false,
         });
         for handle in [1, 2] {
             let slot = host.allocate(peer, 0).unwrap();
@@ -6268,10 +6583,15 @@ mod tests {
                 host.receive_event(&[0x05, 4, 0, 1, 0, 0x13], 2);
             } else {
                 complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &peer.bytes);
-                assert!(host.links[slot].as_ref().unwrap().joycon_key_reply == JoyConKeyReply::Pending);
+                assert!(
+                    host.links[slot].as_ref().unwrap().joycon_key_reply == JoyConKeyReply::Pending
+                );
                 assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_REPLY);
                 complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &peer.bytes);
-                assert!(host.links[slot].as_ref().unwrap().joycon_key_reply == JoyConKeyReply::Acknowledged);
+                assert!(
+                    host.links[slot].as_ref().unwrap().joycon_key_reply
+                        == JoyConKeyReply::Acknowledged
+                );
             }
         }
     }
@@ -6297,9 +6617,13 @@ mod tests {
     #[test]
     fn channel_trace_preserves_an_unanswered_control_open_with_one_ready_peer() {
         let mut host = ready();
-        let first = host.allocate(BluetoothAddress::new([6, 5, 4, 3, 2, 1]), 0).unwrap();
+        let first = host
+            .allocate(BluetoothAddress::new([6, 5, 4, 3, 2, 1]), 0)
+            .unwrap();
         host.links[first].as_mut().unwrap().ready = true;
-        let slot = host.allocate(BluetoothAddress::new([1, 2, 3, 4, 5, 6]), 0).unwrap();
+        let slot = host
+            .allocate(BluetoothAddress::new([1, 2, 3, 4, 5, 6]), 0)
+            .unwrap();
         let link = host.links[slot].as_mut().unwrap();
         link.handle = Some(2);
         link.incoming = true;
@@ -6310,7 +6634,10 @@ mod tests {
         assert_eq!(trace.ready_peers, 1);
         assert!(trace.incoming && trace.authenticated);
         assert_eq!((trace.control, trace.interrupt), (0x11, 0));
-        assert_eq!(trace.sequence, host.diagnostics().last_connection_failure.unwrap().sequence);
+        assert_eq!(
+            trace.sequence,
+            host.diagnostics().last_connection_failure.unwrap().sequence
+        );
     }
 
     #[test]
@@ -6385,9 +6712,15 @@ mod tests {
         // Common prompts in the Joy-Con L and Xbox One S Classic captures.
         // Addresses, confirmation values and any key material are synthetic.
         for (event, opcode) in [
-            (&[0x17, 6, 6, 5, 4, 3, 2, 1][..], HciOpcode::LINK_KEY_REQUEST_NEG_REPLY),
+            (
+                &[0x17, 6, 6, 5, 4, 3, 2, 1][..],
+                HciOpcode::LINK_KEY_REQUEST_NEG_REPLY,
+            ),
             (&[0x31, 6, 6, 5, 4, 3, 2, 1][..], HciOpcode::new(1, 0x2b)),
-            (&[0x33, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0][..], HciOpcode::new(1, 0x2c)),
+            (
+                &[0x33, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0][..],
+                HciOpcode::new(1, 0x2c),
+            ),
         ] {
             host.receive_event(event, 0);
             assert_eq!(next_hci(host).0, opcode);
@@ -6434,7 +6767,10 @@ mod tests {
         let mut event = alloc::vec![0x07, (7 + name.len()) as u8, 0, 6, 5, 4, 3, 2, 1];
         event.extend_from_slice(name);
         host.receive_event(&event, 0);
-        assert_eq!(host.links[0].as_ref().unwrap().family, ControllerFamily::Xbox);
+        assert_eq!(
+            host.links[0].as_ref().unwrap().family,
+            ControllerFamily::Xbox
+        );
         host
     }
 
@@ -6466,8 +6802,13 @@ mod tests {
         let acl = parse_acl_packet(&packet).unwrap();
         let l2cap = parse_l2cap_packet(acl.payload).unwrap();
         let signal = parse_l2cap_signal(l2cap.payload).unwrap();
-        assert!(matches!(parse_l2cap_signal_payload(signal).unwrap(),
-            L2capSignalPayload::ConnectionRequest { psm: L2CAP_PSM_HID_CTRL, .. }));
+        assert!(matches!(
+            parse_l2cap_signal_payload(signal).unwrap(),
+            L2capSignalPayload::ConnectionRequest {
+                psm: L2CAP_PSM_HID_CTRL,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -6487,14 +6828,22 @@ mod tests {
             // The old photo did not record the PIN acknowledgement. Either
             // way, it is Auth Complete, not the adapter's PIN reply, that fails.
             assert!(host.acl.is_empty());
-            assert!(matches!(host.hci.front(),
-                Some(Outgoing::Hci { opcode: HciOpcode::DISCONNECT, .. })));
+            assert!(matches!(
+                host.hci.front(),
+                Some(Outgoing::Hci {
+                    opcode: HciOpcode::DISCONNECT,
+                    ..
+                })
+            ));
             assert_eq!(host.hci.len(), 1);
             let failure = host.diagnostics().last_connection_failure.unwrap();
             assert_eq!(failure.stage, ConnectionStage::Authentication);
             assert_eq!(failure.detail, ConnectionFailureDetail::Hci(0x06));
             let trace = failure.authentication.unwrap();
-            assert_eq!(trace.source, AuthenticationFailureSource::AuthenticationComplete);
+            assert_eq!(
+                trace.source,
+                AuthenticationFailureSource::AuthenticationComplete
+            );
             assert_eq!(trace.step, PairingStep::LegacyPin);
             assert_eq!(trace.pin_reply_acknowledged, acknowledged);
             assert_eq!(host.diagnostics().ready_connections, 0);
@@ -6505,7 +6854,10 @@ mod tests {
         host.receive_event(&[0x16, 6, 6, 5, 4, 3, 2, 1], now);
         assert!(matches!(
             host.next_outgoing(now),
-            Some(Outgoing::Hci { opcode: HciOpcode::PIN_CODE_REQUEST_REPLY, .. })
+            Some(Outgoing::Hci {
+                opcode: HciOpcode::PIN_CODE_REQUEST_REPLY,
+                ..
+            })
         ));
         let peer = if matching_peer { 6 } else { 7 };
         host.receive_event(&[0x0e, 10, 1, 0x0d, 0x04, 0, peer, 5, 4, 3, 2, 1], now);
@@ -6530,7 +6882,12 @@ mod tests {
         host.tick(deadline);
         assert!(!host.has_link(0));
         assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
-        let trace = host.diagnostics().last_connection_failure.unwrap().authentication.unwrap();
+        let trace = host
+            .diagnostics()
+            .last_connection_failure
+            .unwrap()
+            .authentication
+            .unwrap();
         assert_eq!(trace.source, AuthenticationFailureSource::Timeout);
         assert!(trace.pin_reply_acknowledged);
     }
@@ -6543,9 +6900,17 @@ mod tests {
         host.tick(now);
         assert!(host.next_outgoing(now).is_none());
         host.receive_event(&[0x06, 3, 0, 1, 0], now);
-        assert_eq!(host.links[0].as_ref().unwrap().connect_deadline(), now + COMMAND_TIMEOUT_MS);
-        assert!(matches!(host.next_outgoing(now),
-            Some(Outgoing::Hci { opcode: HciOpcode::WRITE_LINK_POLICY, .. })));
+        assert_eq!(
+            host.links[0].as_ref().unwrap().connect_deadline(),
+            now + COMMAND_TIMEOUT_MS
+        );
+        assert!(matches!(
+            host.next_outgoing(now),
+            Some(Outgoing::Hci {
+                opcode: HciOpcode::WRITE_LINK_POLICY,
+                ..
+            })
+        ));
         assert!(matches!(host.next_outgoing(now), Some(Outgoing::Acl(_))));
         host.tick(now + 1);
         assert!(host.has_link(0));
@@ -6559,10 +6924,18 @@ mod tests {
                 host.links[0].as_mut().unwrap().family = ControllerFamily::WiiRemote;
             }
             legacy_pin_reply_at(&mut host, 2_000, native);
-            assert_eq!(host.links[0].as_ref().unwrap().legacy_pin_auth_deadline, None);
+            assert_eq!(
+                host.links[0].as_ref().unwrap().legacy_pin_auth_deadline,
+                None
+            );
             host.tick(CONNECT_TIMEOUT_MS);
             assert!(!host.has_link(0));
-            let trace = host.diagnostics().last_connection_failure.unwrap().authentication.unwrap();
+            let trace = host
+                .diagnostics()
+                .last_connection_failure
+                .unwrap()
+                .authentication
+                .unwrap();
             assert_eq!(trace.pin_reply_acknowledged, native);
         }
     }
@@ -6572,15 +6945,26 @@ mod tests {
         let mut host = xbox_awaiting_authentication();
         legacy_pin_reply_at(&mut host, 2_000, true);
         host.receive_event(&[0x06, 3, 0, 1, 0], 2_001);
-        assert_eq!(host.links[0].as_ref().unwrap().connect_deadline(), CONNECT_TIMEOUT_MS);
+        assert_eq!(
+            host.links[0].as_ref().unwrap().connect_deadline(),
+            CONNECT_TIMEOUT_MS
+        );
     }
 
     #[test]
     fn ssp_encryption_rejection_disabled_reply_and_timeout_never_open_hid() {
         for (command, event, expected) in [
             (0x0c, None, ConnectionFailureDetail::Hci(0x0c)),
-            (0, Some([0x08, 4, 0x05, 1, 0, 0]), ConnectionFailureDetail::Hci(0x05)),
-            (0, Some([0x08, 4, 0, 1, 0, 0]), ConnectionFailureDetail::InvalidReply),
+            (
+                0,
+                Some([0x08, 4, 0x05, 1, 0, 0]),
+                ConnectionFailureDetail::Hci(0x05),
+            ),
+            (
+                0,
+                Some([0x08, 4, 0, 1, 0, 0]),
+                ConnectionFailureDetail::InvalidReply,
+            ),
             (0, None, ConnectionFailureDetail::Timeout),
         ] {
             let mut host = outbound_awaiting_authentication();
@@ -6597,7 +6981,10 @@ mod tests {
             assert!(host.next_outgoing(CONNECT_TIMEOUT_MS).is_none());
             let failure = host.diagnostics().last_connection_failure.unwrap();
             assert_eq!(failure.detail, expected);
-            assert_eq!(failure.authentication.unwrap().source, AuthenticationFailureSource::Encryption);
+            assert_eq!(
+                failure.authentication.unwrap().source,
+                AuthenticationFailureSource::Encryption
+            );
         }
     }
 
@@ -6618,8 +7005,14 @@ mod tests {
             let acl = parse_acl_packet(&reply).unwrap();
             let l2cap = parse_l2cap_packet(acl.payload).unwrap();
             let signal = parse_l2cap_signal(l2cap.payload).unwrap();
-            assert!(matches!(parse_l2cap_signal_payload(signal).unwrap(),
-                L2capSignalPayload::ConnectionResponse { result: 3, dest_cid: 0, .. }));
+            assert!(matches!(
+                parse_l2cap_signal_payload(signal).unwrap(),
+                L2capSignalPayload::ConnectionResponse {
+                    result: 3,
+                    dest_cid: 0,
+                    ..
+                }
+            ));
         }
         assert!(!host.links[0].as_ref().unwrap().channels.control.active);
         assert!(!host.links[0].as_ref().unwrap().channels.interrupt.active);
@@ -6717,14 +7110,26 @@ mod tests {
         }
         assert!(host.send_report(0, &[4]));
 
-        let req = [L2CAP_DISCONN_REQ, 0x2a, 4, 0, local as u8, 0, remote as u8, 0];
+        let req = [
+            L2CAP_DISCONN_REQ,
+            0x2a,
+            4,
+            0,
+            local as u8,
+            0,
+            remote as u8,
+            0,
+        ];
         host.signal(0, parse_l2cap_signal(&req).unwrap());
         assert!(!host.links[0].as_ref().unwrap().channels.interrupt.ready());
         let response = host.acl.pop_back().unwrap();
         let acl = parse_acl_packet(&response).unwrap();
         let l2cap = parse_l2cap_packet(acl.payload).unwrap();
         assert_eq!(l2cap.channel_id, L2CAP_CID_SIGNALING);
-        assert_eq!(parse_l2cap_signal(l2cap.payload).unwrap().code, L2CAP_DISCONN_RSP);
+        assert_eq!(
+            parse_l2cap_signal(l2cap.payload).unwrap().code,
+            L2CAP_DISCONN_RSP
+        );
         assert_eq!(host.acl, kept);
     }
 
@@ -7322,11 +7727,15 @@ mod tests {
         let link = host.links[0].as_mut().unwrap();
         link.ready = false;
         link.channels.control.local_configured = false;
-        link.channels.interrupt = L2capHidChannelState::new(
-            L2CAP_PSM_HID_INTR, L2CAP_HID_INTR_LOCAL_CID,
-        );
+        link.channels.interrupt =
+            L2capHidChannelState::new(L2CAP_PSM_HID_INTR, L2CAP_HID_INTR_LOCAL_CID);
         host.request_configuration(0, L2CAP_HID_CTRL_LOCAL_CID);
-        let id = host.links[0].as_ref().unwrap().control_config.configuration_request.unwrap();
+        let id = host.links[0]
+            .as_ref()
+            .unwrap()
+            .control_config
+            .configuration_request
+            .unwrap();
         assert!(matches!(host.next_outgoing(0), Some(Outgoing::Acl(_))));
 
         // The peer still has configuration response options to send.
@@ -7336,8 +7745,10 @@ mod tests {
         host.receive_acl(&packet[..len]);
 
         let link = host.links[0].as_ref().unwrap();
-        assert!(!link.channels.interrupt.active,
-            "interrupt channel opened while control configuration was still continued");
+        assert!(
+            !link.channels.interrupt.active,
+            "interrupt channel opened while control configuration was still continued"
+        );
     }
 
     #[test]
@@ -7351,8 +7762,10 @@ mod tests {
         request.extend_from_slice(&local.to_le_bytes());
         request.extend_from_slice(&stale_peer_cid.to_le_bytes());
         host.signal(0, parse_l2cap_signal(&request).unwrap());
-        assert!(host.links[0].as_ref().unwrap().channels.control.ready(),
-            "a stale remote CID still closed the live local controller channel");
+        assert!(
+            host.links[0].as_ref().unwrap().channels.control.ready(),
+            "a stale remote CID still closed the live local controller channel"
+        );
     }
 
     #[test]
@@ -7367,21 +7780,27 @@ mod tests {
 
         host.signal(0, parse_l2cap_signal(&request).unwrap());
         let link = host.links[0].as_ref().unwrap();
-        assert!(link.channels.control.ready()
-            && link.control_config.configuration_request.is_none(),
-            "a repeated open restarted configuration while the link still advertised input ready");
+        assert!(
+            link.channels.control.ready() && link.control_config.configuration_request.is_none(),
+            "a repeated open restarted configuration while the link still advertised input ready"
+        );
         let Some(Outgoing::Acl(response)) = host.next_outgoing(0) else {
             panic!("missing repeat-open response");
         };
         let l2cap = parse_l2cap_packet(parse_acl_packet(&response).unwrap().payload).unwrap();
         let reply = parse_l2cap_signal(l2cap.payload).unwrap();
-        assert!(matches!(parse_l2cap_signal_payload(reply).unwrap(),
+        assert!(matches!(
+            parse_l2cap_signal_payload(reply).unwrap(),
             L2capSignalPayload::ConnectionResponse {
                 dest_cid: L2CAP_HID_CTRL_LOCAL_CID,
                 result: L2CAP_CONN_SUCCESS,
                 ..
-            }));
-        assert!(host.next_outgoing(0).is_none(), "repeat queued a new configuration");
+            }
+        ));
+        assert!(
+            host.next_outgoing(0).is_none(),
+            "repeat queued a new configuration"
+        );
 
         request[1] += 1;
         request[6..8].copy_from_slice(&(remote + 2).to_le_bytes());
@@ -7391,9 +7810,17 @@ mod tests {
         };
         let l2cap = parse_l2cap_packet(parse_acl_packet(&response).unwrap().payload).unwrap();
         let reply = parse_l2cap_signal(l2cap.payload).unwrap();
-        assert!(matches!(parse_l2cap_signal_payload(reply).unwrap(),
-            L2capSignalPayload::ConnectionResponse { result: L2CAP_CONN_NO_RESOURCES, .. }));
-        assert_eq!(host.links[0].as_ref().unwrap().channels.control.remote_cid, remote);
+        assert!(matches!(
+            parse_l2cap_signal_payload(reply).unwrap(),
+            L2capSignalPayload::ConnectionResponse {
+                result: L2CAP_CONN_NO_RESOURCES,
+                ..
+            }
+        ));
+        assert_eq!(
+            host.links[0].as_ref().unwrap().channels.control.remote_cid,
+            remote
+        );
         assert!(host.next_outgoing(0).is_none());
     }
 
@@ -7445,7 +7872,14 @@ mod tests {
 
         let final_response = [L2CAP_CFG_RSP, signal.identifier, 6, 0, 0x50, 0, 0, 0, 0, 0];
         host.signal(0, parse_l2cap_signal(&final_response).unwrap());
-        assert!(host.links[0].as_ref().unwrap().channels.control.local_configured);
+        assert!(
+            host.links[0]
+                .as_ref()
+                .unwrap()
+                .channels
+                .control
+                .local_configured
+        );
     }
 
     #[test]
@@ -7547,7 +7981,9 @@ mod tests {
             })
         );
         host.command = None;
-        let slot = host.allocate(BluetoothAddress::new([1, 2, 3, 4, 5, 6]), 0).unwrap();
+        let slot = host
+            .allocate(BluetoothAddress::new([1, 2, 3, 4, 5, 6]), 0)
+            .unwrap();
         host.links[slot].as_mut().unwrap().handle = Some(1);
         host.receive_event(&[0x31, 6, 1, 2, 3, 4, 5, 6], 0);
         assert_eq!(
@@ -7916,7 +8352,10 @@ mod tests {
         host.receive_event(&[0x13, 5, 1, 1, 0, 3, 0], 0); // completed setup ACLs
         // The cosmetic request comes after Connected and uses the same
         // packet counter as lights. Interleaved input is tested below.
-        assert_eq!(trace8_last_output(&mut host)[11], switch::SWITCH_SUBCMD_DEVICE_INFO);
+        assert_eq!(
+            trace8_last_output(&mut host)[11],
+            switch::SWITCH_SUBCMD_DEVICE_INFO
+        );
         for (counter, mask) in [(4, 0x40), (5, 0x04)] {
             assert!(host.set_switch_player_lights(0, handle, mask));
             let Some(Outgoing::Acl(packet)) = host.next_outgoing(0) else {
@@ -7929,7 +8368,12 @@ mod tests {
                 l2cap.payload,
                 &[0xa2, 0x01, counter, 0, 1, 64, 64, 0, 1, 64, 64, 0x30, mask]
             );
-            switch_ack(&mut host, switch::SWITCH_SUBCMD_SET_PLAYER_LIGHTS, true, &[]);
+            switch_ack(
+                &mut host,
+                switch::SWITCH_SUBCMD_SET_PLAYER_LIGHTS,
+                true,
+                &[],
+            );
         }
         assert!(!host.set_switch_locator(0, handle ^ 1, 0x40, true));
         assert!(host.set_switch_locator(0, handle, 0x40, true));
@@ -7966,29 +8410,57 @@ mod tests {
             switch_ack(&mut host, subcommand, true, data);
         }
         assert_eq!(trace8_last_output(&mut host)[11], 0x10);
-        let calibration = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        let calibration = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
         switch_ack(&mut host, 0x10, true, &calibration);
-        assert!(matches!(host.next_event(), Some(HidEvent::Connected { .. })));
-        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), None);
-        assert_eq!(&trace8_last_output(&mut host)[11..], &[0x10, 0x50, 0x60, 0, 0, 6]);
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected { .. })
+        ));
+        assert_eq!(
+            host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])),
+            None
+        );
+        assert_eq!(
+            &trace8_last_output(&mut host)[11..],
+            &[0x10, 0x50, 0x60, 0, 0, 6]
+        );
         report(&mut host, &[0xa1, 0x30, 1, 2, 3]);
         assert!(matches!(host.next_event(), Some(HidEvent::Report { .. })));
         let color_echo = switch_spi_echo(0x6050, &[0, 0x82, 0xda, 0, 0, 0]);
         switch_ack(&mut host, 0x10, true, &color_echo);
         assert_eq!(host.next_event(), None);
-        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), Some(switch::SwitchColors {
-            body: [0, 0x82, 0xda], buttons: [0; 3],
-        }));
-        assert_eq!(host.switch_colors(0, 2, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), None);
-        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([1; 6])), None);
+        assert_eq!(
+            host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])),
+            Some(switch::SwitchColors {
+                body: [0, 0x82, 0xda],
+                buttons: [0; 3],
+            })
+        );
+        assert_eq!(
+            host.switch_colors(0, 2, BluetoothAddress::new([6, 5, 4, 3, 2, 1])),
+            None
+        );
+        assert_eq!(
+            host.switch_colors(0, 1, BluetoothAddress::new([1; 6])),
+            None
+        );
         host.disconnect(0);
-        assert_eq!(host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])), None);
+        assert_eq!(
+            host.switch_colors(0, 1, BluetoothAddress::new([6, 5, 4, 3, 2, 1])),
+            None
+        );
     }
 
     #[test]
     fn optional_pro_color_request_validates_identity_and_never_blocks_input() {
         let addr = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
-        let colors = switch::SwitchColors { body: [0; 3], buttons: [1; 3] };
+        let colors = switch::SwitchColors {
+            body: [0; 3],
+            buttons: [1; 3],
+        };
         let color_echo = switch_spi_echo(0x6050, &[0, 0, 0, 1, 1, 1]);
         for (info_type, info_flag, reply, expected) in [
             (2, 1, 0, None), // wrong model
@@ -8004,13 +8476,27 @@ mod tests {
                 switch_ack(&mut host, subcommand, true, &[]);
             }
             assert_eq!(trace8_last_output(&mut host)[11], 0x10);
-            let calibration = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+            let calibration = switch_spi_echo(
+                switch::SWITCH_USER_CALIBRATION_ADDRESS,
+                &user_calibration_fixture(),
+            );
             switch_ack(&mut host, 0x10, true, &calibration);
-            assert!(matches!(host.next_event(), Some(HidEvent::Connected { .. })));
+            assert!(matches!(
+                host.next_event(),
+                Some(HidEvent::Connected { .. })
+            ));
             assert_eq!(trace8_last_output(&mut host)[11], 0x02);
-            switch_ack(&mut host, 0x02, true, &[3, 1, info_type, 0, 1, 2, 3, 4, 5, 6, 0, info_flag]);
+            switch_ack(
+                &mut host,
+                0x02,
+                true,
+                &[3, 1, info_type, 0, 1, 2, 3, 4, 5, 6, 0, info_flag],
+            );
             if info_type == 3 && info_flag == 1 {
-                assert_eq!(&trace8_last_output(&mut host)[11..], &[0x10, 0x50, 0x60, 0, 0, 6]);
+                assert_eq!(
+                    &trace8_last_output(&mut host)[11..],
+                    &[0x10, 0x50, 0x60, 0, 0, 6]
+                );
                 match reply {
                     1 => switch_ack(&mut host, 0x10, false, &[]),
                     2 => switch_ack(&mut host, 0x10, true, &calibration),
@@ -8168,7 +8654,9 @@ mod tests {
     }
 
     fn trace8_joycon_scan_candidate(
-        scanned: bool, known_legacy_radio: bool, name: &[u8],
+        scanned: bool,
+        known_legacy_radio: bool,
+        name: &[u8],
     ) -> HidHost {
         let mut host = ready();
         host.diagnostic.simple_pairing_supported = known_legacy_radio.then_some(false);
@@ -8251,11 +8739,19 @@ mod tests {
         assert_eq!(&trace8_last_output(&mut host)[11..], &[0x03, 0x30]);
         switch_ack(&mut host, 0x03, true, &[]);
         assert_eq!(trace8_last_output(&mut host)[11], 0x10);
-        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        let echo = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
         switch_ack(&mut host, 0x10, true, &echo);
-        assert!(matches!(host.next_event(), Some(HidEvent::Connected {
-            family: ControllerFamily::JoyConRight, guest_key: None, ..
-        })));
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected {
+                family: ControllerFamily::JoyConRight,
+                guest_key: None,
+                ..
+            })
+        ));
         assert!(!host.links[0].as_ref().unwrap().authenticated);
         assert!(host.keys.iter().all(Option::is_none));
     }
@@ -8274,10 +8770,18 @@ mod tests {
         host.check_ready(0);
         assert_eq!(trace8_last_output(&mut host)[11], 0x02);
         let device_type = if name == b"Joy-Con (L)" { 1 } else { 2 };
-        switch_ack(&mut host, 0x02, true, &[3, 1, device_type, 0, 1, 2, 3, 4, 5, 6, 0, 0]);
+        switch_ack(
+            &mut host,
+            0x02,
+            true,
+            &[3, 1, device_type, 0, 1, 2, 3, 4, 5, 6, 0, 0],
+        );
         assert_eq!(trace8_last_output(&mut host)[11], 0x08);
         switch_ack(&mut host, 0x08, true, &[]);
-        assert_eq!(&trace8_last_output(&mut host)[11..], &[1, 1, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            &trace8_last_output(&mut host)[11..],
+            &[1, 1, 1, 2, 3, 4, 5, 6]
+        );
         host
     }
 
@@ -8290,14 +8794,20 @@ mod tests {
         assert!(host.joycon_bonds.iter().all(Option::is_none));
     }
 
-    #[cfg(all(feature = "joycon-reconnect-probe", feature = "native-radio-diagnostics"))]
+    #[cfg(all(
+        feature = "joycon-reconnect-probe",
+        feature = "native-radio-diagnostics"
+    ))]
     #[test]
     fn bonded_joycon_peer_first_delays_local_auth_but_never_skips_security() {
         let mut host = configured(ControllerFamily::Generic);
         host.links[0] = None;
         let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
         host.remember_joycon_session_bond(JoyConSessionBond {
-            address, family: ControllerFamily::JoyConLeft, key: [0x5a; 16], verified: false,
+            address,
+            family: ControllerFamily::JoyConLeft,
+            key: [0x5a; 16],
+            verified: false,
         });
         assert!(host.set_joycon_peer_auth_probe(true));
         host.receive_event(&[4, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 1], 1);
@@ -8322,16 +8832,23 @@ mod tests {
         assert!(host.links[0].as_ref().unwrap().hid_security_satisfied());
     }
 
-    #[cfg(all(feature = "joycon-reconnect-probe", feature = "native-radio-diagnostics"))]
+    #[cfg(all(
+        feature = "joycon-reconnect-probe",
+        feature = "native-radio-diagnostics"
+    ))]
     #[test]
     fn joycon_role_probe_changes_only_bonded_inbound_accept_role() {
-        for (bonded, peripheral, expected) in [(true, true, 1), (true, false, 0), (false, true, 0)] {
+        for (bonded, peripheral, expected) in [(true, true, 1), (true, false, 0), (false, true, 0)]
+        {
             let mut host = configured(ControllerFamily::Generic);
             host.links[0] = None;
             let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
             if bonded {
                 host.remember_joycon_session_bond(JoyConSessionBond {
-                    address, family: ControllerFamily::JoyConLeft, key: [0x5a; 16], verified: false,
+                    address,
+                    family: ControllerFamily::JoyConLeft,
+                    key: [0x5a; 16],
+                    verified: false,
                 });
             } else {
                 host.set_saved_wii_remotes(&[address]);
@@ -8347,7 +8864,10 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "joycon-reconnect-probe", feature = "native-radio-diagnostics"))]
+    #[cfg(all(
+        feature = "joycon-reconnect-probe",
+        feature = "native-radio-diagnostics"
+    ))]
     #[test]
     fn joycon_trace_keeps_first_bonded_wake_failure_in_wire_order() {
         use JoyConWakeEvent as E;
@@ -8356,7 +8876,10 @@ mod tests {
         host.events.clear();
         let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
         host.remember_joycon_session_bond(JoyConSessionBond {
-            address, family: ControllerFamily::JoyConLeft, key: [0x5a; 16], verified: false,
+            address,
+            family: ControllerFamily::JoyConLeft,
+            key: [0x5a; 16],
+            verified: false,
         });
         host.receive_event(&[4, 10, 6, 5, 4, 3, 2, 1, 0, 0, 0, 1], 1);
         assert_eq!(next_hci(&mut host).0, HciOpcode::ACCEPT_CONNECTION_REQUEST);
@@ -8369,15 +8892,35 @@ mod tests {
         assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_REPLY);
         complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &address.bytes);
         host.receive_event(&[6, 3, 5, 2, 0], 5);
-        assert_eq!(host.diagnostics().joycon_session_bonds, 0, "a failed wake can never verify a bond");
-        let trace = host.diagnostics().first_joycon_wake.expect("terminal wake trace");
-        assert_eq!(trace.events.into_iter().flatten().collect::<Vec<_>>(), [
-            E::AcceptRole(0), E::AcceptStatus(0), E::RoleChange { status: 0, role: 0 },
-            E::Link(0), E::AuthRequest(0), E::KeyRequest, E::KeyReply(0), E::AuthComplete(5),
-        ]);
-        assert_eq!(trace.end, Some(JoyConWakeEnd::Failed(
-            ConnectionStage::Authentication, ConnectionFailureDetail::Hci(5)
-        )));
+        assert_eq!(
+            host.diagnostics().joycon_session_bonds,
+            0,
+            "a failed wake can never verify a bond"
+        );
+        let trace = host
+            .diagnostics()
+            .first_joycon_wake
+            .expect("terminal wake trace");
+        assert_eq!(
+            trace.events.into_iter().flatten().collect::<Vec<_>>(),
+            [
+                E::AcceptRole(0),
+                E::AcceptStatus(0),
+                E::RoleChange { status: 0, role: 0 },
+                E::Link(0),
+                E::AuthRequest(0),
+                E::KeyRequest,
+                E::KeyReply(0),
+                E::AuthComplete(5),
+            ]
+        );
+        assert_eq!(
+            trace.end,
+            Some(JoyConWakeEnd::Failed(
+                ConnectionStage::Authentication,
+                ConnectionFailureDetail::Hci(5)
+            ))
+        );
         assert!(!trace.scan_active);
         assert_eq!(host.diagnostics().first_joycon_wake, Some(trace));
     }
@@ -8388,7 +8931,10 @@ mod tests {
         let address = host.links[0].as_ref().unwrap().address;
         let key = [0x5a; 16];
         host.remember_joycon_session_bond(JoyConSessionBond {
-            address, family: ControllerFamily::JoyConLeft, key, verified: false,
+            address,
+            family: ControllerFamily::JoyConLeft,
+            key,
+            verified: false,
         });
         let link = host.links[0].as_mut().unwrap();
         link.ready = true;
@@ -8397,7 +8943,10 @@ mod tests {
         (host, address, key)
     }
 
-    #[cfg(all(feature = "joycon-live-auth-probe", feature = "joycon-record-readback-probe"))]
+    #[cfg(all(
+        feature = "joycon-live-auth-probe",
+        feature = "joycon-record-readback-probe"
+    ))]
     #[test]
     fn combined_joycon_auth_requires_readback_on_the_same_link() {
         let (mut host, _, _) = initial_left_joycon_candidate();
@@ -8407,34 +8956,63 @@ mod tests {
         assert!(!host.initial_auth_started);
     }
 
-    #[cfg(all(feature = "joycon-live-auth-probe", feature = "joycon-record-readback-probe"))]
+    #[cfg(all(
+        feature = "joycon-live-auth-probe",
+        feature = "joycon-record-readback-probe"
+    ))]
     #[test]
     fn combined_joycon_auth_records_readback_and_failure_on_original_link() {
         let mut host = joycon_bond_probe_start_for(b"Joy-Con (L)");
-        host.links[0].as_mut().unwrap().switch_setup.as_mut().unwrap()
+        host.links[0]
+            .as_mut()
+            .unwrap()
+            .switch_setup
+            .as_mut()
+            .unwrap()
             .enable_pairing_record_readback();
         let address = host.links[0].as_ref().unwrap().address;
-        let key = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-            0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+        let key = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
         switch_ack(&mut host, 1, true, &[1, 6, 5, 4, 3, 2, 1]);
         assert_eq!(&trace8_last_output(&mut host)[11..], &[1, 2]);
-        switch_ack(&mut host, 1, true, &[2, 0xaa, 0xbb, 0x88, 0x99, 0xee, 0xff, 0xcc, 0xdd,
-            0x22, 0x33, 0x00, 0x11, 0x66, 0x77, 0x44, 0x55]);
+        switch_ack(
+            &mut host,
+            1,
+            true,
+            &[
+                2, 0xaa, 0xbb, 0x88, 0x99, 0xee, 0xff, 0xcc, 0xdd, 0x22, 0x33, 0x00, 0x11, 0x66,
+                0x77, 0x44, 0x55,
+            ],
+        );
         assert_eq!(&trace8_last_output(&mut host)[11..], &[1, 3]);
         switch_ack(&mut host, 1, true, &[3]);
-        assert_eq!(&trace8_last_output(&mut host)[11..], &[0x10, 0, 0x20, 0, 0, 10]);
+        assert_eq!(
+            &trace8_last_output(&mut host)[11..],
+            &[0x10, 0, 0x20, 0, 0, 10]
+        );
         let header = switch_spi_echo(0x2000, &[0x95, 0x22, 0, 0, 6, 5, 4, 3, 2, 1]);
         switch_ack(&mut host, 0x10, true, &header);
-        assert_eq!(&trace8_last_output(&mut host)[11..], &[0x10, 10, 0x20, 0, 0, 16]);
+        assert_eq!(
+            &trace8_last_output(&mut host)[11..],
+            &[0x10, 10, 0x20, 0, 0, 16]
+        );
         switch_ack(&mut host, 0x10, true, &switch_spi_echo(0x200a, &key));
         assert_eq!(&trace8_last_output(&mut host)[11..], &[3, 0x30]);
         host.receive_event(&[0x13, 5, 1, 1, 0, 1, 0], 0);
         switch_ack(&mut host, 3, true, &[]);
         assert_eq!(trace8_last_output(&mut host)[11], 0x10);
-        let calibration = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        let calibration = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
         switch_ack(&mut host, 0x10, true, &calibration);
         assert!(host.start_ready_initial_joycon_auth(0));
-        assert_eq!(next_hci(&mut host), (HciOpcode::AUTH_REQUESTED, alloc::vec![1, 0]));
+        assert_eq!(
+            next_hci(&mut host),
+            (HciOpcode::AUTH_REQUESTED, alloc::vec![1, 0])
+        );
         command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
         let mut request = alloc::vec![0x17, 6];
         request.extend_from_slice(&address.bytes);
@@ -8446,16 +9024,23 @@ mod tests {
         complete(&mut host, opcode, &address.bytes);
         host.receive_event(&[0x06, 3, 5, 1, 0], 2);
         let trace = host.diagnostics().first_joycon_wake.unwrap();
-        assert_eq!(&trace.events[..5], &[
-            Some(JoyConWakeEvent::InitialLinkWithMatchingRecord),
-            Some(JoyConWakeEvent::AuthRequest(0)),
-            Some(JoyConWakeEvent::KeyRequest),
-            Some(JoyConWakeEvent::KeyReply(0)),
-            Some(JoyConWakeEvent::AuthComplete(5)),
-        ]);
-        assert_eq!(trace.end, Some(JoyConWakeEnd::Failed(
-            ConnectionStage::Authentication, ConnectionFailureDetail::Hci(5),
-        )));
+        assert_eq!(
+            &trace.events[..5],
+            &[
+                Some(JoyConWakeEvent::InitialLinkWithMatchingRecord),
+                Some(JoyConWakeEvent::AuthRequest(0)),
+                Some(JoyConWakeEvent::KeyRequest),
+                Some(JoyConWakeEvent::KeyReply(0)),
+                Some(JoyConWakeEvent::AuthComplete(5)),
+            ]
+        );
+        assert_eq!(
+            trace.end,
+            Some(JoyConWakeEnd::Failed(
+                ConnectionStage::Authentication,
+                ConnectionFailureDetail::Hci(5),
+            ))
+        );
         assert_eq!(host.diagnostics().joycon_session_bonds, 0);
     }
 
@@ -8474,9 +9059,15 @@ mod tests {
                 host.receive_event(&[0x08, 4, 0, 1, 0, 1], 2);
                 JoyConWakeEnd::InitialLinkKeyNotObserved
             } else {
-                JoyConWakeEnd::Failed(ConnectionStage::Authentication, ConnectionFailureDetail::Hci(5))
+                JoyConWakeEnd::Failed(
+                    ConnectionStage::Authentication,
+                    ConnectionFailureDetail::Hci(5),
+                )
             };
-            assert_eq!(host.diagnostics().first_joycon_wake.unwrap().end, Some(expected));
+            assert_eq!(
+                host.diagnostics().first_joycon_wake.unwrap().end,
+                Some(expected)
+            );
             assert_eq!(host.diagnostics().joycon_session_bonds, 0);
         }
     }
@@ -8486,7 +9077,10 @@ mod tests {
     fn initial_joycon_link_auth_requires_acknowledged_candidate_and_encryption() {
         let (mut host, address, key) = initial_left_joycon_candidate();
         assert!(host.start_initial_joycon_auth(0));
-        assert_eq!(next_hci(&mut host), (HciOpcode::AUTH_REQUESTED, alloc::vec![1, 0]));
+        assert_eq!(
+            next_hci(&mut host),
+            (HciOpcode::AUTH_REQUESTED, alloc::vec![1, 0])
+        );
         command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
         let mut event = alloc::vec![0x17, 6];
         event.extend_from_slice(&address.bytes);
@@ -8505,7 +9099,11 @@ mod tests {
         assert_eq!(trace.events[0], Some(JoyConWakeEvent::InitialLinkAuth));
         assert_eq!(trace.end, Some(JoyConWakeEnd::InitialLinkVerified));
         assert!(host.keys.iter().all(Option::is_none));
-        assert_eq!(host.diagnostics().joycon_session_bonds, 0, "not a verified reconnect");
+        assert_eq!(
+            host.diagnostics().joycon_session_bonds,
+            0,
+            "not a verified reconnect"
+        );
         assert!(!host.start_initial_joycon_auth(0), "a one-shot probe");
     }
 
@@ -8519,10 +9117,14 @@ mod tests {
         // A retransmitted host-address ACK belongs to the previous action.
         switch_ack(&mut host, 1, true, &[1, 6, 5, 4, 3, 2, 1]);
         assert!(host.next_outgoing(0).is_none());
-        let response = [2, 0xaa, 0xbb, 0x88, 0x99, 0xee, 0xff, 0xcc, 0xdd,
-            0x22, 0x33, 0x00, 0x11, 0x66, 0x77, 0x44, 0x55];
-        let expected_key = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-            0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+        let response = [
+            2, 0xaa, 0xbb, 0x88, 0x99, 0xee, 0xff, 0xcc, 0xdd, 0x22, 0x33, 0x00, 0x11, 0x66, 0x77,
+            0x44, 0x55,
+        ];
+        let expected_key = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
         switch_ack(&mut host, 1, true, &response);
         assert_eq!(&trace8_last_output(&mut host)[11..], &[1, 3]);
         assert!(host.joycon_session_bond(address).is_none());
@@ -8530,11 +9132,24 @@ mod tests {
         assert_eq!(&trace8_last_output(&mut host)[11..], &[3, 0x30]);
         switch_ack(&mut host, 3, true, &[]);
         assert_eq!(trace8_last_output(&mut host)[11], 0x10);
-        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        let echo = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
         switch_ack(&mut host, 0x10, true, &echo);
-        assert!(matches!(host.next_event(), Some(HidEvent::Connected { guest_key: None, .. })));
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected {
+                guest_key: None,
+                ..
+            })
+        ));
         assert_eq!(host.joycon_session_bond(address).unwrap().key, expected_key);
-        assert_eq!(host.diagnostics().joycon_session_bonds, 0, "manual setup is not a verified bond");
+        assert_eq!(
+            host.diagnostics().joycon_session_bonds,
+            0,
+            "manual setup is not a verified bond"
+        );
         assert_eq!(host.diagnostics().joycon_provisional_keys, 1);
         assert!(host.keys.iter().all(Option::is_none));
 
@@ -8550,16 +9165,27 @@ mod tests {
         assert_eq!(opcode, HciOpcode::LINK_KEY_REQUEST_REPLY);
         assert_eq!(&reply[6..], &expected_key);
         complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &address.bytes);
-        assert_eq!(host.diagnostics().joycon_session_bonds, 0, "adapter acknowledgement is not peer authentication");
+        assert_eq!(
+            host.diagnostics().joycon_session_bonds,
+            0,
+            "adapter acknowledgement is not peer authentication"
+        );
         host.receive_event(&[0x06, 3, 0, 2, 0], 0);
-        assert_eq!(host.diagnostics().joycon_session_bonds, 0, "encryption must also be enabled");
+        assert_eq!(
+            host.diagnostics().joycon_session_bonds,
+            0,
+            "encryption must also be enabled"
+        );
         assert_eq!(next_hci(&mut host).0, HciOpcode::SET_CONNECTION_ENCRYPTION);
         assert!(!host.links[0].as_ref().unwrap().hid_security_satisfied());
         assert!(!host.links[0].as_ref().unwrap().ready);
         command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
         host.receive_event(&[0x08, 4, 0, 2, 0, 1], 0);
         assert!(host.links[0].as_ref().unwrap().hid_security_satisfied());
-        assert_eq!(host.links[0].as_ref().unwrap().family, ControllerFamily::JoyConRight);
+        assert_eq!(
+            host.links[0].as_ref().unwrap().family,
+            ControllerFamily::JoyConRight
+        );
         assert_eq!(host.diagnostics().joycon_session_bonds, 1);
         assert_eq!(host.diagnostics().joycon_provisional_keys, 0);
     }
@@ -8568,13 +9194,18 @@ mod tests {
     #[test]
     fn scan_reconnects_a_known_joycon_with_its_saved_key_before_opening_hid() {
         let address = BluetoothAddress::new([6, 5, 4, 3, 2, 1]);
-        let key = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-            0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+        let key = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
         for status in [0, 5] {
             let mut host = ready();
             host.diagnostic.simple_pairing_supported = Some(false);
             host.remember_joycon_session_bond(JoyConSessionBond {
-                address, family: ControllerFamily::JoyConLeft, key, verified: false,
+                address,
+                family: ControllerFamily::JoyConLeft,
+                key,
+                verified: false,
             });
             assert!(host.search(0));
             assert_eq!(next_hci(&mut host).0, HciOpcode::INQUIRY);
@@ -8583,7 +9214,10 @@ mod tests {
             assert_eq!(next_hci(&mut host).0, HciOpcode::CREATE_CONNECTION);
             command_status(&mut host, HciOpcode::CREATE_CONNECTION, 0);
             host.receive_event(&[0x03, 11, 0, 1, 0, 6, 5, 4, 3, 2, 1, 1, 0], 0);
-            assert_eq!(next_hci(&mut host), (HciOpcode::AUTH_REQUESTED, alloc::vec![1, 0]));
+            assert_eq!(
+                next_hci(&mut host),
+                (HciOpcode::AUTH_REQUESTED, alloc::vec![1, 0])
+            );
             command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
             assert!(host.acl.is_empty());
 
@@ -8599,13 +9233,19 @@ mod tests {
             assert!(!host.joycon_session_bond(address).unwrap().verified);
 
             if status == 0 {
-                assert_eq!(next_hci(&mut host), (HciOpcode::SET_CONNECTION_ENCRYPTION, alloc::vec![1, 0, 1]));
+                assert_eq!(
+                    next_hci(&mut host),
+                    (HciOpcode::SET_CONNECTION_ENCRYPTION, alloc::vec![1, 0, 1])
+                );
                 command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
                 assert!(host.acl.is_empty());
                 host.receive_event(&[0x08, 4, 0, 1, 0, 1], 3);
                 assert_eq!(next_hci(&mut host).0, HciOpcode::WRITE_LINK_POLICY);
                 assert!(matches!(host.next_outgoing(3), Some(Outgoing::Acl(_))));
-                assert_eq!(host.links[0].as_ref().unwrap().family, ControllerFamily::JoyConLeft);
+                assert_eq!(
+                    host.links[0].as_ref().unwrap().family,
+                    ControllerFamily::JoyConLeft
+                );
                 assert!(host.joycon_session_bond(address).unwrap().verified);
             } else {
                 assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
@@ -8614,7 +9254,11 @@ mod tests {
                 {
                     let trace = host.diagnostics().first_joycon_wake.unwrap();
                     assert_eq!(trace.events[0], Some(JoyConWakeEvent::OutboundReconnect));
-                    assert!(trace.events.contains(&Some(JoyConWakeEvent::AuthComplete(5))));
+                    assert!(
+                        trace
+                            .events
+                            .contains(&Some(JoyConWakeEvent::AuthComplete(5)))
+                    );
                 }
                 assert!(!host.joycon_session_bond(address).unwrap().verified);
             }
@@ -8643,7 +9287,11 @@ mod tests {
         command_status(&mut host, HciOpcode::AUTH_REQUESTED, 0);
         host.receive_event(&[0x17, 6, 6, 5, 4, 3, 2, 1], 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::LINK_KEY_REQUEST_REPLY);
-        complete(&mut host, HciOpcode::LINK_KEY_REQUEST_REPLY, &[7, 5, 4, 3, 2, 1]);
+        complete(
+            &mut host,
+            HciOpcode::LINK_KEY_REQUEST_REPLY,
+            &[7, 5, 4, 3, 2, 1],
+        );
         host.receive_event(&[6, 3, 0, 2, 0], 0);
         assert_eq!(next_hci(&mut host).0, HciOpcode::SET_CONNECTION_ENCRYPTION);
         command_status(&mut host, HciOpcode::SET_CONNECTION_ENCRYPTION, 0);
@@ -8663,7 +9311,10 @@ mod tests {
             &user_calibration_fixture(),
         );
         switch_ack(&mut host, switch::SWITCH_SUBCMD_SPI_FLASH_READ, true, &echo);
-        assert!(matches!(host.next_event(), Some(HidEvent::Connected { .. })));
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected { .. })
+        ));
         assert!(host.set_switch_player_lights(0, 1, 0x03));
 
         // Leave room for enable alone, including when it needs three fragments.
@@ -8699,9 +9350,18 @@ mod tests {
         trace8_last_output(&mut host);
         switch_ack(&mut host, 0x03, true, &[]);
         trace8_last_output(&mut host);
-        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        let echo = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
         switch_ack(&mut host, 0x10, true, &echo);
-        assert!(matches!(host.next_event(), Some(HidEvent::Connected { family: ControllerFamily::JoyConRight, .. })));
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected {
+                family: ControllerFamily::JoyConRight,
+                ..
+            })
+        ));
 
         assert!(host.set_switch_player_lights(0, 1, 0x03));
         assert_eq!(&trace8_last_output(&mut host)[11..], &[0x30, 0x03]);
@@ -8720,7 +9380,12 @@ mod tests {
         for (type_id, last_address_byte) in [(1, 6), (2, 7)] {
             let mut host = trace8_joycon_ready_channels();
             assert_eq!(trace8_last_output(&mut host)[11], 0x02);
-            switch_ack(&mut host, 0x02, true, &[3, 1, type_id, 0, 1, 2, 3, 4, 5, last_address_byte, 0, 0]);
+            switch_ack(
+                &mut host,
+                0x02,
+                true,
+                &[3, 1, type_id, 0, 1, 2, 3, 4, 5, last_address_byte, 0, 0],
+            );
             assert!(!host.has_link(0));
             assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
             assert!(host.acl.is_empty());
@@ -8847,10 +9512,16 @@ mod tests {
         let address = link.address;
         assert_eq!(host.disconnect_bonded_joycon(0), Err(Failure::Protocol));
         host.remember_joycon_session_bond(JoyConSessionBond {
-            address, family: ControllerFamily::JoyConRight, key: [0x5a; 16], verified: false,
+            address,
+            family: ControllerFamily::JoyConRight,
+            key: [0x5a; 16],
+            verified: false,
         });
         assert_eq!(host.disconnect_bonded_joycon(0), Ok(()));
-        assert_eq!(next_hci(&mut host), (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x13]));
+        assert_eq!(
+            next_hci(&mut host),
+            (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x13])
+        );
         assert!(host.has_link(0));
         command_status(&mut host, HciOpcode::DISCONNECT, 0);
         host.receive_event(&[5, 4, 0, 1, 0, 0x16], 1);
@@ -8863,9 +9534,15 @@ mod tests {
         let mut host = configured(ControllerFamily::SwitchPro);
         switch_ack(&mut host, switch::SWITCH_SUBCMD_LOW_POWER_MODE, true, &[]);
         switch_ack(&mut host, switch::SWITCH_SUBCMD_SET_REPORT_MODE, true, &[]);
-        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        let echo = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
         switch_ack(&mut host, switch::SWITCH_SUBCMD_SPI_FLASH_READ, true, &echo);
-        assert!(matches!(host.next_event(), Some(HidEvent::Connected { slot: 0, .. })));
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected { slot: 0, .. })
+        ));
         host.acl.clear();
         host.set_switch_idle_seconds(1, 100);
         assert_eq!(host.switch_idle_seconds(), 1);
@@ -8874,12 +9551,18 @@ mod tests {
         host.tick(1100);
         host.tick(1101);
         assert_eq!(host.hci.len(), 1);
-        assert_eq!(next_hci(&mut host), (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x13]));
+        assert_eq!(
+            next_hci(&mut host),
+            (HciOpcode::DISCONNECT, alloc::vec![1, 0, 0x13])
+        );
         assert!(host.has_link(0));
         command_status(&mut host, HciOpcode::DISCONNECT, 0);
         host.receive_event(&[5, 4, 0, 1, 0, 0x16], 1102);
         assert!(!host.has_link(0));
-        assert!(matches!(host.next_event(), Some(HidEvent::Disconnected { slot: 0, .. })));
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Disconnected { slot: 0, .. })
+        ));
     }
 
     #[test]
@@ -8889,7 +9572,10 @@ mod tests {
         assert_eq!(host.request_disconnect(0), Ok(()));
         host.receive_event(&[5, 4, 0, 1, 0, 0x13], 10);
         assert!(!host.has_link(0));
-        assert!(host.next_outgoing(11).is_none(), "sent a disconnect for the retired radio handle");
+        assert!(
+            host.next_outgoing(11).is_none(),
+            "sent a disconnect for the retired radio handle"
+        );
     }
 
     #[test]
@@ -8900,7 +9586,10 @@ mod tests {
         host.receive_event(&[0x0e, 4, 1, 0x03, 0x04, 0x0c], 101);
         assert_eq!(host.diagnostics().hci_status, Some(0x0c));
         host.tick(30_000);
-        assert!(host.search(30_001), "rejected periodic inquiry still blocks ordinary scan");
+        assert!(
+            host.search(30_001),
+            "rejected periodic inquiry still blocks ordinary scan"
+        );
     }
 
     #[test]
@@ -8908,9 +9597,15 @@ mod tests {
         let mut host = configured(ControllerFamily::SwitchPro);
         switch_ack(&mut host, switch::SWITCH_SUBCMD_LOW_POWER_MODE, true, &[]);
         switch_ack(&mut host, switch::SWITCH_SUBCMD_SET_REPORT_MODE, true, &[]);
-        let echo = switch_spi_echo(switch::SWITCH_USER_CALIBRATION_ADDRESS, &user_calibration_fixture());
+        let echo = switch_spi_echo(
+            switch::SWITCH_USER_CALIBRATION_ADDRESS,
+            &user_calibration_fixture(),
+        );
         switch_ack(&mut host, switch::SWITCH_SUBCMD_SPI_FLASH_READ, true, &echo);
-        assert!(matches!(host.next_event(), Some(HidEvent::Connected { slot: 0, .. })));
+        assert!(matches!(
+            host.next_event(),
+            Some(HidEvent::Connected { slot: 0, .. })
+        ));
         host.acl.clear();
         host.set_switch_idle_seconds(1, 100);
         host.tick(1100);
@@ -8919,8 +9614,16 @@ mod tests {
         assert!(host.has_link(0));
         host.set_switch_idle_seconds(2, 1200);
         host.tick(3201);
-        assert!(matches!(host.next_outgoing(3201), Some(Outgoing::Hci { opcode: HciOpcode::DISCONNECT, .. })),
-            "rejected idle request disables idle disconnect even after reconfiguring the timeout");
+        assert!(
+            matches!(
+                host.next_outgoing(3201),
+                Some(Outgoing::Hci {
+                    opcode: HciOpcode::DISCONNECT,
+                    ..
+                })
+            ),
+            "rejected idle request disables idle disconnect even after reconfiguring the timeout"
+        );
     }
 
     #[test]
@@ -8932,8 +9635,10 @@ mod tests {
         assert!(host.has_link(0));
         host.receive_event(&[5, 4, 0, 1, 0, 0x13], 10);
         assert!(!host.has_link(0));
-        assert!(host.next_outgoing(11).is_none(),
-            "sent an authentication request for a link the radio already closed");
+        assert!(
+            host.next_outgoing(11).is_none(),
+            "sent an authentication request for a link the radio already closed"
+        );
     }
 
     #[test]
@@ -8948,8 +9653,10 @@ mod tests {
         assert_eq!(next_hci(&mut host).0, write);
         complete(&mut host, write, &[0]);
         assert!(host.has_link(0));
-        assert!(matches!(host.next_event(), Some(HidEvent::Failed { .. })),
-            "adapter wrote zero keys but the caller got no terminal failure");
+        assert!(
+            matches!(host.next_event(), Some(HidEvent::Failed { .. })),
+            "adapter wrote zero keys but the caller got no terminal failure"
+        );
     }
 
     #[test]
@@ -8961,7 +9668,10 @@ mod tests {
         assert_eq!(host.request_disconnect(0), Ok(()));
         assert_eq!(next_hci(&mut host).0, HciOpcode::DISCONNECT);
         command_status(&mut host, HciOpcode::DISCONNECT, 0x0c);
-        assert_eq!(host.diagnostics().failed_opcode, Some(HciOpcode::DISCONNECT));
+        assert_eq!(
+            host.diagnostics().failed_opcode,
+            Some(HciOpcode::DISCONNECT)
+        );
         assert_eq!(host.diagnostics().hci_status, Some(0x0c));
         assert!(host.diagnostics().last_connection_failure.is_none());
     }

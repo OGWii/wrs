@@ -19,7 +19,7 @@ use crate::face::{
     MII_EXPR_COUNT, MII_EXPR_NORMAL, MII_TEX_COUNT, MII_TEX_GLASS, MII_TEX_NOSELINE, MiiTex,
     PartKind, PartOrigin, expression, face_layout, mii_tex_rgb5a3_size,
 };
-use crate::fx::MiiFxState;
+use crate::fx::{MiiFxState, ParticleDrawInfo};
 use crate::geometry::{HEAD_TOL, MiiMesh};
 use crate::model::{
     MII_PART_BEARD, MII_PART_CAP, MII_PART_FACELINE, MII_PART_FOREHEAD, MII_PART_GLASS,
@@ -1033,14 +1033,14 @@ pub fn mii_draw(model: &MiiModel, pose: Option<&MiiPose>, view: &Mtx, place: Opt
     let sx = model.body_scale[0];
     let sy = model.body_scale[1];
 
-    for side in 0..2 {
+    for (side, swing) in pose.leg_swing.iter().copied().enumerate() {
         let x = if side != 0 {
             -model.hip[0]
         } else {
             model.hip[0]
         };
         let m = mtx_mul(&root, &mtx_trans(x, model.hip[1], 0.0));
-        let m = mtx_mul(&m, &mtx_rot(b'x', pose.leg_swing[side]));
+        let m = mtx_mul(&m, &mtx_rot(b'x', swing));
         let s = mtx_scale(sx, sy, sx);
         let part = mtx_mul(&m, &s);
         load_mtx0(view, &part);
@@ -1127,7 +1127,7 @@ pub fn mii_view(
     proj: &mut Mtx44,
     view: &mut Mtx,
 ) -> MiiResult<()> {
-    if !(aspect > 0.0) {
+    if aspect.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
         return Err(MiiError::Arg);
     }
     let still = MiiPose::default();
@@ -1176,11 +1176,7 @@ pub fn mii_pixels_tall(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn capture_impl(
-    model: &MiiModel,
-    pose: &MiiPose,
-    fx: Option<&MiiFxState>,
+struct CaptureFrame {
     w: u16,
     h: u16,
     fovy: f32,
@@ -1189,16 +1185,33 @@ fn capture_impl(
     stretch_x: f32,
     bg: gx::GxColor,
     clear: gx::GxColor,
+}
+
+fn capture_impl(
+    model: &MiiModel,
+    pose: &MiiPose,
+    fx: Option<&MiiFxState>,
+    frame: CaptureFrame,
     dst: &mut [u8],
 ) -> MiiResult<()> {
+    let CaptureFrame {
+        w,
+        h,
+        fovy,
+        eye,
+        target,
+        stretch_x,
+        bg,
+        clear,
+    } = frame;
     let ss: u16 = if 2 * w <= 640 && 2 * h <= 528 { 2 } else { 1 };
     let ew = w * ss;
     let eh = h * ss;
     let needed = usize::from(w) * usize::from(h) * 4;
     if w == 0
         || h == 0
-        || w % 4 != 0
-        || h % 4 != 0
+        || !w.is_multiple_of(4)
+        || !h.is_multiple_of(4)
         || ew > 640
         || eh > 528
         || dst.len() < needed
@@ -1276,18 +1289,18 @@ fn capture_impl(
     Ok(())
 }
 
-/// Captures `model` into a 32-byte aligned `GX_TF_RGBA8` buffer `dst`.
-#[allow(clippy::too_many_arguments)]
+/// Captures `model` at `(width, height)` into a 32-byte aligned
+/// `GX_TF_RGBA8` buffer `dst`.
 pub fn mii_capture(
     model: &MiiModel,
     pose: Option<&MiiPose>,
-    w: u16,
-    h: u16,
+    size: (u16, u16),
     margin: f32,
     mut stretch_x: f32,
     clear: gx::GxColor,
     dst: &mut [u8],
 ) -> MiiResult<()> {
+    let (w, h) = size;
     if w == 0 || h == 0 {
         return Err(MiiError::Arg);
     }
@@ -1301,19 +1314,21 @@ pub fn mii_capture(
         model,
         pose,
         None,
-        w,
-        h,
-        20.0,
-        eye,
-        target,
-        stretch_x,
-        gx::GxColor {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 0,
+        CaptureFrame {
+            w,
+            h,
+            fovy: 20.0,
+            eye,
+            target,
+            stretch_x,
+            bg: gx::GxColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            },
+            clear,
         },
-        clear,
         dst,
     )
 }
@@ -1358,18 +1373,20 @@ pub fn mii_icon_fx(
         model,
         &pose,
         fx,
-        size,
-        size,
-        fovy,
-        eye,
-        target,
-        1.0,
-        background,
-        gx::GxColor {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 255,
+        CaptureFrame {
+            w: size,
+            h: size,
+            fovy,
+            eye,
+            target,
+            stretch_x: 1.0,
+            bg: background,
+            clear: gx::GxColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
         },
         dst,
     )
@@ -1377,18 +1394,10 @@ pub fn mii_icon_fx(
 
 // ---- GPU face mask generation (mii_model_make_faces) -----------------------
 
+#[derive(Default)]
 struct GxPart {
     data: Option<AlignedBuf>,
     obj: gx::GxTexObj,
-}
-
-impl Default for GxPart {
-    fn default() -> Self {
-        Self {
-            data: None,
-            obj: Default::default(),
-        }
-    }
 }
 
 fn gx_part_load(res: &MiiResource, arc: usize, idx: usize) -> MiiResult<GxPart> {
@@ -1425,8 +1434,8 @@ fn gx_part_load(res: &MiiResource, arc: usize, idx: usize) -> MiiResult<GxPart> 
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn tev(stage: u8, swap: u8, ca: u8, cb: u8, cc: u8, cd: u8, ad: u8, k: u8) {
+unsafe fn tev(stage: u8, swap: u8, color_inputs: [u8; 4], ad: u8, k: u8) {
+    let [ca, cb, cc, cd] = color_inputs;
     unsafe {
         gx::set_tev_order(
             stage,
@@ -1514,10 +1523,12 @@ fn gpu_face(
                     tev(
                         gx::GX_TEVSTAGE0,
                         gx::GX_TEV_SWAP0,
-                        gx::GX_CC_ZERO,
-                        gx::GX_CC_KONST,
-                        gx::GX_CC_TEXA,
-                        gx::GX_CC_ZERO,
+                        [
+                            gx::GX_CC_ZERO,
+                            gx::GX_CC_KONST,
+                            gx::GX_CC_TEXA,
+                            gx::GX_CC_ZERO,
+                        ],
                         gx::GX_CA_TEXA,
                         gxs::GX_TEV_KCSEL_K0,
                     );
@@ -1538,40 +1549,48 @@ fn gpu_face(
                     tev(
                         gx::GX_TEVSTAGE0,
                         gx::GX_TEV_SWAP1,
-                        gx::GX_CC_ZERO,
-                        gx::GX_CC_KONST,
-                        gx::GX_CC_TEXC,
-                        gx::GX_CC_ZERO,
+                        [
+                            gx::GX_CC_ZERO,
+                            gx::GX_CC_KONST,
+                            gx::GX_CC_TEXC,
+                            gx::GX_CC_ZERO,
+                        ],
                         gx::GX_CA_TEXA,
                         gxs::GX_TEV_KCSEL_K0,
                     );
                     tev(
                         gx::GX_TEVSTAGE1,
                         second,
-                        gx::GX_CC_ZERO,
-                        gx::GX_CC_KONST,
-                        gx::GX_CC_TEXC,
-                        gx::GX_CC_CPREV,
+                        [
+                            gx::GX_CC_ZERO,
+                            gx::GX_CC_KONST,
+                            gx::GX_CC_TEXC,
+                            gx::GX_CC_CPREV,
+                        ],
                         gx::GX_CA_APREV,
                         gxs::GX_TEV_KCSEL_K1,
                     );
                     tev(
                         gx::GX_TEVSTAGE2,
                         third,
-                        gx::GX_CC_ZERO,
-                        gx::GX_CC_ONE,
-                        gx::GX_CC_TEXC,
-                        gx::GX_CC_CPREV,
+                        [
+                            gx::GX_CC_ZERO,
+                            gx::GX_CC_ONE,
+                            gx::GX_CC_TEXC,
+                            gx::GX_CC_CPREV,
+                        ],
                         gx::GX_CA_APREV,
                         gxs::GX_TEV_KCSEL_K0,
                     );
                     tev(
                         gx::GX_TEVSTAGE3,
                         gx::GX_TEV_SWAP0,
-                        gx::GX_CC_ZERO,
-                        gx::GX_CC_CPREV,
-                        gx::GX_CC_APREV,
-                        gx::GX_CC_ZERO,
+                        [
+                            gx::GX_CC_ZERO,
+                            gx::GX_CC_CPREV,
+                            gx::GX_CC_APREV,
+                            gx::GX_CC_ZERO,
+                        ],
                         gx::GX_CA_APREV,
                         gxs::GX_TEV_KCSEL_K0,
                     );
@@ -1893,8 +1912,16 @@ pub fn mii_fx_draw(state: &MiiFxState, view: &Mtx) {
         gx::set_cull_mode(gx::GX_CULL_NONE);
 
         for &pi in &idx[..n] {
-            let (em_idx, tex_idx, pos, vel, size, scale, rot_z, color) =
-                state.particle_draw_info(pi);
+            let ParticleDrawInfo {
+                emitter: em_idx,
+                texture: tex_idx,
+                pos,
+                vel,
+                size,
+                scale,
+                rot_z,
+                color,
+            } = state.particle_draw_info(pi);
             let e = &fx.emitter[em_idx];
             if (e.draw & 0x400) != 0
                 || (e.common & 2) != 0

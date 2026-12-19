@@ -37,7 +37,12 @@ pub enum Error {
     Io,
     /// The Wii SD path rejected a request or returned an IOS command error.
     /// A missing command identifies a local rejection before submission.
-    SdSector { sector: u32, writing: bool, command: Option<u32>, status: i32 },
+    SdSector {
+        sector: u32,
+        writing: bool,
+        command: Option<u32>,
+        status: i32,
+    },
     /// No file or directory matches the name.
     NotFound,
     /// A path component or listing target is a file.
@@ -64,7 +69,12 @@ impl Error {
     pub const fn is_sd_write_protected(self) -> bool {
         matches!(
             self,
-            Self::SdSector { writing: true, command: Some(25), status: -10, .. }
+            Self::SdSector {
+                writing: true,
+                command: Some(25),
+                status: -10,
+                ..
+            }
         )
     }
 }
@@ -76,7 +86,10 @@ mod sd_write_protection_tests {
     #[test]
     fn only_the_ios_write_protection_status_is_classified_as_locked() {
         let sector = |writing, command, status| Error::SdSector {
-            sector: 2048, writing, command, status,
+            sector: 2048,
+            writing,
+            command,
+            status,
         };
         assert!(sector(true, Some(25), -10).is_sd_write_protected());
         assert!(!sector(true, Some(25), -4).is_sd_write_protected());

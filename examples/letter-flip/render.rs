@@ -606,11 +606,7 @@ mod tests {
             s.game.current.symbol = symbol;
             let mut canvas = Raster::new();
             Renderer::new(&mut canvas).draw_screen(&s, true, true);
-            assert!(
-                canvas.pixels[105 * WIDTH..273 * WIDTH]
-                    .iter()
-                    .any(|&p| p == WHITE)
-            );
+            assert!(canvas.pixels[105 * WIDTH..273 * WIDTH].contains(&WHITE));
         }
         assert_eq!(font::rows(b'%'), [25, 25, 2, 4, 8, 19, 19]);
         assert_ne!(font::rows(b'%'), font::rows(b'?'));

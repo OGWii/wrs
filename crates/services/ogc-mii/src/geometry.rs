@@ -407,19 +407,28 @@ pub(crate) fn list_bytes(idx: &[u16], w: usize) -> MiiResult<Vec<u8>> {
     Ok(out)
 }
 
+pub(crate) struct ShapeFormat<'a> {
+    pub(crate) tag: &'a [u8; 4],
+    pub(crate) texcoords: bool,
+}
+
+pub(crate) struct ShapePlacement {
+    pub(crate) scale: f32,
+    pub(crate) at: [f32; 3],
+    pub(crate) flip: bool,
+}
+
 /// Decodes one RFL shape resource into an un-packed triangle-list `MiiMesh`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn load_shape(
     res: &MiiResource,
     arc: usize,
     idx: usize,
-    tag: &[u8; 4],
-    texcoords: bool,
-    scale: f32,
-    at: [f32; 3],
-    flip: bool,
+    format: ShapeFormat<'_>,
+    placement: ShapePlacement,
     anchors: Option<&mut [[f32; 3]; 3]>,
 ) -> MiiResult<MiiMesh> {
+    let ShapeFormat { tag, texcoords } = format;
+    let ShapePlacement { scale, at, flip } = placement;
     let f = res.file(arc, idx)?;
     if f.len() < 6 || &f[..4] != tag {
         return Err(MiiError::Format);
@@ -931,20 +940,30 @@ fn cross3(a: &[f32], b: &[f32], c: &[f32]) -> [f64; 3] {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
-fn tex_shift(
-    t: &[usize],
-    dead: &[u8],
-    node: &[usize],
-    pos: &[f32],
-    uv: &[f32],
-    vfirst: &[usize],
-    vlist: &[usize],
-    cfirst: &[usize],
-    clist: &[usize],
-    u: usize,
-    v: usize,
-) -> f64 {
+struct TexShiftMesh<'a> {
+    t: &'a [usize],
+    dead: &'a [u8],
+    node: &'a [usize],
+    pos: &'a [f32],
+    uv: &'a [f32],
+    vfirst: &'a [usize],
+    vlist: &'a [usize],
+    cfirst: &'a [usize],
+    clist: &'a [usize],
+}
+
+fn tex_shift(mesh: TexShiftMesh<'_>, u: usize, v: usize) -> f64 {
+    let TexShiftMesh {
+        t,
+        dead,
+        node,
+        pos,
+        uv,
+        vfirst,
+        vlist,
+        cfirst,
+        clist,
+    } = mesh;
     let mut best = 1e30f64;
     let mut jump = 0.0f64;
 
@@ -1207,7 +1226,19 @@ fn simplify(
                     libm::sqrt((if qc > 0.0 { qc } else { 0.0 }) / (area[u] + area[v] + 1e-6));
                 if textured && c < best {
                     let tc = tex_shift(
-                        &t, &dead, &node, &pos, &uv, &vfirst, &vlist, &cfirst, &clist, u, v,
+                        TexShiftMesh {
+                            t: &t,
+                            dead: &dead,
+                            node: &node,
+                            pos: &pos,
+                            uv: &uv,
+                            vfirst: &vfirst,
+                            vlist: &vlist,
+                            cfirst: &cfirst,
+                            clist: &clist,
+                        },
+                        u,
+                        v,
                     );
                     if tc * f64::from(scale) > c {
                         c = tc * f64::from(scale);

@@ -1444,7 +1444,13 @@ mod tests {
         let fd = socket(AF_INET, SOCK_DGRAM, 0);
         assert!(fd >= 0);
         let raw = socket_raw_fd(fd).unwrap();
-        assert_eq!(close_with(fd, |actual| { assert_eq!(actual, raw); -37 }), -37);
+        assert_eq!(
+            close_with(fd, |actual| {
+                assert_eq!(actual, raw);
+                -37
+            }),
+            -37
+        );
         assert_eq!(socket_raw_fd(fd), Some(raw));
         assert_eq!(soc_exit(), 0);
         assert_eq!(socket_raw_fd(fd), None);

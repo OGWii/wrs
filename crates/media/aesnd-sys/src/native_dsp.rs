@@ -215,7 +215,7 @@ unsafe extern "C" fn audio_dma_callback() {
     {
         // The callback can pause, resume or begin teardown. Publish only
         // this session's buffer and use the post-callback dispatch state.
-        let state = AESND_STATE.lock();
+        let mut state = AESND_STATE.lock();
         if !state.initialized || state.stopping || state.session != session {
             return;
         }
@@ -226,11 +226,12 @@ unsafe extern "C" fn audio_dma_callback() {
         if state.globalpause || !state.process.is_ready() {
             return;
         }
+        // Clear the previous interval before the first voice callback.
+        state.process.idle();
     }
     if select_voice(0).is_none() {
         let mut state = AESND_STATE.lock();
         state.voicesstopped = true;
-        state.process.idle();
         return;
     }
     {

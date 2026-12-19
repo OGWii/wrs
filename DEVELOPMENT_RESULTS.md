@@ -2714,3 +2714,108 @@ and GameCube PowerPC library type checks passed. The generated API
 inventory is current. No DOL, Dolphin audio output, or physical output
 was tested. The changed audio-clock and scheduler behavior stays open in
 the evidence ledger pending independent review and runtime validation.
+
+## 2026-12-19: AESND DSP callback metric order
+
+The [headless Dolphin report](docs/review/libaesnd.md#2026-12-19-aesnd-dsp-callback-metric-order)
+records two expected callback-order failures on original WRS and 106
+passes on the corrected candidate. No physical Wii run. The release gate
+remains open.
+
+## 2026-12-19: Clippy repairs and AESND Wii timing verification
+
+The local repair restores probe selection, checks Hello Wii with its locked
+manifest, and selects the `wrs` package for GameCube. It keeps Wii-only
+MEM2 and Wi-Fi code out of GameCube builds. The offline host suite passed
+1,521 Rust tests and 33 Python tests; five Rust and two Python tests did not
+run. The API inventory is current at 4,282 entries.
+
+The complete strict Clippy run passed in a diagnostic checkout with three
+temporary USB enum lint exceptions. The source audit rejected those
+exceptions. The local repair does not contain them. The strict lint run
+still reports three size differences: `Mounted` in `ogc-blockfs` and
+`UsbHotplugOperation` and `UsbHotplugResult` in `ogc-controller`.
+Keep USB ownership allocation-free. Verify any layout change with the
+hotplug and mount lifecycle probes before release. The local checkout
+has the same 13 pre-existing audit findings. Workspace formatting
+still reports 405 pre-existing differences across 53 files.
+
+The [Wii timing and callback order rerun](docs/review/libaesnd.md#2026-12-19-wii-timing-vector-and-callback-order-rerun)
+passed 106 checks in Dolphin on the local repair. The C arithmetic oracle
+also ran in GameCube mode on the host; the WRS GameCube runtime proof
+and all physical checks remain open. No commit or push was made.
+
+## 2026-12-19: Allocation-free USB layout checks
+
+Strict `cargo xtask clippy` passed on host, Wii, and GameCube with
+no new lint suppressions. The host suite passed 1,526 Rust tests
+and 33 Python tests; 5 Rust and two Python tests did not run.
+The API inventory is current at 4,282 entries. Five host mount checks
+passed. The Wii mount probe compiled and linked, and the synthetic
+hotplug retry and browser path passed in Dolphin. See the
+[USB layout checks](docs/review/libusb.md#2026-12-19-allocation-free-usb-layout-checks).
+
+Release stays open: the existing source audit reports 13 findings,
+workspace formatting remains open, and real FAT/exFAT and controller
+USB coverage has not run. No commit or push was made. Do not start the
+next parity batch before verification of the push.
+
+## 2026-12-19: Release audit repairs
+
+The local cleanup removes 12 of the 13 source-audit findings and passes
+workspace formatting. It does not add any warning suppression.
+The combined source passed strict Clippy on host, Wii, and GameCube;
+1,528 Rust host tests and 33 Python tests passed, with five Rust and two
+Python tests skipped. The API inventory remains current at 4,282 entries.
+The complete build-source diff before these report edits had SHA-256
+`d0165345314256132c6ec99213bf7af8a3c73dc1bde27d170fc6d356e8446acd` at WRS base `27357ec59c0d8266952d1a60d65c4980c4a6f55f`.
+
+See the [startup IP result](docs/review/libnetwork.md#2026-12-19-standalone-startup-ip-policy-in-dolphin)
+and the scoped [watchdog cases](docs/review/libsystem.md#2026-12-19-development-watchdog-caller-stub-recovery).
+The Mii capture attempt ran both baseline and repaired implementations.
+Full-frame output matched, but the fixture did not demonstrate visible
+icon or particle output in either build. This is not a graphics release pass.
+
+The remaining source-audit finding is the existing suppression on public
+`mii_capture`. Its eight-argument signature fails strict Clippy without
+that suppression. The signature is unchanged pending an API decision.
+Full HBC recovery and real USB verification also remain open. No commit,
+push, physical run, or next parity batch.
+
+## 2026-12-19: Remove the final WRS Clippy suppression
+
+`mii_capture` now takes `(width, height)` in place of two positional
+arguments. This is a Rust source API change; see the
+[migration guide](docs/mii-sdk.md#migrate-full-frame-captures). It keeps
+the capture behavior and does not change a C ABI. The HBC Reborn
+reference at `b6d3535c8d98a2ec9aad5c66926db688ca6c0595` retains its
+positional C signature.
+
+The WRS snapshot at `27357ec59c0d8266952d1a60d65c4980c4a6f55f` plus
+working-diff SHA-256
+`2a2e4c8bce8e1433cad33026eed8a629795c080ed26230cca04fb9f2ab802363`
+passed workspace formatting, strict host/Wii/GameCube Clippy, the
+source audit, dependency and role checks, and the current 4,282-entry
+API inventory check. Host tests: 1,528 Rust and 33 Python passed, with
+five Rust tests ignored and two Python tests skipped. These counts do
+not include a physical run. The separately packaged vendored decoder
+was not changed.
+
+The [normal loader-exit controls](docs/review/libsystem.md#2026-12-19-normal-wii-exit-path-controls-in-dolphin)
+passed twice; the normal read-only USB mount probe built but did not
+run on a drive. The development recovery probe executed the restored
+stub and entered the installed HBC title, but host upload readiness
+was not verified in the isolated emulator setup. Do not use this as
+hardware recovery approval. No commit, push, physical run, or next
+parity batch.
+
+## 2026-12-19: Dolphin release gate for the Clippy batch
+
+The [Dolphin release report](docs/review/evidence/2026-12-19-clippy-dolphin/README.md)
+records normal-mode passes for rectangular Mii capture, synthetic USB
+hotplug, AESND, ANSND parameter layout, startup IP, LWP, arena, and GX
+including the candidate video light-falloff checks. The broad network
+and synthetic Mii icon diagnostics reproduced their failing cases on
+the committed control; they were not marked as passing. Physical Wii,
+real USB and full physical HBC recovery remain separate and have not
+been verified. No new parity batch was started.

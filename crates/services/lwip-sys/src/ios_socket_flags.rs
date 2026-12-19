@@ -49,8 +49,7 @@ pub(super) fn set_nonblocking(
     if current < 0 {
         return current;
     }
-    let next = (current as u32 & !IOS_O_NONBLOCK)
-        | if enabled { IOS_O_NONBLOCK } else { 0 };
+    let next = (current as u32 & !IOS_O_NONBLOCK) | if enabled { IOS_O_NONBLOCK } else { 0 };
     set_flags(next)
 }
 
@@ -74,29 +73,47 @@ mod nonblocking_tests {
 
     #[test]
     fn creation_returns_the_socket_only_after_nonblocking_setup_succeeds() {
-        assert_eq!(configure_new_nonblocking_socket(7, |_| 0, |_| panic!("closed good socket")), 7);
-        assert_eq!(configure_new_nonblocking_socket(7, |_| -6, |fd| {
-            assert_eq!(fd, 7);
-            0
-        }), -6);
+        assert_eq!(
+            configure_new_nonblocking_socket(7, |_| 0, |_| panic!("closed good socket")),
+            7
+        );
+        assert_eq!(
+            configure_new_nonblocking_socket(
+                7,
+                |_| -6,
+                |fd| {
+                    assert_eq!(fd, 7);
+                    0
+                }
+            ),
+            -6
+        );
         assert_eq!(configure_new_nonblocking_socket(7, |_| -6, |_| -11), -11);
     }
 
     #[test]
     fn enabling_nonblocking_preserves_flags_returned_by_ios() {
-        let result = set_nonblocking(true, || 0x101, |flags| {
-            assert_eq!(flags, 0x105);
-            0
-        });
+        let result = set_nonblocking(
+            true,
+            || 0x101,
+            |flags| {
+                assert_eq!(flags, 0x105);
+                0
+            },
+        );
         assert_eq!(result, 0);
     }
 
     #[test]
     fn disabling_nonblocking_preserves_other_flags_and_returns_set_error() {
-        let result = set_nonblocking(false, || 0x105, |flags| {
-            assert_eq!(flags, 0x101);
-            -11
-        });
+        let result = set_nonblocking(
+            false,
+            || 0x105,
+            |flags| {
+                assert_eq!(flags, 0x101);
+                -11
+            },
+        );
         assert_eq!(result, -11);
     }
 

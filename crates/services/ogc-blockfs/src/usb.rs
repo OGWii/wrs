@@ -1,11 +1,23 @@
 //! Read-only FAT32/exFAT arbitration for an exclusively claimed USB slot.
 
-use core::ffi::CStr;
 use ogc_exfat::{Error as ExfatError, UsbVolume};
 use ogc_fat::FatError;
 use ogc_usbstorage_sys::{self as usb, DiscReadSession};
 
 use crate::Format;
+
+mod mount_state;
+
+use mount_state::{CloseError, Format as MountFormat, Mounted, close_owned};
+
+impl From<MountFormat> for Format {
+    fn from(value: MountFormat) -> Self {
+        match value {
+            MountFormat::Fat => Self::Fat,
+            MountFormat::Exfat => Self::Exfat,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OperationError {
@@ -24,18 +36,13 @@ pub struct MountError {
     pub cleanup: Option<i32>,
 }
 
-enum Mounted {
-    Fat(&'static CStr),
-    Exfat(UsbVolume),
-}
-
 /// Keep this owner alive until checked close succeeds. Dropping it does not
 /// close USB or unregister FAT, so an unexpected drop cannot close a
 /// replacement. There is no global USB shutdown operation in this API.
 #[must_use = "retain the USB mount owner and check close before exit"]
 pub struct UsbMount {
     session: Option<DiscReadSession>,
-    mounted: Option<Mounted>,
+    mounted: Mounted<UsbVolume>,
     pending: Option<usb::DiscSessionCleanup>,
 }
 
@@ -49,7 +56,7 @@ impl UsbMount {
     pub const fn new() -> Self {
         Self {
             session: None,
-            mounted: None,
+            mounted: Mounted::new(),
             pending: None,
         }
     }
@@ -75,24 +82,15 @@ impl UsbMount {
         })?;
         self.session = Some(session);
         let recognized = match UsbVolume::mount(session) {
-            Ok(volume) => Ok(Some(Mounted::Exfat(volume))),
+            Ok(volume) => Ok(Some(volume)),
             Err(ExfatError::NotFound) => Ok(None),
             Err(error) => Err(OperationError::Exfat(error)),
         };
-        let result = crate::usb_route::if_absent(recognized, || {
-            ogc_fat::mount_usb_session_read_only(session, name)
-                .map(|()| Mounted::Fat(name))
-                .map_err(OperationError::Fat)
+        let result = self.mounted.open(recognized, name, || {
+            ogc_fat::mount_usb_session_read_only(session, name).map_err(OperationError::Fat)
         });
         match result {
-            Ok(mounted) => {
-                let format = match mounted {
-                    Mounted::Fat(_) => Format::Fat,
-                    Mounted::Exfat(_) => Format::Exfat,
-                };
-                self.mounted = Some(mounted);
-                Ok(format)
-            }
+            Ok(format) => Ok(format.into()),
             Err(operation) => Err(MountError {
                 operation,
                 cleanup: self.close_session().err(),
@@ -101,18 +99,11 @@ impl UsbMount {
     }
 
     pub fn format(&self) -> Option<Format> {
-        match &self.mounted {
-            None => None,
-            Some(Mounted::Fat(_)) => Some(Format::Fat),
-            Some(Mounted::Exfat(_)) => Some(Format::Exfat),
-        }
+        self.mounted.format().map(Into::into)
     }
 
     pub fn exfat_mut(&mut self) -> Option<&mut UsbVolume> {
-        match &mut self.mounted {
-            Some(Mounted::Exfat(volume)) => Some(volume),
-            _ => None,
-        }
+        self.mounted.exfat_mut()
     }
 
     pub fn geometry(&self) -> Option<usb::DiscGeometry> {
@@ -120,26 +111,21 @@ impl UsbMount {
     }
 
     pub fn close(&mut self) -> Result<(), OperationError> {
-        // FAT must unregister before the USB session is retired.
-        if let (Some(Mounted::Fat(name)), Some(session)) = (&self.mounted, &self.session) {
-            ogc_fat::unmount_usb_session(session, name).map_err(OperationError::Fat)?;
-        }
-        self.mounted = None;
-        self.close_session().map_err(OperationError::Session)?;
-        if let Some(pending) = self.pending {
-            pending
-                .close_if_current()
-                .map_err(OperationError::Session)?;
-            self.pending = None;
-        }
-        Ok(())
+        self.mounted
+            .close(
+                &mut self.session,
+                ogc_fat::unmount_usb_session,
+                DiscReadSession::close_if_current,
+            )
+            .map_err(|error| match error {
+                CloseError::Fat(error) => OperationError::Fat(error),
+                CloseError::Session(error) => OperationError::Session(error),
+            })?;
+        close_owned(&mut self.pending, |claim| claim.close_if_current())
+            .map_err(OperationError::Session)
     }
 
     fn close_session(&mut self) -> Result<(), i32> {
-        if let Some(session) = self.session {
-            session.close_if_current()?;
-            self.session = None;
-        }
-        Ok(())
+        close_owned(&mut self.session, DiscReadSession::close_if_current)
     }
 }

@@ -2,11 +2,11 @@
 //!
 //! The host must provide its own RGBA frame copy, text drawing, presentation,
 //! and system actions. No implicit GX/XFB state changes or global hooks occur.
+use crate::OverlayInput;
 use crate::home_overlay::{OperationResult, OverlayError, Request};
 use crate::home_overlay_app::{
     AppHomeOverlay, Capabilities, DrawError, FrameAction, OverlayText, Slot,
 };
-use crate::OverlayInput;
 
 /// Offset of a slide into view, in units of 1/256 of its travel.
 pub fn slide_remaining(elapsed: u64, ticks_per_second: u64) -> i16 {
@@ -259,7 +259,11 @@ mod tests {
     }
 
     fn frame_with(pressed: &[Key], held: &[Key]) -> OverlayInput {
-        OverlayInput::from_edges(pressed.iter().copied().map(Some), held.contains(&Key::Home), None)
+        OverlayInput::from_edges(
+            pressed.iter().copied().map(Some),
+            held.contains(&Key::Home),
+            None,
+        )
     }
 
     #[test]
@@ -275,9 +279,14 @@ mod tests {
                 }),
             ));
             session.open_programmatically().unwrap();
-            session.frame(&mut host, &frame_with(&[direction], &[])).unwrap();
+            session
+                .frame(&mut host, &frame_with(&[direction], &[]))
+                .unwrap();
             host.events.clear();
-            assert_eq!(session.frame(&mut host, &frame_with(&[Key::Confirm], &[])), Ok(()));
+            assert_eq!(
+                session.frame(&mut host, &frame_with(&[Key::Confirm], &[])),
+                Ok(())
+            );
             assert!(!session.is_open());
             assert!(host.events.is_empty());
             session.open_programmatically().unwrap();
@@ -332,7 +341,10 @@ mod tests {
         let mut session = HomeOverlaySession::default();
         let mut host = FakeHost::new();
         host.fail_poll_once = true;
-        assert_eq!(session.run(&mut host), Err(HostFrameError::Host("input unavailable")));
+        assert_eq!(
+            session.run(&mut host),
+            Err(HostFrameError::Host("input unavailable"))
+        );
         assert!(!session.is_open());
         assert_eq!(session.run(&mut host), Ok(()));
         assert!(!session.is_open());

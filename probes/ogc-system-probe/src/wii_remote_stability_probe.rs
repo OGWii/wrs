@@ -123,7 +123,10 @@ pub fn run(logger: &mut ProbeLogger) {
         finish_bluetooth(logger, &mut manager);
         return;
     }
-    logger.record("Preconnect caller registration received native IR", last().1 != 0);
+    logger.record(
+        "Preconnect caller registration received native IR",
+        last().1 != 0,
+    );
     for cycle in 1..=2 {
         let before = manager.bluetooth_diagnostics();
         let request = wpad::disconnect(wpad::WPAD_CHAN_0);
@@ -160,7 +163,10 @@ pub fn run(logger: &mut ProbeLogger) {
         logger.note_i32("Native channel after disconnect", empty);
         logger.note_u32(
             "HCI disconnects delta",
-            manager.bluetooth_diagnostics().disconnects.saturating_sub(before.disconnects),
+            manager
+                .bluetooth_diagnostics()
+                .disconnects
+                .saturating_sub(before.disconnects),
         );
         let absent = empty == wpad::WPAD_ERR_NO_CONTROLLER as i32;
         logger.record("Native WPAD entry reports no controller", absent);
@@ -191,7 +197,10 @@ pub fn run(logger: &mut ProbeLogger) {
 
         logger.note_u32(
             "HCI connections delta",
-            manager.bluetooth_diagnostics().connections.saturating_sub(before.connections),
+            manager
+                .bluetooth_diagnostics()
+                .connections
+                .saturating_sub(before.connections),
         );
         let mut overwritten = last() != saved;
         let mut changed_a = false;

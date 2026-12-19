@@ -211,7 +211,10 @@ impl ControllerRoster {
                     _ => (Buttons::START, Buttons::B),
                 };
                 if state.buttons_down.contains(leave) && !joins(state) {
-                    if matches!(id.source, ControllerSource::GameCube(_)) || is_usb(id.source) || auto_seated {
+                    if matches!(id.source, ControllerSource::GameCube(_))
+                        || is_usb(id.source)
+                        || auto_seated
+                    {
                         return RosterAction::Back;
                     }
                     *slot = None;
@@ -243,7 +246,10 @@ impl ControllerRoster {
 }
 
 fn is_usb(source: ControllerSource) -> bool {
-    matches!(source, ControllerSource::UsbHid(_) | ControllerSource::UsbGameCube { .. })
+    matches!(
+        source,
+        ControllerSource::UsbHid(_) | ControllerSource::UsbGameCube { .. }
+    )
 }
 
 fn is_bluetooth(source: ControllerSource) -> bool {
@@ -326,10 +332,33 @@ mod tests {
 
     #[test]
     fn direct_order_reserves_assigned_usb_ports_before_bluetooth_and_drops_unassigned() {
-        let gc = input(ControllerSource::GameCube(1), 1, Buttons::empty(), Buttons::empty());
-        let remote = input(ControllerSource::WiiBluetooth(0), 2, Buttons::empty(), Buttons::empty());
-        let usb = input(ControllerSource::UsbHid(3), 3, Buttons::empty(), Buttons::empty());
-        let adapter = input(ControllerSource::UsbGameCube { adapter_slot: 0, port: 2 }, 4, Buttons::empty(), Buttons::empty());
+        let gc = input(
+            ControllerSource::GameCube(1),
+            1,
+            Buttons::empty(),
+            Buttons::empty(),
+        );
+        let remote = input(
+            ControllerSource::WiiBluetooth(0),
+            2,
+            Buttons::empty(),
+            Buttons::empty(),
+        );
+        let usb = input(
+            ControllerSource::UsbHid(3),
+            3,
+            Buttons::empty(),
+            Buttons::empty(),
+        );
+        let adapter = input(
+            ControllerSource::UsbGameCube {
+                adapter_slot: 0,
+                port: 2,
+            },
+            4,
+            Buttons::empty(),
+            Buttons::empty(),
+        );
         let mut snapshot = crate::ControllerSnapshot::empty();
         let live = [gc, remote, usb, adapter];
         for (id, state) in live {
@@ -340,9 +369,15 @@ mod tests {
         let mut roster = ControllerRoster::with_automatic_bluetooth();
         roster.reserve_assigned_usb(&snapshot);
         roster.sync_presence(live.into_iter());
-        assert_eq!(roster.slots().map(|p| p.map(|p| p.id)), [Some(usb.0), Some(gc.0), Some(adapter.0), Some(remote.0)]);
+        assert_eq!(
+            roster.slots().map(|p| p.map(|p| p.id)),
+            [Some(usb.0), Some(gc.0), Some(adapter.0), Some(remote.0)]
+        );
         let order = roster.begin_bluetooth_order();
-        assert_eq!(order.slots().map(|p| p.map(|p| p.id)), [Some(usb.0), Some(gc.0), Some(adapter.0), None]);
+        assert_eq!(
+            order.slots().map(|p| p.map(|p| p.id)),
+            [Some(usb.0), Some(gc.0), Some(adapter.0), None]
+        );
         // A source can remain connected while losing its player assignment.
         roster.reserve_assigned_usb(&crate::ControllerSnapshot::empty());
         roster.sync_presence(live.into_iter());
@@ -353,7 +388,12 @@ mod tests {
     fn direct_order_tracks_usb_replacement_and_does_not_duplicate_a_moved_slot() {
         let mut roster = ControllerRoster::with_automatic_bluetooth();
         for (generation, slot) in [(1, 0), (2, 0), (2, 3)] {
-            let usb = input(ControllerSource::UsbHid(1), generation, Buttons::empty(), Buttons::empty());
+            let usb = input(
+                ControllerSource::UsbHid(1),
+                generation,
+                Buttons::empty(),
+                Buttons::empty(),
+            );
             let mut snapshot = crate::ControllerSnapshot::empty();
             snapshot.push_identified(usb.1, usb.0);
             snapshot.assign_player(slot, usb.1);

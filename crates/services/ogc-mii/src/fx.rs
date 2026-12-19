@@ -507,9 +507,9 @@ fn read_curve(fx: &mut MiiFx, b: &mut Buf<'_>, c: usize, size: usize) -> MiiResu
                 key.ref_idx = b.rd16(v);
             } else {
                 let mut j = 0usize;
-                for i in 0..6 {
+                for (i, value) in key.v.iter_mut().enumerate() {
                     if (cv.mask >> i) & 1 != 0 {
-                        key.v[i] = if ctype == 0 {
+                        *value = if ctype == 0 {
                             f32::from(b.rd8(v + j))
                         } else {
                             b.rdf(v + 4 * j)
@@ -575,14 +575,15 @@ fn read_curve(fx: &mut MiiFx, b: &mut Buf<'_>, c: usize, size: usize) -> MiiResu
             return Err(MiiError::Format);
         }
         let mut q = at + 4 + 4 * n;
-        for k in 0..n {
+        let mut indices = cv.ref_idx.iter_mut();
+        for _ in 0..n {
             let len = usize::from(b.rd16(q));
             let (nbuf, nlen) = b
                 .rdname::<32>(q + 2, len, at + t[3])
                 .ok_or(MiiError::Format)?;
             let name = core::str::from_utf8(&nbuf[..usize::from(nlen)]).unwrap_or("");
-            if k < MII_FX_NAMES {
-                cv.ref_idx[k] = if ctype == 4 {
+            if let Some(index) = indices.next() {
+                *index = if ctype == 4 {
                     find_tex(fx, name) as i16
                 } else {
                     mii_fx_find(fx, name) as i16
@@ -594,8 +595,8 @@ fn read_curve(fx: &mut MiiFx, b: &mut Buf<'_>, c: usize, size: usize) -> MiiResu
     at += t[3];
 
     if cv.kind == K_GRAVITY && t[4] >= 0x12 {
-        for i in 0..3 {
-            cv.dir[i] = b.rdf(at + 4 + 4 * i);
+        for (i, component) in cv.dir.iter_mut().enumerate() {
+            *component = b.rdf(at + 4 + 4 * i);
         }
         cv.coord = b.rd8(at + 0x10);
         cv.target = b.rd8(at + 0x11);
@@ -663,8 +664,8 @@ fn read_emitter(fx: &mut MiiFx, b: &mut Buf<'_>, idx: usize) -> MiiResult<()> {
         ..MiiFxEmitter::default()
     };
 
-    for i in 0..6 {
-        e.param[i] = b.rdf(D + 0x1C + 4 * i);
+    for (i, param) in e.param.iter_mut().enumerate() {
+        *param = b.rdf(D + 0x1C + 4 * i);
     }
     for i in 0..3 {
         e.spec_dir[i] = b.rdf(D + 0x54 + 4 * i);
@@ -1136,6 +1137,18 @@ impl Default for MiiFxState {
     }
 }
 
+#[cfg(target_arch = "powerpc")]
+pub(crate) struct ParticleDrawInfo {
+    pub(crate) emitter: usize,
+    pub(crate) texture: i16,
+    pub(crate) pos: [f32; 3],
+    pub(crate) vel: [f32; 3],
+    pub(crate) size: [f32; 2],
+    pub(crate) scale: [f32; 2],
+    pub(crate) rot_z: f32,
+    pub(crate) color: [[f32; 4]; 2],
+}
+
 impl MiiFxState {
     /// Creates an initialized effect player for `fx` with PRNG `seed`.
     pub fn new(fx: Arc<MiiFx>, seed: u32) -> Self {
@@ -1265,31 +1278,18 @@ impl MiiFxState {
     }
 
     #[cfg(target_arch = "powerpc")]
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn particle_draw_info(
-        &self,
-        idx: usize,
-    ) -> (
-        usize,
-        i16,
-        [f32; 3],
-        [f32; 3],
-        [f32; 2],
-        [f32; 2],
-        f32,
-        [[f32; 4]; 2],
-    ) {
+    pub(crate) fn particle_draw_info(&self, idx: usize) -> ParticleDrawInfo {
         let p = &self.ptcl[idx];
-        (
-            p.emitter as usize,
-            p.tex,
-            p.pos,
-            p.vel,
-            p.size,
-            p.scale,
-            p.rot[2],
-            p.color,
-        )
+        ParticleDrawInfo {
+            emitter: p.emitter as usize,
+            texture: p.tex,
+            pos: p.pos,
+            vel: p.vel,
+            size: p.size,
+            scale: p.scale,
+            rot_z: p.rot[2],
+            color: p.color,
+        }
     }
 
     fn resolve_handle(&self, h: i32) -> Option<usize> {

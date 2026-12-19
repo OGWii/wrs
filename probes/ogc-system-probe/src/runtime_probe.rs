@@ -503,8 +503,7 @@ pub fn run(logger: &mut ProbeLogger) {
     let realtime = ogc_system::clock_resolution(ogc_system::ClockKind::Realtime);
     logger.record(
         "Nominal realtime and monotonic resolutions are one timebase tick",
-        monotonic == realtime
-            && monotonic.as_nanos() == if cfg!(gamecube) { 24 } else { 16 },
+        monotonic == realtime && monotonic.as_nanos() == if cfg!(gamecube) { 24 } else { 16 },
     );
     probe_inet_addr(logger);
     let mut address_buffer = [0; ogc_network::INET_ADDRSTRLEN];
@@ -513,11 +512,8 @@ pub fn run(logger: &mut ProbeLogger) {
         ogc_network::inet_aton(c"255.255.255.255") == Some([255; 4])
             && ogc_network::inet_aton(c"invalid").is_none()
             && ogc_network::inet_pton(ogc_network::AF_INET, c"001.2.3.4") == Ok(Some([1, 2, 3, 4]))
-            && ogc_network::inet_ntop(
-                ogc_network::AF_INET,
-                [1, 2, 3, 4],
-                &mut address_buffer,
-            ) == Ok(c"1.2.3.4")
+            && ogc_network::inet_ntop(ogc_network::AF_INET, [1, 2, 3, 4], &mut address_buffer)
+                == Ok(c"1.2.3.4")
             && ogc_network::inet_ntoa([255; 4]).as_c_str() == c"255.255.255.255",
     );
     probe_ipv4_values(logger);
@@ -6945,9 +6941,8 @@ fn probe_si_sampling_rates(logger: &mut ProbeLogger) {
         raw_refreshed == raw_set,
     );
     logger.record("SI sampling rate fixture restored", restored == original);
-    let wait_for_retrace = || {
-        ogc_video::wait_vsync_timeout_us(200_000) && ogc_video::wait_vsync_timeout_us(200_000)
-    };
+    let wait_for_retrace =
+        || ogc_video::wait_vsync_timeout_us(200_000) && ogc_video::wait_vsync_timeout_us(200_000);
     si::set_xy(7, 7);
     let retraced = wait_for_retrace();
     let unflushed = unsafe { core::ptr::read_volatile(poll) };
@@ -8679,7 +8674,7 @@ fn probe_video_snapshot_consistency(
     const RETRACES: u32 = 16;
     let start = video::retrace_count();
     let now = ogc_core::powerpc::read_timebase();
-    let limit = u64::from(video::timer_clock_hz());
+    let limit = video::timer_clock_hz();
     video::set_pre_retrace_callback(Some(alternate));
     while video::retrace_count().wrapping_sub(start) < RETRACES
         && ogc_core::powerpc::read_timebase().wrapping_sub(now) < limit
@@ -10602,7 +10597,10 @@ fn probe_wiilaunch_error_codes(logger: &mut ProbeLogger) {
         ogc_wiilaunch::try_launch_title_with_args(0x0000_0001_0000_0002, 1, &[oversized]);
     logger.note_i32(
         "Wii launch oversized typed rc",
-        oversized_typed.as_ref().err().map_or(0, |error| error.raw_code()),
+        oversized_typed
+            .as_ref()
+            .err()
+            .map_or(0, |error| error.raw_code()),
     );
     logger.record(
         "Wii launch rejects oversized arguments before persistence",

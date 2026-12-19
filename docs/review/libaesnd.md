@@ -658,3 +658,59 @@ requires a separate correction before another hardware run.
 
 All 59 xtask host tests passed before that upload. Source audits and inventory
 are refreshed; the completeness audit retains its 2,355 existing open entries.
+
+## 2026-12-19: AESND DSP callback metric order
+
+The [C reference](https://github.com/devkitPro/libogc/blob/635e9e02878dbdc11a5077089e973df33a93fea5/libaesnd/aesndlib.c#L371-L406)
+calls the audio callback before it clears the previous DSP measurement. It
+then checks pause and DSP readiness, clears the measurement, and calls the
+first running-voice callback. WRS now clears at the same point. Timing still
+starts after the first voice callback returns.
+
+The [native AESND probe](../../probes/ogc-system-probe/src/aesnd_native_probe.rs)
+requires the audio callback to observe a nonzero completed measurement and
+the first voice callback to observe zero time and usage. It also checks that
+pause preserves a completed measurement. The probe allocates one voice
+in each of the two playback passes.
+
+Both Wii PowerPC DOLs compiled and linked in normal mode with
+`dolphin-automation`. Dolphin 2609b ran each DOL with the headless Metal
+backend, a separate private NAND copy, and no SD card. The WRS starting
+commit was `27357ec59c0d8266952d1a60d65c4980c4a6f55f`.
+
+| Implementation | Dolphin result | DOL SHA-256 |
+| --- | --- | --- |
+| Original WRS with the new probe | 104 passed; only the two callback-order checks failed | `48fc27a094ee164622905ddea0d92793fff72f737ebf5639e92c8aa1e76ddb0d` |
+| Corrected WRS with the new probe | 106 passed; zero failed | `27e84aa7fb3921b894f0c83c03a0586cf2734f4164ee7344bb5a9ae90968bd06` |
+
+The offline host suite completed with separately reported skips. The focused
+headless runner tests, source format checks for the changed Rust files, and
+API inventory check passed. Workspace-wide format differences and the
+`letter-flip-tests` Clippy failures also occur on the starting source.
+Independent review, exact release-commit checks, and physical Wii
+verification remain open. No original C DOL or physical Wii ran.
+
+## 2026-12-19: Wii timing vector and callback order rerun
+
+The [production probe](../../probes/ogc-system-probe/src/aesnd_native_probe.rs)
+ran with Dolphin 2609b-dirty NoGUI, headless Metal, a private copy of a Wii
+NAND, and virtual SD disabled. The boot log reported Wii mode. The runner
+built and linked a normal DOL with Dolphin automation. The DOL was
+865,280 bytes. Its SHA-256 was
+`4efd15da75d358077174ce2aa6239ff56dadf3e4418ad00da88f11f5a3993c6b`.
+The run reported 106 passes, zero failures, and 12 valid report pages.
+
+The DSP cycle check uses 60,750 elapsed ticks. A host C oracle evaluated
+the time and usage expressions from the pinned libogc revision
+`635e9e02878dbdc11a5077089e973df33a93fea5`. The Wii values are 1,000 µs
+and 50%; the GameCube values are 1,500 µs and 75%. The Wii probe matched
+the Wii values. Both playback passes also checked pause retention,
+callback order, and usage for a completed DSP interval.
+
+WRS base: `27357ec59c0d8266952d1a60d65c4980c4a6f55f`. The SHA-256 of
+the tracked build diff before this report was
+`45786d71e30a9ecccc8cf3a2e07bd95bb3115df7ef109562b8d740664c0d50e8`.
+This run used no new lint exceptions. Review of the callback-order change
+compared it to the pinned C source. This run does not establish GameCube
+execution, native C DSP execution, audible output, or physical playback.
+The arithmetic comparison after long DSP stalls remains open.

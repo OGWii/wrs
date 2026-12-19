@@ -877,9 +877,7 @@ unsafe fn idle_timeout_cb(_arg: *mut c_void) {
 
 fn ensure_idle_alarm() {
     let _guard = ServiceGuard(lwp::critical_enter());
-    if IDLE_ALARM_ALLOWED.load(Ordering::Relaxed)
-        && !IDLE_ALARM_STARTED.load(Ordering::Relaxed)
-    {
+    if IDLE_ALARM_ALLOWED.load(Ordering::Relaxed) && !IDLE_ALARM_STARTED.load(Ordering::Relaxed) {
         // The callback has no borrowed context. It only updates idle ages
         // and notifies the thread-side disconnect service.
         let status = unsafe {
@@ -2410,10 +2408,15 @@ pub(crate) fn set_bluetooth_switch_idle_seconds(seconds: u32) -> bool {
 pub(crate) fn bluetooth_switch_calibration(slot: usize) -> Option<bt::switch::SwitchCalibration> {
     with_host(|host| host.switch_calibration(slot)).flatten()
 }
-pub(crate) fn bluetooth_switch_colors(slot: usize, generation: u32, handle: u16) -> Option<bt::switch::SwitchColors> {
+pub(crate) fn bluetooth_switch_colors(
+    slot: usize,
+    generation: u32,
+    handle: u16,
+) -> Option<bt::switch::SwitchColors> {
     with_current_hid_link(slot, generation, handle, |host, state| {
         host.switch_colors(slot, handle, state.address)
-    }).flatten()
+    })
+    .flatten()
 }
 fn with_current_hid_link<T>(
     slot: usize,
@@ -2429,16 +2432,29 @@ fn with_current_hid_link<T>(
         let state = unsafe { HID_INPUT[slot] };
         (state.connected && state.generation == generation && state.handle == handle)
             .then(|| submit(host, state))
-    }).flatten()
+    })
+    .flatten()
 }
 pub(crate) fn bluetooth_disconnect_bonded_joycon(
-    slot: usize, generation: u32, handle: u16,
+    slot: usize,
+    generation: u32,
+    handle: u16,
 ) -> Result<(), bt::Failure> {
-    with_current_hid_link(slot, generation, handle, |host, _| host.disconnect_bonded_joycon(slot))
-        .ok_or(bt::Failure::Protocol)?
+    with_current_hid_link(slot, generation, handle, |host, _| {
+        host.disconnect_bonded_joycon(slot)
+    })
+    .ok_or(bt::Failure::Protocol)?
 }
-pub(crate) fn bluetooth_switch_player_lights(slot: usize, generation: u32, handle: u16, mask: u8) -> bool {
-    with_current_hid_link(slot, generation, handle, |host, _| host.set_switch_player_lights(slot, handle, mask)).unwrap_or(false)
+pub(crate) fn bluetooth_switch_player_lights(
+    slot: usize,
+    generation: u32,
+    handle: u16,
+    mask: u8,
+) -> bool {
+    with_current_hid_link(slot, generation, handle, |host, _| {
+        host.set_switch_player_lights(slot, handle, mask)
+    })
+    .unwrap_or(false)
 }
 pub(crate) fn bluetooth_switch_locator(
     slot: usize,
@@ -2447,7 +2463,10 @@ pub(crate) fn bluetooth_switch_locator(
     mask: u8,
     active: bool,
 ) -> bool {
-    with_current_hid_link(slot, generation, handle, |host, _| host.set_switch_locator(slot, handle, mask, active)).unwrap_or(false)
+    with_current_hid_link(slot, generation, handle, |host, _| {
+        host.set_switch_locator(slot, handle, mask, active)
+    })
+    .unwrap_or(false)
 }
 pub(crate) fn bluetooth_hid_state(slot: usize) -> crate::BluetoothHidState {
     let _guard = ServiceGuard(lwp::critical_enter());
@@ -3887,10 +3906,14 @@ pub(crate) fn dolphin_nunchuk_orientation_probe() -> bool {
     let read = |chan: usize| {
         let mut event = crate::EMPTY_WPAD_DATA;
         let got = unsafe { crate::read_event(chan as i32, &mut event) };
-        (got == 0
+        if got == 0
             && event.exp.type_ == crate::WPAD_EXP_NUNCHUK as i32
-            && event.data_present & WPAD_DATA_EXPANSION != 0)
-            .then(|| unsafe { event.exp.u.nunchuk })
+            && event.data_present & WPAD_DATA_EXPANSION != 0
+        {
+            Some(unsafe { event.exp.u.nunchuk })
+        } else {
+            None
+        }
     };
     let close = |got: f32, expect: f32| (got - expect).abs() < 0.001;
     let at = |chan, roll, raw_roll, pitch| {

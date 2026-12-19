@@ -1972,10 +1972,11 @@ fn mount_transport(
     let front_sd = disc
         .legacy()
         .is_some_and(|legacy| core::ptr::eq(legacy, &ogc_wiisd::WII_SD_INTERFACE));
-    let read_only = read_only || (front_sd && {
-        // SAFETY: MEDIA_GATE owns the started transport during mount.
-        unsafe { ogc_wiisd::check_write_permission() }.is_err()
-    });
+    let read_only = read_only
+        || (front_sd && {
+            // SAFETY: MEDIA_GATE owns the started transport during mount.
+            unsafe { ogc_wiisd::check_write_permission() }.is_err()
+        });
     let mount = match parse_fat_mount_at(disc, read_only, start_sector) {
         Ok(mount) => mount,
         Err(error) => {

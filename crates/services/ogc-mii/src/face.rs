@@ -383,7 +383,7 @@ pub fn mii_tex_rgb5a3(tex: &MiiTex) -> Vec<u8> {
 /// Bakes TEV-colored RFL textures (`FACETEX`, `CAPTEX`, `NOSELINETEX`, `GLASSTEX`)
 /// into plain RGBA8 pixels.
 pub(crate) fn bake_texture(tex: &mut MiiTex, kind: usize, c: [u8; 3]) {
-    for p in tex.rgba.chunks_exact_mut(4) {
+    for p in tex.rgba.as_chunks_mut::<4>().0 {
         let (r, g, b, a) = (
             u16::from(p[0]),
             u16::from(p[1]),

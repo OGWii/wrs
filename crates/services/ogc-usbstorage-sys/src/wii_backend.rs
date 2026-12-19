@@ -14,7 +14,9 @@ use ogc_system_sys::{
 use ogc_usb_sys as usb;
 
 use super::*;
-use ogc_usbstorage_lifecycle::transport::{self, BotResetStep, reset_until_timeout as run_bot_reset_sequence};
+use ogc_usbstorage_lifecycle::transport::{
+    self, BotResetStep, reset_until_timeout as run_bot_reset_sequence,
+};
 use ogc_usbstorage_lifecycle::{self as close_policy, CloseOperations};
 
 const TAG_START: u32 = 0x0bad_c0de;
@@ -1845,10 +1847,11 @@ unsafe fn cycle_locked(dev: &mut UsbStorageHandle, request: CycleRequest<'_>) ->
 }
 
 unsafe fn recover_bot_attempt(dev: &mut UsbStorageHandle, result: i32) -> Option<i32> {
-    let reset_result = transport::recover_without_timeout(result, USBSTORAGE_ETIMEDOUT, || {
-        unsafe { mass_storage_reset(dev) }
-    })
-    .unwrap_or(USBSTORAGE_OK);
+    let reset_result =
+        transport::recover_without_timeout(result, USBSTORAGE_ETIMEDOUT, || unsafe {
+            mass_storage_reset(dev)
+        })
+        .unwrap_or(USBSTORAGE_OK);
     bot_cycle_retry_error(result, reset_result)
 }
 

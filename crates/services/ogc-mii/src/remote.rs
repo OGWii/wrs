@@ -121,12 +121,10 @@ impl MiiRemote {
 
     /// Returns the first free slot index in `0..10`, or `MiiError::Full`.
     pub fn free_slot(&self) -> MiiResult<usize> {
-        for i in 0..MII_REMOTE_SLOTS {
-            if mii_id_empty(&slot_id(&self.raw[i])) {
-                return Ok(i);
-            }
-        }
-        Err(MiiError::Full)
+        self.raw
+            .iter()
+            .position(|slot| mii_id_empty(&slot_id(slot)))
+            .ok_or(MiiError::Full)
     }
 
     /// Stores a copy of `m` into `slot`, clearing `favorite` and its `secret` bit.

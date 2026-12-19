@@ -175,6 +175,9 @@ pub(crate) fn x3(v: u16) -> u8 {
     ((v << 5) | (v << 2) | (v >> 1)) as u8
 }
 
+#[cfg(target_arch = "powerpc")]
+type RawTexture<'a> = (u8, u16, u16, u8, u8, &'a [u8]);
+
 impl MiiResource {
     /// Parses and validates an `RFL_Res.dat` image by taking ownership of `data`.
     pub fn attach_owned(data: Vec<u8>) -> MiiResult<Self> {
@@ -319,11 +322,7 @@ impl MiiResource {
 
     /// Returns `(gx_fmt, width, height, wrap_s, wrap_t, pixel_bytes)` for raw GX upload.
     #[cfg(target_arch = "powerpc")]
-    pub(crate) fn texture_raw(
-        &self,
-        arc: usize,
-        idx: usize,
-    ) -> MiiResult<(u8, u16, u16, u8, u8, &[u8])> {
+    pub(crate) fn texture_raw(&self, arc: usize, idx: usize) -> MiiResult<RawTexture<'_>> {
         let bytes = self.file(arc, idx)?;
         let hdr = parse_rfl_tex_header(bytes)?;
         let pixels = bytes

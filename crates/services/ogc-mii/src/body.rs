@@ -487,18 +487,29 @@ fn same_spot(body: &MiiBody, a: u16, b: u16) -> bool {
         && body.vpos[3 * ai..3 * ai + 3] == body.vpos[3 * bi..3 * bi + 3]
 }
 
-#[allow(clippy::too_many_arguments)]
-fn read_object(
-    b: &mut Buf<'_>,
-    o: usize,
-    body: &mut MiiBody,
-    pos: &[f32],
-    nrm: &[f32],
+struct ObjectGeometry<'a> {
+    pos: &'a [f32],
+    nrm: &'a [f32],
     mesh: usize,
     pv: usize,
     pn: usize,
     vcap: usize,
+}
+
+fn read_object(
+    b: &mut Buf<'_>,
+    o: usize,
+    body: &mut MiiBody,
+    geometry: ObjectGeometry<'_>,
 ) -> MiiResult<()> {
+    let ObjectGeometry {
+        pos,
+        nrm,
+        mesh,
+        pv,
+        pn,
+        vcap,
+    } = geometry;
     let lo = b.rd32(o + 0x0C);
     let hi = b.rd32(o + 0x10);
     let prim = o.wrapping_add(0x24).wrapping_add(b.rd32(o + 0x2C) as usize);
@@ -562,8 +573,8 @@ fn read_object(
                 let slot = usize::from(b.rd16(at + 3) & 0xFFF) / 12;
                 if slot < 16 {
                     slot_bone[slot] = -1;
-                    for k in 0..body.nbones {
-                        if body.bone[k].matrix == mid as i32 {
+                    for (k, bone) in body.bone[..body.nbones].iter().enumerate() {
+                        if bone.matrix == mid as i32 {
                             slot_bone[slot] = k as i32;
                         }
                     }
@@ -816,7 +827,7 @@ fn read_model<'a>(
                 && body.shadow < 0
             {
                 body.shadow = i32::from(body.matrix_bone[nu]);
-                for x in pos[pv as usize].chunks_exact(3) {
+                for x in pos[pv as usize].as_chunks::<3>().0 {
                     body.shadow_half = body.shadow_half.max(libm::fabsf(x[0]));
                 }
             }
@@ -829,7 +840,19 @@ fn read_model<'a>(
         let pvu = pv as usize;
         let pnu = pn as usize;
         let mesh = usize::from(vname[pvu].contains("pants"));
-        read_object(b, o, body, &pos[pvu], &nrm[pnu], mesh, pvu, pnu, vcap)?;
+        read_object(
+            b,
+            o,
+            body,
+            ObjectGeometry {
+                pos: &pos[pvu],
+                nrm: &nrm[pnu],
+                mesh,
+                pv: pvu,
+                pn: pnu,
+                vcap,
+            },
+        )?;
     }
 
     if body.ntris[0] == 0 || body.ntris[1] == 0 {
@@ -837,7 +860,7 @@ fn read_model<'a>(
     }
 
     for m_idx in 0..2 {
-        for tri in body.tris[m_idx].chunks_exact(3) {
+        for tri in body.tris[m_idx].as_chunks::<3>().0 {
             if !same_spot(body, tri[0], tri[1])
                 && !same_spot(body, tri[1], tri[2])
                 && !same_spot(body, tri[0], tri[2])
@@ -1930,9 +1953,7 @@ fn tri_normal(a: &[f32], b: &[f32], c: &[f32]) -> [f64; 3] {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
-fn lod_run(
-    dl: &[u8],
+struct LodRunLayout {
     vs: usize,
     tex_mtx: usize,
     pos_w: usize,
@@ -1940,11 +1961,25 @@ fn lod_run(
     h1: usize,
     p0: usize,
     p1: usize,
+}
+
+fn lod_run(
+    dl: &[u8],
+    layout: LodRunLayout,
     world: &[f32],
     tol: &[f32],
     lod_tris: &mut [i32; MII_BODY_LODS],
     lod_err: &mut [f32; MII_BODY_LODS],
 ) -> MiiResult<Vec<Vec<u8>>> {
+    let LodRunLayout {
+        vs,
+        tex_mtx,
+        pos_w,
+        h0,
+        h1,
+        p0,
+        p1,
+    } = layout;
     let n = tol.len();
     let mut key: Vec<(u8, u16)> = Vec::new();
     let mut canon: Vec<usize> = Vec::new();
@@ -2309,13 +2344,15 @@ fn lod_object(
         }
         let run_out = lod_run(
             dl,
-            vs,
-            tex_mtx,
-            pos_w,
-            h0,
-            h1,
-            p0,
-            p1,
+            LodRunLayout {
+                vs,
+                tex_mtx,
+                pos_w,
+                h0,
+                h1,
+                p0,
+                p1,
+            },
             &world[3 * verts..],
             tol,
             lod_tris,

@@ -152,14 +152,19 @@ impl OverlayInput {
         home_held: bool,
         pointer: Option<PointerPosition>,
     ) -> Self {
-        let mut frame = Self { home_held, pointer, ..Self::default() };
+        let mut frame = Self {
+            home_held,
+            pointer,
+            ..Self::default()
+        };
         for key in pressed {
             frame.any_pressed = true;
             if frame.key.is_none() {
                 frame.key = key;
             }
             frame.home_pressed |= key == Some(Key::Home);
-            frame.directional_pressed |= matches!(key, Some(Key::Up | Key::Down | Key::Left | Key::Right));
+            frame.directional_pressed |=
+                matches!(key, Some(Key::Up | Key::Down | Key::Left | Key::Right));
         }
         frame
     }
@@ -169,7 +174,14 @@ pub trait OverlayText {
     fn draw_text(&mut self, label: &str, x: usize, y: usize, selected: bool);
     /// Backends with proportional fonts can wrap within the cell and return
     /// the row count. The overlay reserves space for all following fields.
-    fn draw_cell(&mut self, label: &str, origin: (usize, usize), width: usize, rows: usize, selected: bool) -> usize {
+    fn draw_cell(
+        &mut self,
+        label: &str,
+        origin: (usize, usize),
+        width: usize,
+        rows: usize,
+        selected: bool,
+    ) -> usize {
         let _ = (width, rows);
         self.draw_text(label, origin.0, origin.1, selected);
         1
@@ -278,7 +290,9 @@ impl AppHomeOverlay {
         self.strip_notice = Some(Rc::from(notice));
     }
     pub fn strip_notice(&self) -> Option<&str> {
-        (self.page == Page::Strip).then_some(self.strip_notice.as_deref()).flatten()
+        (self.page == Page::Strip)
+            .then_some(self.strip_notice.as_deref())
+            .flatten()
     }
 
     pub fn set_hbc_notice(&mut self, notice: &str) {
@@ -440,9 +454,7 @@ impl AppHomeOverlay {
             ),
             Page::Exit => EXIT_LABELS.get(index).copied().unwrap_or(""),
             Page::Hbc => HBC_LABELS.get(index).copied().unwrap_or(""),
-            Page::WiiMote if index == 0 && self.hbc_bootmii.is_some() => {
-                SCAN_BLUETOOTH_LABEL
-            }
+            Page::WiiMote if index == 0 && self.hbc_bootmii.is_some() => SCAN_BLUETOOTH_LABEL,
             Page::WiiMote if index < WM_LABELS.len() => WM_LABELS[index],
             Page::WiiMote => {
                 let channel = index - WM_LABELS.len();
@@ -815,8 +827,10 @@ impl AppHomeOverlay {
         let mut index = 0;
         let mut hit = None;
         let _ = self.visit_rects(width, height, |bounds| {
-            if matches!(bounds.kind, ChromeKind::Button { .. } | ChromeKind::CurrentDevTab { .. })
-                && (self.page == Page::Strip || bounds.y < height - 96)
+            if matches!(
+                bounds.kind,
+                ChromeKind::Button { .. } | ChromeKind::CurrentDevTab { .. }
+            ) && (self.page == Page::Strip || bounds.y < height - 96)
             {
                 if self.enabled(index)
                     && (bounds.x..bounds.x + bounds.width).contains(&(x as usize))
@@ -839,12 +853,7 @@ impl AppHomeOverlay {
     }
 
     /// Directional input takes focus until the pointer moves more than six pixels.
-    pub fn update_hbc_pointer(
-        &mut self,
-        width: u16,
-        height: u16,
-        frame: &OverlayInput,
-    ) {
+    pub fn update_hbc_pointer(&mut self, width: u16, height: u16, frame: &OverlayInput) {
         let Some(point) = frame.pointer else {
             self.pointer_anchor = None;
             self.pointer_aiming = false;
@@ -1012,15 +1021,21 @@ impl AppHomeOverlay {
                         text.draw_cell(label, (x + 12, row), left - 20, 1, false);
                     }
                     let budget = 1 + spare.min(1);
-                    let used = text.draw_cell(
-                        value, (x + left, row), home_dev::PANEL_WIDTH - left - 12, budget, true,
-                    ).clamp(1, budget);
+                    let used = text
+                        .draw_cell(
+                            value,
+                            (x + left, row),
+                            home_dev::PANEL_WIDTH - left - 12,
+                            budget,
+                            true,
+                        )
+                        .clamp(1, budget);
                     spare -= used - 1;
                     row += used * 20;
                 }
             }
             if view == DevView::Actions {
-                let notice = self.dev_notice.as_deref().or_else(|| match self.selected {
+                let notice = self.dev_notice.as_deref().or(match self.selected {
                     6 => Some("Restores idle output; keeps pairing."),
                     7 => Some("Syncs via NTP for this HBC session."),
                     _ => None,
@@ -1332,9 +1347,11 @@ mod tests {
             }
         }
 
-        for (width, height, hbc, caption_offset) in
-            [(320, 240, false, 11), (440, 336, true, 7), (640, 480, true, 7)]
-        {
+        for (width, height, hbc, caption_offset) in [
+            (320, 240, false, 11),
+            (440, 336, true, 7),
+            (640, 480, true, 7),
+        ] {
             let mut ui = AppHomeOverlay::default();
             if hbc {
                 ui.configure_hbc(false);
@@ -1391,7 +1408,8 @@ mod tests {
             if let ChromeKind::CurrentDevTab { focused } = item.kind {
                 active.push(focused);
             }
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(active, [false]);
         assert_eq!(ui.selected(), 4);
     }
@@ -1523,7 +1541,7 @@ mod tests {
             assert_eq!(ui.tick(Some(key), false), Ok(FrameAction::None));
         }
         assert_eq!(ui.speaker_channel(), Some(2));
-        for (button, sound) in [b'1', b'2', b'w'].into_iter().zip(SOUNDS) {
+        for (button, sound) in (*b"12w").into_iter().zip(SOUNDS) {
             let shortcut = Sound::from_hbck(button).unwrap();
             assert_eq!(shortcut, sound);
             let request = Request::TestSpeaker(2, sound);

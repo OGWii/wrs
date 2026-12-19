@@ -5,6 +5,7 @@ use crate::workspace;
 
 const EXTRA_HOST_TEST_PACKAGES: &[(&str, &str)] = &[
     ("libmad-rs", "vendor/libmad-rs/Cargo.toml"),
+    ("hello-wii", "examples/hello-wii/Cargo.toml"),
     (
         "libdb-clock-host-tests",
         "tests/libdb-clock-host-tests/Cargo.toml",
@@ -24,6 +25,7 @@ const EXTRA_HOST_TEST_PACKAGES: &[(&str, &str)] = &[
 ];
 
 const STANDALONE_RUST_TESTS: &[&str] = &[
+    "crates/services/ogc-blockfs/tests/usb_mount_state.rs",
     "tests/ogc-ipc-ioctl-buffers.rs",
     "tests/wii-std-collections/adapter.rs",
     "tests/wii-std-errors/mappings.rs",
@@ -89,6 +91,9 @@ pub fn run_cargo(root: &Path, subcommand: &str) -> Result<(), String> {
             .env("RUSTFLAGS", "--check-cfg=cfg(gamecube) -D warnings")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .current_dir(root);
+        if package == "hello-wii" {
+            command.arg("--locked");
+        }
         if subcommand == "clippy" {
             command.arg("--all-targets");
         }

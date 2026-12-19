@@ -586,8 +586,8 @@ pub fn probe_reset() {
         let _guard = EXI_LOCK.lock();
         let hz = probe_timebase_hz();
         unsafe {
-            for index in 0..EXI_CHANNEL_2 as usize {
-                let bus = &mut *core::ptr::addr_of_mut!(EXI_BUS[index]);
+            for channel in [EXI_CHANNEL_0, EXI_CHANNEL_1] {
+                let bus = &mut *core::ptr::addr_of_mut!(EXI_BUS[channel as usize]);
                 bus.probe_since = reset_probe_timestamp(bus.probe_since, hz);
             }
         }
@@ -1088,7 +1088,12 @@ pub fn deselect(chn: i32) -> i32 {
 /// The caller must exclusively own the EXI channel lock and active selection
 /// through this operation and must check the result before issuing more I/O.
 /// On timeout, call deselect and unlock; do not forcibly reset the controller.
-pub unsafe fn immediate_word_bounded(channel: i32, data: u32, length: u32, mode: u32) -> Option<u32> {
+pub unsafe fn immediate_word_bounded(
+    channel: i32,
+    data: u32,
+    length: u32,
+    mode: u32,
+) -> Option<u32> {
     if !chan_valid(channel) || !(1..=4).contains(&length) || mode > EXI_READWRITE {
         return None;
     }

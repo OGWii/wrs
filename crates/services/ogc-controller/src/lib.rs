@@ -15,9 +15,9 @@ pub use model::*;
 #[cfg(any(test, target_arch = "powerpc"))]
 mod joycon;
 #[cfg(any(test, target_arch = "powerpc"))]
-mod recovery;
-#[cfg(any(test, target_arch = "powerpc"))]
 mod player_seats;
+#[cfg(any(test, target_arch = "powerpc"))]
+mod recovery;
 mod roster;
 pub use roster::*;
 pub mod hid;
@@ -25,9 +25,9 @@ mod reports;
 pub use reports::*;
 #[cfg(any(test, target_arch = "powerpc"))]
 mod usb_report_state;
+pub use ogc_bt_sync::switch::*;
 #[cfg(target_arch = "powerpc")]
 use ogc_controller_protocol::xbox_report;
-pub use ogc_bt_sync::switch::*;
 pub mod usb_hid;
 #[cfg(target_arch = "powerpc")]
 use ogc_controller_protocol::usb_switch;
@@ -36,7 +36,6 @@ use ogc_controller_protocol::usb_switch;
 mod hardware;
 #[cfg(target_arch = "powerpc")]
 pub use hardware::*;
-
 
 // The controlled Joy-Con wake test must not discover or page the device.
 #[cfg(any(test, target_arch = "powerpc"))]

@@ -138,13 +138,19 @@ pub fn bluetooth_switch_calibration(slot: usize) -> Option<ogc_bt_sync::switch::
 }
 /// Read colors only for this exact live connection generation.
 #[cfg(target_arch = "powerpc")]
-pub fn bluetooth_switch_colors(slot: usize, generation: u32, handle: u16) -> Option<ogc_bt_sync::switch::SwitchColors> {
+pub fn bluetooth_switch_colors(
+    slot: usize,
+    generation: u32,
+    handle: u16,
+) -> Option<ogc_bt_sync::switch::SwitchColors> {
     powerpc_backend::bluetooth_switch_colors(slot, generation, handle)
 }
 /// Submit a disconnect only for the exact live Joy-Con with a session bond.
 #[cfg(target_arch = "powerpc")]
 pub fn bluetooth_disconnect_bonded_joycon(
-    slot: usize, generation: u32, handle: u16,
+    slot: usize,
+    generation: u32,
+    handle: u16,
 ) -> Result<(), ogc_bt_sync::Failure> {
     powerpc_backend::bluetooth_disconnect_bonded_joycon(slot, generation, handle)
 }

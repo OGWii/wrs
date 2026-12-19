@@ -1,10 +1,11 @@
 // Altered Rust port of libansnd. Copyright (c) 2025-2026 James Sawyer.
 // See LICENSE.md and README.md for the original notice and credits.
 //! Exclusive, interrupt-driven PowerPC service for ANSND.
-use super::{
-    Error, Output, ParameterBlock,
-    task::{Action, Layout, Mixer, Transfer, mixer_program},
+use crate::dsp::{
+    ParameterBlock,
+    task::{self, Action, Layout, Mixer, Transfer, mixer_program},
 };
+use crate::{Error, Output};
 use core::{cell::UnsafeCell, mem::MaybeUninit};
 use ogc_audio as audio;
 use ogc_cache::{dc_flush_range, dc_invalidate_range};
@@ -184,7 +185,7 @@ impl State {
         if self.stopping || self.dma_started {
             return false;
         }
-        super::task::finish_startup_mail(&mut self.initialized, &mut self.pending, Transfer::poll)
+        task::finish_startup_mail(&mut self.initialized, &mut self.pending, Transfer::poll)
     }
 
     fn publish_acknowledged_block(&mut self) {
@@ -227,7 +228,7 @@ impl State {
         {
             return self.advance_rate_change();
         }
-        if !super::task::finish_pending_mail(&mut self.pending, Transfer::poll) {
+        if !task::finish_pending_mail(&mut self.pending, Transfer::poll) {
             return false;
         }
         self.publish_acknowledged_block();

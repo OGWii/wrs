@@ -58,7 +58,12 @@ impl WiiHidHost {
         }
         if self.closing {
             d.stage = HostStage::Closing;
-            if let Some(result) = self.close.as_ref().and_then(|r| r.raw_result()).filter(|r| *r < 0) {
+            if let Some(result) = self
+                .close
+                .as_ref()
+                .and_then(|r| r.raw_result())
+                .filter(|r| *r < 0)
+            {
                 d.failed_stage = Some(HostStage::Closing);
                 d.failure = Some(Failure::Transport(result));
                 d.stage = HostStage::Failed;
@@ -67,7 +72,12 @@ impl WiiHidHost {
         d
     }
     /// Return validated Switch stick calibration for a ready controller slot.
-    pub fn switch_colors(&self, slot: usize, handle: u16, peer: BluetoothAddress) -> Option<switch::SwitchColors> {
+    pub fn switch_colors(
+        &self,
+        slot: usize,
+        handle: u16,
+        peer: BluetoothAddress,
+    ) -> Option<switch::SwitchColors> {
         self.protocol.switch_colors(slot, handle, peer)
     }
 
@@ -188,7 +198,10 @@ impl WiiHidHost {
     pub fn send_report(&mut self, slot: usize, report: &[u8]) -> bool {
         self.protocol.send_report(slot, report)
     }
-    pub fn disconnect_bonded_joycon(&mut self, slot: usize) -> core::result::Result<(), crate::Failure> {
+    pub fn disconnect_bonded_joycon(
+        &mut self,
+        slot: usize,
+    ) -> core::result::Result<(), crate::Failure> {
         self.protocol.disconnect_bonded_joycon(slot)
     }
 
@@ -289,20 +302,19 @@ impl WiiHidHost {
             (&mut self.writes, &mut self.event_read, &mut self.acl_read);
         self.protocol.service_transport(now, |protocol| {
             let mut failure = None;
-            writes
-                .retain(|(request, deadline)| match request.result() {
-                    Some(result) => {
-                        if result < 0 {
-                            failure = Some(result);
-                        }
-                        false
+            writes.retain(|(request, deadline)| match request.result() {
+                Some(result) => {
+                    if result < 0 {
+                        failure = Some(result);
                     }
-                    None if now >= *deadline => {
-                        failure = Some(-116);
-                        false
-                    }
-                    None => true,
-                });
+                    false
+                }
+                None if now >= *deadline => {
+                    failure = Some(-116);
+                    false
+                }
+                None => true,
+            });
             if let Some(result) = failure {
                 protocol.fail_transport(result);
             }

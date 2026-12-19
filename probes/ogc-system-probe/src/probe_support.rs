@@ -1211,9 +1211,19 @@ fn report_vsync_timeouts(count: usize) {
         if detail[10].load(Ordering::Acquire) == 0 {
             continue;
         }
-        let [start_high, start_low, elapsed_high, elapsed_low, hz, first_frame, last_frame,
-            first_line, last_line, irq_mask, _] =
-            detail.each_ref().map(|value| value.load(Ordering::Relaxed));
+        let [
+            start_high,
+            start_low,
+            elapsed_high,
+            elapsed_low,
+            hz,
+            first_frame,
+            last_frame,
+            first_line,
+            last_line,
+            irq_mask,
+            _,
+        ] = detail.each_ref().map(|value| value.load(Ordering::Relaxed));
         let start = (u64::from(start_high) << 32) | u64::from(start_low);
         let elapsed = (u64::from(elapsed_high) << 32) | u64::from(elapsed_low);
         let end = start.wrapping_add(elapsed);
@@ -1224,9 +1234,10 @@ fn report_vsync_timeouts(count: usize) {
         ).as_bytes());
     }
     if count > VI_TIMEOUT_DETAIL_CAPACITY {
-        dolphin_transport_write(alloc::format!(
-            "INFO VI timeout detail capacity={VI_TIMEOUT_DETAIL_CAPACITY}\n"
-        ).as_bytes());
+        dolphin_transport_write(
+            alloc::format!("INFO VI timeout detail capacity={VI_TIMEOUT_DETAIL_CAPACITY}\n")
+                .as_bytes(),
+        );
     }
 }
 
@@ -1242,7 +1253,13 @@ pub fn wait_vsync() {
     if !video::wait_vsync_timeout_us(100_000) {
         let _timeout_index = VSYNC_TIMEOUTS.fetch_add(1, Ordering::AcqRel);
         #[cfg(feature = "dolphin-automation")]
-        retain_vsync_timeout(_timeout_index, start, system::time(), frame_before, line_before);
+        retain_vsync_timeout(
+            _timeout_index,
+            start,
+            system::time(),
+            frame_before,
+            line_before,
+        );
     }
     service_power_shutdown();
 }

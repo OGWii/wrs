@@ -62,14 +62,14 @@ fn run(mode: u32) -> bool {
         k::k_thread_prepare(
             a,
             Some(worker),
-            1usize as *mut c_void,
+            ptr::without_provenance_mut(1),
             ptr::addr_of_mut!(ASTACK.0).cast::<u8>().add(16384).cast(),
             100,
         );
         k::k_thread_prepare(
             b,
             Some(worker),
-            2usize as *mut c_void,
+            ptr::without_provenance_mut(2),
             ptr::addr_of_mut!(BSTACK.0).cast::<u8>().add(16384).cast(),
             110,
         );

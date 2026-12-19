@@ -353,7 +353,8 @@ pub fn draw_controller_roster_panel(
     let help = if cfg!(feature = "joycon-reconnect-probe") {
         alloc::format!(
             "Joy-Con: {} verified, {} provisional",
-            dashboard.joycon_session_bonds(), dashboard.joycon_provisional_keys()
+            dashboard.joycon_session_bonds(),
+            dashboard.joycon_provisional_keys()
         )
     } else {
         alloc::string::String::from(
@@ -365,9 +366,13 @@ pub fn draw_controller_roster_panel(
         let trace = dashboard.radio_trace;
         alloc::format!(
             "BT attempts {}  Ready {}  Key match/miss {}/{}  Auth {}",
-            trace.connection_attempts, trace.ready_connections,
-            trace.link_key_matches, trace.link_key_misses,
-            trace.last_authentication_status.map_or_else(|| "-".into(), |s| alloc::format!("{s:02X}")),
+            trace.connection_attempts,
+            trace.ready_connections,
+            trace.link_key_matches,
+            trace.link_key_misses,
+            trace
+                .last_authentication_status
+                .map_or_else(|| "-".into(), |s| alloc::format!("{s:02X}")),
         )
     };
     label(frame, left_column, y + HELP_Y, &help, 0.85, ROSTER_MUTED);
@@ -402,21 +407,22 @@ pub fn draw_controller_roster_panel(
     }
     let back_hint = "Press B or HOME to go back.";
     #[cfg(feature = "native-radio-diagnostics")]
-    let trace_hint = dashboard.radio_trace.input_channel_failure.map(|t| alloc::format!(
-        "HID #{}  peers {}  {} auth {}  C {:02X} I {:02X}  ACL {}/{}",
-        t.sequence, t.ready_peers, if t.incoming { "in" } else { "out" },
-        u8::from(t.authenticated), t.control, t.interrupt, t.outstanding_acl, t.adapter_credits,
-    ));
+    let trace_hint = dashboard.radio_trace.input_channel_failure.map(|t| {
+        alloc::format!(
+            "HID #{}  peers {}  {} auth {}  C {:02X} I {:02X}  ACL {}/{}",
+            t.sequence,
+            t.ready_peers,
+            if t.incoming { "in" } else { "out" },
+            u8::from(t.authenticated),
+            t.control,
+            t.interrupt,
+            t.outstanding_acl,
+            t.adapter_credits,
+        )
+    });
     #[cfg(feature = "native-radio-diagnostics")]
     let back_hint = trace_hint.as_deref().unwrap_or(back_hint);
-    label(
-        frame,
-        left_column,
-        y + BACK_Y,
-        back_hint,
-        1.0,
-        ROSTER_MUTED,
-    );
+    label(frame, left_column, y + BACK_Y, back_hint, 1.0, ROSTER_MUTED);
 }
 
 fn home_roster_button(
@@ -498,7 +504,15 @@ pub fn draw_wireless_settings(
     reconnecting: bool,
     notice: Option<&str>,
 ) {
-    draw_wireless_settings_with_sideways(frame, menu, idle_seconds, rumble, reconnecting, notice, None);
+    draw_wireless_settings_with_sideways(
+        frame,
+        menu,
+        idle_seconds,
+        rumble,
+        reconnecting,
+        notice,
+        None,
+    );
 }
 
 /// Draw the optional sideways switch from the host's current setting.
@@ -1331,7 +1345,11 @@ mod overlay_tests {
         }
 
         fn draw_text(&mut self, x: f32, y: f32, text: &str, _: f32, _: Color, _: bool) {
-            self.text_runs.push(Text { x, y, value: text.into() });
+            self.text_runs.push(Text {
+                x,
+                y,
+                value: text.into(),
+            });
         }
     }
 
@@ -1599,20 +1617,42 @@ mod overlay_tests {
     fn sideways_label_is_not_a_pointer_target_and_status_follows_current_value() {
         use crate::wireless_settings::{Family, Menu, Row};
         for logical_width in [640, 852] {
-            let mut menu = Menu { family: Some(Family::WiiRemote), focus: 0 };
+            let mut menu = Menu {
+                family: Some(Family::WiiRemote),
+                focus: 0,
+            };
             let rows = menu.rows_with_sideways(true);
             let index = rows.iter().position(|&row| row == Row::Sideways).unwrap();
             menu.focus = index;
-            for (value, expected) in [(None, None), (Some(false), Some("Off")), (Some(true), Some("On"))] {
+            for (value, expected) in [
+                (None, None),
+                (Some(false), Some("Off")),
+                (Some(true), Some("On")),
+            ] {
                 let mut canvas = RecordingCanvas {
                     logical_width,
                     ..RecordingCanvas::default()
                 };
-                draw_wireless_settings_with_sideways(&mut canvas, menu, 300, true, false, None, value);
-                let label = canvas.text_runs.iter().find(|run| run.value == "Sideways remote");
+                draw_wireless_settings_with_sideways(
+                    &mut canvas,
+                    menu,
+                    300,
+                    true,
+                    false,
+                    None,
+                    value,
+                );
+                let label = canvas
+                    .text_runs
+                    .iter()
+                    .find(|run| run.value == "Sideways remote");
                 assert_eq!(label.is_some(), expected.is_some());
                 if let (Some(label), Some(expected)) = (label, expected) {
-                    let control = canvas.text_runs.iter().find(|run| run.value == expected).unwrap();
+                    let control = canvas
+                        .text_runs
+                        .iter()
+                        .find(|run| run.value == expected)
+                        .unwrap();
                     assert!(label.x < control.x);
                     assert_eq!(label.y, control.y);
                     assert_eq!(
@@ -1625,7 +1665,10 @@ mod overlay_tests {
                     );
                     let bounds = wireless_control_bounds(logical_width, index, Row::Sideways);
                     assert_eq!(
-                        canvas.fills.iter().any(|fill| fill.color == Color::rgb(0x6c, 0xc4, 0xff)),
+                        canvas
+                            .fills
+                            .iter()
+                            .any(|fill| fill.color == Color::rgb(0x6c, 0xc4, 0xff)),
                         value == Some(true)
                     );
                     for (x, y) in [
@@ -1634,7 +1677,10 @@ mod overlay_tests {
                         (bounds.x, bounds.y - 1.0),
                         (bounds.x, bounds.bottom()),
                     ] {
-                        assert_eq!(wireless_settings_row_at_for(logical_width, rows, x, y), None);
+                        assert_eq!(
+                            wireless_settings_row_at_for(logical_width, rows, x, y),
+                            None
+                        );
                     }
                 }
             }

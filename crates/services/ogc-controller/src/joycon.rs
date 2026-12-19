@@ -11,7 +11,10 @@ pub(crate) fn join_chord(
 ) -> Option<(usize, usize)> {
     let select = |l, r| {
         let (mut left, mut right) = (None, None);
-        for (slot, state) in states.clone().filter(|(_, state)| state.connected && !single_chord(*state)) {
+        for (slot, state) in states
+            .clone()
+            .filter(|(_, state)| state.connected && !single_chord(*state))
+        {
             let candidate = match state.kind {
                 ControllerKind::JoyConLeft if state.buttons.contains(l) => &mut left,
                 ControllerKind::JoyConRight if state.buttons.contains(r) => &mut right,
@@ -23,7 +26,10 @@ pub(crate) fn join_chord(
         }
         left.zip(right)
     };
-    match (select(Buttons::L, Buttons::R), select(Buttons::ZL, Buttons::ZR)) {
+    match (
+        select(Buttons::L, Buttons::R),
+        select(Buttons::ZL, Buttons::ZR),
+    ) {
         (Some(first), Some(second)) if first != second => None,
         (a, b) => a.or(b),
     }
@@ -77,10 +83,7 @@ impl PendingPair {
     }
 }
 
-pub(crate) fn pair_for_slot(
-    pair: Option<(usize, usize)>,
-    slot: usize,
-) -> Option<(usize, usize)> {
+pub(crate) fn pair_for_slot(pair: Option<(usize, usize)>, slot: usize) -> Option<(usize, usize)> {
     pair.filter(|&(left, right)| slot == left || slot == right)
 }
 
@@ -143,15 +146,36 @@ mod tests {
     #[test]
     fn reconnect_tracks_both_halves_across_slot_changes() {
         let mut pending = PendingPair::new([[1; 6], [2; 6]]);
-        let left = (3, [1; 6], half(ControllerKind::JoyConLeft, Buttons::empty()));
-        let right = (0, [2; 6], half(ControllerKind::JoyConRight, Buttons::empty()));
+        let left = (
+            3,
+            [1; 6],
+            half(ControllerKind::JoyConLeft, Buttons::empty()),
+        );
+        let right = (
+            0,
+            [2; 6],
+            half(ControllerKind::JoyConRight, Buttons::empty()),
+        );
         let replacement = (0, [3; 6], right.2);
         let wrong_side = (0, right.1, left.2);
-        let offline = (0, right.1, ControllerState { connected: false, ..right.2 });
+        let offline = (
+            0,
+            right.1,
+            ControllerState {
+                connected: false,
+                ..right.2
+            },
+        );
         for other in [replacement, wrong_side, offline] {
-            assert_eq!(PendingPair::resume(&mut pending, [left, other].into_iter()), None);
+            assert_eq!(
+                PendingPair::resume(&mut pending, [left, other].into_iter()),
+                None
+            );
         }
-        assert_eq!(PendingPair::resume(&mut pending, [right, left].into_iter()), Some((3, 0)));
+        assert_eq!(
+            PendingPair::resume(&mut pending, [right, left].into_iter()),
+            Some((3, 0))
+        );
         assert!(PendingPair::new([[0; 6], [1; 6]]).is_none());
         assert!(PendingPair::new([[1; 6]; 2]).is_none());
     }
@@ -160,7 +184,10 @@ mod tests {
     fn single_play_while_disconnected_cancels_rejoin() {
         let mut pending = PendingPair::new([[1; 6], [2; 6]]);
         let left = half(ControllerKind::JoyConLeft, Buttons::SL | Buttons::SR);
-        assert_eq!(PendingPair::resume(&mut pending, [(1, [1; 6], left)].into_iter()), None);
+        assert_eq!(
+            PendingPair::resume(&mut pending, [(1, [1; 6], left)].into_iter()),
+            None
+        );
         assert!(pending.is_none());
     }
 
@@ -181,7 +208,10 @@ mod tests {
             assert!(!single_chord(half(kind, Buttons::SR)));
             let chord = half(kind, Buttons::SL | Buttons::SR);
             assert!(single_chord(chord));
-            assert!(!single_chord(ControllerState { connected: false, ..chord }));
+            assert!(!single_chord(ControllerState {
+                connected: false,
+                ..chord
+            }));
         }
     }
 
@@ -239,7 +269,13 @@ mod tests {
             None
         );
         assert_eq!(
-            join_chord([(4, half(JoyConLeft, Buttons::ZL)), (1, half(JoyConRight, Buttons::ZR))].into_iter()),
+            join_chord(
+                [
+                    (4, half(JoyConLeft, Buttons::ZL)),
+                    (1, half(JoyConRight, Buttons::ZR))
+                ]
+                .into_iter()
+            ),
             Some((4, 1))
         );
         let rail = half(JoyConLeft, Buttons::L | Buttons::SL | Buttons::SR);

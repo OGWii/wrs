@@ -916,14 +916,13 @@ unsafe fn unblock_queue(
                 (*current).state =
                     state_after_external_unblock((*current).state, (*current).suspend);
             }
-            if let Some(handle) = unsafe { lwp_handle_for_object(current) } {
-                if lwp::wake_thread_with_token(handle, delivered)
-                    && nominee.is_none()
-                    && matches!(dispatch, PriorityDispatch::Immediate)
-                    && unsafe { (*current).suspend == 0 }
-                {
-                    nominee = Some(handle);
-                }
+            if let Some(handle) = unsafe { lwp_handle_for_object(current) }
+                && lwp::wake_thread_with_token(handle, delivered)
+                && nominee.is_none()
+                && matches!(dispatch, PriorityDispatch::Immediate)
+                && unsafe { (*current).suspend == 0 }
+            {
+                nominee = Some(handle);
             }
             if !all {
                 break;

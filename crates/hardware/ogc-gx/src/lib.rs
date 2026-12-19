@@ -7651,10 +7651,7 @@ pub unsafe fn init_light_dist_attn(
     ref_brite: f32,
     mut dist_fn: u8,
 ) {
-    if ref_dist < 0.0
-        || ref_brite.partial_cmp(&0.0) == Some(core::cmp::Ordering::Less)
-        || ref_brite >= 1.0
-    {
+    if light_math::distance_attenuation_disabled(ref_dist, ref_brite) {
         dist_fn = GX_DA_OFF;
     }
 
@@ -7721,9 +7718,7 @@ pub unsafe fn init_light_attn_k(lit_obj: *mut GxLightObj, k0: f32, k1: f32, k2: 
 /// # Safety
 /// The caller must ensure `lit_obj` points to a valid GX light object.
 pub unsafe fn init_light_spot(lit_obj: *mut GxLightObj, cut_off: f32, mut spot_fn: u8) {
-    // C disables the mode only when the cutoff compares outside the bounds.
-    #[allow(clippy::manual_range_contains)]
-    if cut_off < 0.0 || cut_off > 90.0 {
+    if light_math::spot_disabled(cut_off) {
         spot_fn = GX_SP_OFF;
     }
 
@@ -8590,6 +8585,12 @@ mod tests {
         unsafe { init_light_dist_attn(&mut light, -1.0, 0.5, GX_DA_STEEP) };
         let snapshot = unsafe { light_obj_snapshot(&light) }.unwrap();
         assert_eq!(snapshot.attenuation_coeff, [1.0, 0.0, 0.0]);
+
+        unsafe { init_light_dist_attn(&mut light, 10.0, f32::NAN, GX_DA_GENTLE) };
+        let snapshot = unsafe { light_obj_snapshot(&light) }.unwrap();
+        assert_eq!(snapshot.attenuation_coeff[0], 1.0);
+        assert!(snapshot.attenuation_coeff[1].is_nan());
+        assert_eq!(snapshot.attenuation_coeff[2], 0.0);
 
         unsafe { init_light_spot(&mut light, 90.0, GX_SP_COS) };
         let snapshot = unsafe { light_obj_snapshot(&light) }.unwrap();

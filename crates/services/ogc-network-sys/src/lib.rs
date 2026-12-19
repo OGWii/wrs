@@ -47,10 +47,11 @@ pub const INVALID_SOCKET: u32 = !0;
 pub const SOCKET_ERROR: i32 = -1;
 
 mod startup_ip;
+mod startup_ip_core;
 pub use startup_ip::{HostIpState, HostIpTrace};
 #[cfg(test)]
-use startup_ip::retry_network_ip;
-use startup_ip::{startup_network_ip, startup_socket_result, startup_timeout_status};
+use startup_ip_core::retry_network_ip;
+use startup_ip_core::{startup_network_ip, startup_socket_result, startup_timeout_status};
 
 pub const SOCK_STREAM: u32 = 1;
 pub const SOCK_DGRAM: u32 = 2;
@@ -713,13 +714,13 @@ mod wii_backend {
         0
     }
 
-    fn startup_interface_ip(
-        ip_top: &FileDescriptor,
-        recovered_wc24: bool,
-    ) -> Result<i32, i32> {
+    fn startup_interface_ip(ip_top: &FileDescriptor, recovered_wc24: bool) -> Result<i32, i32> {
         // Like C, start the socket service once. The DHCP retry only polls
         // for the host ID, without restarting the socket service.
-        let mut trace = HostIpTrace { wc24_fallback: recovered_wc24, ..HostIpTrace::EMPTY };
+        let mut trace = HostIpTrace {
+            wc24_fallback: recovered_wc24,
+            ..HostIpTrace::EMPTY
+        };
         update_host_ip_trace(trace);
         let result = startup_network_ip(
             startup_timeout_status(),
@@ -727,7 +728,11 @@ mod wii_backend {
                 super::trace_net_init_stage(15);
                 run_cancellable_init_step(
                     || NET_INIT_ABORT.load(Ordering::Acquire),
-                    || startup_socket_result(ip_top.ioctl_result(IOCTL_SO_STARTUP, IoctlBuffers::empty())),
+                    || {
+                        startup_socket_result(
+                            ip_top.ioctl_result(IOCTL_SO_STARTUP, IoctlBuffers::empty()),
+                        )
+                    },
                     |_| {},
                 )
             },
@@ -876,12 +881,8 @@ mod wii_backend {
         }
         let closed = wc24.close();
         let aborted = NET_INIT_ABORT.load(Ordering::Acquire);
-        let recovered = super::wc24_startup::may_recover(
-            recover_wc24,
-            wc24_result,
-            closed.is_ok(),
-            aborted,
-        );
+        let recovered =
+            super::wc24_startup::may_recover(recover_wc24, wc24_result, closed.is_ok(), aborted);
         let result = super::ipc_cleanup::finish(wc24_result, closed);
         if aborted || (result < 0 && !recovered) {
             super::ipc_cleanup::after_failure(ip_top.close());
@@ -1032,11 +1033,7 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// All referenced objects must remain valid and unmoved until the
     /// asynchronous operation and its callback have completed.
-    pub unsafe fn net_init_async(
-        cb: Netcallback,
-        usrdata: *mut c_void,
-        recover_wc24: bool,
-    ) -> i32 {
+    pub unsafe fn net_init_async(cb: Netcallback, usrdata: *mut c_void, recover_wc24: bool) -> i32 {
         match begin_net_init() {
             Ok(NetInitStart::AlreadyInitialized) => return 0,
             Ok(NetInitStart::Started) => {}
@@ -1187,7 +1184,7 @@ mod wii_backend {
     }
 
     pub fn _net_convert_error(ios_retval: i32) -> i32 {
-        crate::socket_error::convert_ios_error(ios_retval)
+        crate::socket_errno::convert_ios_error(ios_retval)
     }
 
     #[cfg(not(gamecube))]
@@ -1364,7 +1361,7 @@ mod wii_backend {
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_bind(s: i32, name: *mut Sockaddr, namelen: SockLenT) -> i32 {
         if gc_raw_socket_service_closed() {
-            return -crate::socket_error::ENOTSOCK;
+            return -crate::socket_errno::ENOTSOCK;
         }
         let result = unsafe { lwip::bind(s, name.cast(), namelen) };
         // lwip's IOS transport returns SO_EADDRINUSE (3). No local bind
@@ -1383,13 +1380,13 @@ mod wii_backend {
         Some(if payload.is_null() || len <= 0 {
             -ogc_sysbase::error::EINVAL
         } else {
-            -crate::socket_error::ENOTSOCK
+            -crate::socket_errno::ENOTSOCK
         })
     }
 
     pub fn net_listen(s: i32, backlog: u32) -> i32 {
         if gc_raw_socket_service_closed() {
-            return -crate::socket_error::ENOTSOCK;
+            return -crate::socket_errno::ENOTSOCK;
         }
         lwip::listen(s, backlog as i32)
     }
@@ -1403,7 +1400,7 @@ mod wii_backend {
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_accept(s: i32, addr: *mut Sockaddr, addrlen: *mut SockLenT) -> i32 {
         if gc_raw_socket_service_closed() {
-            return -crate::socket_error::ENOTSOCK;
+            return -crate::socket_errno::ENOTSOCK;
         }
         #[cfg(not(gamecube))]
         if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
@@ -1420,7 +1417,7 @@ mod wii_backend {
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_connect(s: i32, addr: *mut Sockaddr, addrlen: SockLenT) -> i32 {
         if gc_raw_socket_service_closed() {
-            return -crate::socket_error::ENOTSOCK;
+            return -crate::socket_errno::ENOTSOCK;
         }
         unsafe { lwip::connect(s, addr.cast(), addrlen) }
     }
@@ -1536,7 +1533,7 @@ mod wii_backend {
         optlen: *mut SockLenT,
     ) -> i32 {
         if gc_raw_socket_service_closed() {
-            return -crate::socket_error::ENOTSOCK;
+            return -crate::socket_errno::ENOTSOCK;
         }
         #[cfg(not(gamecube))]
         if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
@@ -1568,7 +1565,7 @@ mod wii_backend {
         optlen: SockLenT,
     ) -> i32 {
         if gc_raw_socket_service_closed() {
-            return -crate::socket_error::ENOTSOCK;
+            return -crate::socket_errno::ENOTSOCK;
         }
         unsafe { lwip::set_socket_option(s, level as i32, optname as i32, optval, optlen) }
     }
@@ -1597,7 +1594,7 @@ mod wii_backend {
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_ioctl(s: i32, cmd: u32, argp: *mut c_void) -> i32 {
         if cfg!(gamecube) && NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
-            return -crate::socket_error::ENOTSOCK;
+            return -crate::socket_errno::ENOTSOCK;
         }
         let result = unsafe { lwip::ioctl(s, cmd as i64, argp) };
         if result >= 0
@@ -1631,7 +1628,7 @@ mod wii_backend {
     pub fn net_close(s: i32) -> i32 {
         if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
             return if cfg!(gamecube) {
-                -crate::socket_error::ENOTSOCK
+                -crate::socket_errno::ENOTSOCK
             } else {
                 -ENXIO
             };
@@ -2107,7 +2104,11 @@ pub unsafe fn net_init_async(cb: Netcallback, usrdata: *mut c_void) -> i32 {
 pub fn net_init_async_with_wc24_recovery() -> i32 {
     // SAFETY: no callback or caller data to retain.
     unsafe {
-        powerpc_return!(wii_backend::net_init_async(None, core::ptr::null_mut(), true));
+        powerpc_return!(wii_backend::net_init_async(
+            None,
+            core::ptr::null_mut(),
+            true
+        ));
     }
     runtime_unreachable()
 }
@@ -2797,4 +2798,5 @@ mod tests {
     }
 }
 
+mod socket_errno;
 mod socket_error;

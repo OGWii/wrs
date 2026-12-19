@@ -15,4 +15,8 @@ ogc-sys = { path = "../../crates/abi/ogc-sys" }
 
 wpad-sys = { path = "../../crates/services/wpad-sys", features = ["dolphin-probe-hooks"] }
 
+# This option is set by the external SI candidate comparison build.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(si_candidate_reservations)'] }
+
 [workspace]

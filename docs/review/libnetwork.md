@@ -579,3 +579,16 @@ delegation, GameCube compatibility behavior, existing option readback
 and typed/owned missing-handle API remain separate. This does not qualify
 active transport, native GameCube socket initialization or the distinct
 cold lifecycle status value.
+
+## 2026-12-19: Standalone startup IP policy in Dolphin
+
+The [standalone probe](../../probes/startup-ip-ram/src/main.rs) ran the shared
+startup policy on Wii PowerPC in a private Dolphin NoGUI profile.
+DOL SHA-256:
+`9c9647b6fb74059d79b0236ea33933c251ea553486cb1024260b9d26e046a2c9`.
+The probe matched all 11 expected RAM words. The fixture checked one start,
+three queries and two waits, local and IOS timeouts of -116, an unchanged
+transport error of -76, and a zero-address timeout after 101 queries and
+100 waits. The linker scan found no guest service calls, and the
+emulator log recorded no guest service trace. This tests policy with a
+controlled input sequence, not live DHCP or IOS network service behavior.

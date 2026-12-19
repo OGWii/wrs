@@ -283,7 +283,7 @@ mod tests {
                 assert!(mirrored.abs_diff(count - mirrored) <= 1);
             }
         }
-        for symbol in [b'O', b'0', b'8'] {
+        for symbol in *b"O08" {
             assert_eq!(
                 Card {
                     symbol,

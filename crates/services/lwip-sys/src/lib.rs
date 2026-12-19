@@ -763,7 +763,9 @@ mod wii_backend {
 
             if type_ & SOCK_NONBLOCK != 0 {
                 let configured = configure_new_nonblocking_socket(
-                    ret, |socket| ios_set_nonblocking(socket, true), close,
+                    ret,
+                    |socket| ios_set_nonblocking(socket, true),
+                    close,
                 );
                 if configured < 0 {
                     return configured;
@@ -1132,8 +1134,7 @@ mod wii_backend {
             let block_len = (total_len - total).min(MAX_RECV_BLOCK);
             let block = &mut message[..block_len];
             block.fill(0);
-            let (received, address_length) =
-                ioctlv_recvfrom_block(block, &mut params, from_out);
+            let (received, address_length) = ioctlv_recvfrom_block(block, &mut params, from_out);
             if let Some(length) = address_length {
                 unsafe { *fromlen = length };
             }

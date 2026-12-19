@@ -249,42 +249,92 @@ mod tests {
     fn primary_stick_moves_every_supported_family_and_keeps_button_actions() {
         for (kind, source) in [
             (ControllerKind::GameCube, ControllerSource::GameCube(0)),
-            (ControllerKind::GameCube, ControllerSource::UsbGameCube { adapter_slot: 0, port: 0 }),
+            (
+                ControllerKind::GameCube,
+                ControllerSource::UsbGameCube {
+                    adapter_slot: 0,
+                    port: 0,
+                },
+            ),
             (ControllerKind::WiiRemote, ControllerSource::WiiBluetooth(0)),
-            (ControllerKind::WiiClassic, ControllerSource::WiiBluetooth(1)),
+            (
+                ControllerKind::WiiClassic,
+                ControllerSource::WiiBluetooth(1),
+            ),
             (ControllerKind::WiiUPro, ControllerSource::WiiBluetooth(2)),
-            (ControllerKind::JoyConLeft, ControllerSource::BluetoothHid(0)),
-            (ControllerKind::JoyConRight, ControllerSource::BluetoothHid(1)),
-            (ControllerKind::JoyConPair, ControllerSource::BluetoothHidPair(0, 1)),
+            (
+                ControllerKind::JoyConLeft,
+                ControllerSource::BluetoothHid(0),
+            ),
+            (
+                ControllerKind::JoyConRight,
+                ControllerSource::BluetoothHid(1),
+            ),
+            (
+                ControllerKind::JoyConPair,
+                ControllerSource::BluetoothHidPair(0, 1),
+            ),
             (ControllerKind::SwitchPro, ControllerSource::BluetoothHid(2)),
             (ControllerKind::XboxOne, ControllerSource::BluetoothHid(3)),
-            (ControllerKind::GenericBluetoothHid, ControllerSource::BluetoothHid(4)),
+            (
+                ControllerKind::GenericBluetoothHid,
+                ControllerSource::BluetoothHid(4),
+            ),
             (ControllerKind::GenericUsbHid, ControllerSource::UsbHid(0)),
         ] {
-            let id = ControllerId { source, generation: 1 };
+            let id = ControllerId {
+                source,
+                generation: 1,
+            };
             let mut mapper = DigitalStickMapper::<MAX_CONTROLLERS>::new();
             let mut project = |x: i16, action: Buttons| {
                 let mut snapshot = ControllerSnapshot::empty();
                 let axes = if kind == ControllerKind::JoyConRight {
-                    Axes { right_x: x, ..Axes::default() }
+                    Axes {
+                        right_x: x,
+                        ..Axes::default()
+                    }
                 } else {
-                    Axes { left_x: x, ..Axes::default() }
+                    Axes {
+                        left_x: x,
+                        ..Axes::default()
+                    }
                 };
                 snapshot.push(ControllerState {
-                    kind, source, axes, connected: true, buttons: action, buttons_down: action,
+                    kind,
+                    source,
+                    axes,
+                    connected: true,
+                    buttons: action,
+                    buttons_down: action,
                     ..ControllerState::empty()
                 });
                 project_wii_half_snapshot_with_identity(
-                    &snapshot, 1, HalfControllerProfile::new(Buttons::A, Buttons::B, Buttons::empty()),
-                    &mut mapper, |candidate| (candidate == source).then_some(id),
-                ).unwrap()
+                    &snapshot,
+                    1,
+                    HalfControllerProfile::new(Buttons::A, Buttons::B, Buttons::empty()),
+                    &mut mapper,
+                    |candidate| (candidate == source).then_some(id),
+                )
+                .unwrap()
             };
             assert!(!project(0, Buttons::empty()).held.contains(Buttons::RIGHT));
             let moved = project(16000, Buttons::A);
-            assert_eq!(moved.down & (Buttons::RIGHT | Buttons::A), Buttons::RIGHT | Buttons::A, "{kind:?} {source:?}");
-            assert_eq!(moved.held & (Buttons::RIGHT | Buttons::A), Buttons::RIGHT | Buttons::A, "{kind:?} {source:?}");
+            assert_eq!(
+                moved.down & (Buttons::RIGHT | Buttons::A),
+                Buttons::RIGHT | Buttons::A,
+                "{kind:?} {source:?}"
+            );
+            assert_eq!(
+                moved.held & (Buttons::RIGHT | Buttons::A),
+                Buttons::RIGHT | Buttons::A,
+                "{kind:?} {source:?}"
+            );
             assert_eq!(moved.source, Some(id), "{kind:?} {source:?}");
-            assert!(project(0, Buttons::empty()).up.contains(Buttons::RIGHT), "{kind:?} {source:?}");
+            assert!(
+                project(0, Buttons::empty()).up.contains(Buttons::RIGHT),
+                "{kind:?} {source:?}"
+            );
         }
     }
 

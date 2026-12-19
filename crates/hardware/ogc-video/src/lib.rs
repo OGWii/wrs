@@ -1059,7 +1059,8 @@ pub fn console_write_initialized(bytes: &[u8]) -> Result<usize, i32> {
     let _guard = ogc_sys::InterruptGuard::new();
     unsafe {
         if !CURRENT_CONSOLE_PTR.as_ref().is_some_and(|console| {
-            console.console_initialised && !console.destbuffer.is_null()
+            console.console_initialised
+                && !console.destbuffer.is_null()
                 && console.print_char.is_none()
         }) {
             return Err(-1);

@@ -204,7 +204,12 @@ fn sd_transfer_error(sector: u32, writing: bool, error: ogc_wiisd::TransferFailu
         ogc_wiisd::TransferFailure::WriteProtected => return ExfatError::ReadOnly,
         ogc_wiisd::TransferFailure::Command { command, status } => (Some(command), status),
     };
-    ExfatError::SdSector { sector, writing, command, status }
+    ExfatError::SdSector {
+        sector,
+        writing,
+        command,
+        status,
+    }
 }
 
 // All callers own the started front SD interface under MOUNT.
@@ -342,11 +347,12 @@ fn mount_sd_with_policy(
 
     let disc = &ogc_wiisd::WII_SD_INTERFACE;
     // SAFETY: MOUNT serializes SD access. No FAT mount owns the transport.
-    let started_device = unsafe { ogc_wiisd::startup_with_card() }.map_err(|error| match error {
-        ogc_wiisd::StartupError::Unavailable => Error::DeviceUnavailable,
-        ogc_wiisd::StartupError::CardStatus(status) => Error::CardStatus(status),
-        ogc_wiisd::StartupError::Shutdown => Error::Io,
-    })?;
+    let started_device =
+        unsafe { ogc_wiisd::startup_with_card() }.map_err(|error| match error {
+            ogc_wiisd::StartupError::Unavailable => Error::DeviceUnavailable,
+            ogc_wiisd::StartupError::CardStatus(status) => Error::CardStatus(status),
+            ogc_wiisd::StartupError::Shutdown => Error::Io,
+        })?;
 
     let capacity = ogc_wiisd::sector_count().or(verified_capacity);
     let mounted = if let Some(sectors) = capacity.filter(|_| read_only) {
@@ -374,7 +380,8 @@ fn mount_sd_with_policy(
                     require_sd_write_permission()?;
                     let count = capacity.ok_or(Error::InvalidGeometry)?;
                     Volume::mount_writable_with_io(
-                        count, 512,
+                        count,
+                        512,
                         |sector, out| {
                             let out = out.try_into().map_err(|_| ExfatError::Io)?;
                             // SAFETY: Wii SD is started and access is serialized by MOUNT.
@@ -387,7 +394,9 @@ fn mount_sd_with_policy(
                             unsafe { ogc_wiisd::write_sector_checked(sector, input) }
                                 .map_err(|error| sd_transfer_error(sector, true, error))
                         },
-                    ).map(Some).map_err(Error::Exfat)
+                    )
+                    .map(Some)
+                    .map_err(Error::Exfat)
                 }
             }
         })()
@@ -468,8 +477,14 @@ pub fn try_exfat_is_online() -> Option<bool> {
     if lwp::mutex_try_lock(mutex) != lwp::LWP_SUCCESSFUL {
         return None;
     }
-    let slot = LockGuard { lock: &MOUNT, mutex };
-    Some(slot.as_ref().is_some_and(|mount| mount.online && mount.registered))
+    let slot = LockGuard {
+        lock: &MOUNT,
+        mutex,
+    };
+    Some(
+        slot.as_ref()
+            .is_some_and(|mount| mount.online && mount.registered),
+    )
 }
 
 /// Cached state, without calling IOS on the UI thread.
@@ -548,7 +563,10 @@ pub fn remove_directory_tree(path: &str) -> Result<(), Error> {
     if mount.open_handles != 0 {
         return Err(Error::Busy);
     }
-    mount.volume.remove_directory_tree(path).map_err(Error::Exfat)
+    mount
+        .volume
+        .remove_directory_tree(path)
+        .map_err(Error::Exfat)
 }
 
 /// Open an exFAT file for reading.

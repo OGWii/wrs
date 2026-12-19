@@ -252,6 +252,7 @@ dependencies = [
  "ogc-ipc",
  "ogc-lwp-driver",
  "ogc-sys",
+ "ogc-sysbase",
 ]
 
 [[package]]
@@ -347,6 +348,8 @@ dependencies = [
  "ogc-stm",
  "ogc-sys",
  "ogc-sysbase",
+ "ogc-usbgecko",
+ "ogc-video",
  "ogc-video-sys",
  "ogc-wiilaunch",
  "wpad-sys",
@@ -365,6 +368,14 @@ dependencies = [
  "ogc-lwp-sys",
  "ogc-sys",
  "ogc-usb-events",
+]
+
+[[package]]
+name = "ogc-usbgecko"
+version = "0.1.0"
+dependencies = [
+ "ogc-exi",
+ "ogc-lwp-driver",
 ]
 
 [[package]]
@@ -387,6 +398,7 @@ dependencies = [
 name = "ogc-video"
 version = "0.1.0"
 dependencies = [
+ "ogc-sys",
  "ogc-video-sys",
 ]
 

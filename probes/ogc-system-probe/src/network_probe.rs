@@ -298,6 +298,19 @@ fn probe_dhcp_retry(logger: &mut ProbeLogger) {
         "DHCP starts sockets once and polls for an address",
         result == Ok(0xc0a8_0203u32 as i32) && (starts, queries, waits) == (1, 3, 2),
     );
+    let observed = startup_ip_probe::timeout_observation(core::hint::black_box(-76));
+    logger.record(
+        "DHCP preserves transport errors and times out after 101 zero replies",
+        observed
+            == [
+                (-116i32) as u32,
+                (-116i32) as u32,
+                (-76i32) as u32,
+                (-116i32) as u32,
+                101,
+                100,
+            ],
+    );
 }
 
 #[cfg(feature = "dolphin-automation")]
@@ -1383,7 +1396,9 @@ fn note_raw_option_failure<T: core::fmt::Debug>(
     // socket to record raw option support, not the wrapper socket's state.
     let raw = network::sys::net_socket(network::PF_INET, network::SOCK_STREAM, network::IPPROTO_IP);
     if raw < 0 {
-        logger.note(&alloc::format!("{label} raw diagnostic socket failed: {raw}"));
+        logger.note(&alloc::format!(
+            "{label} raw diagnostic socket failed: {raw}"
+        ));
         return;
     }
     let capacity = size_of::<T>() as u32;

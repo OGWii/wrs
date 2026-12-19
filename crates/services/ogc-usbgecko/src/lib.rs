@@ -456,8 +456,10 @@ fn select_bounded<T>(channel: i32, speed: i32, operation: impl FnOnce() -> Optio
 fn bounded_command(channel: i32, command: u16) -> Option<u16> {
     select_bounded(channel, exi::EXI_SPEED32MHZ, || {
         // SAFETY: this call is inside the owned lock and selected device scope.
-        unsafe { exi::immediate_word_bounded(channel, u32::from(command) << 16, 2, exi::EXI_READWRITE) }
-            .map(|word| (word >> 16) as u16)
+        unsafe {
+            exi::immediate_word_bounded(channel, u32::from(command) << 16, 2, exi::EXI_READWRITE)
+        }
+        .map(|word| (word >> 16) as u16)
     })
 }
 

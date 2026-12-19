@@ -19,7 +19,10 @@ pub enum TransferFailure {
     Rejected(i32),
     /// The front SD reader reports write protection.
     WriteProtected,
-    Command { command: u32, status: i32 },
+    Command {
+        command: u32,
+        status: i32,
+    },
 }
 
 impl TransferFailure {
@@ -394,7 +397,10 @@ mod imp {
         };
 
         if rc < 0 {
-            return Err(TransferFailure::Command { command: cmd, status: rc });
+            return Err(TransferFailure::Command {
+                command: cmd,
+                status: rc,
+            });
         }
         if let Some(reply) = reply
             && reply.len() <= core::mem::size_of::<SdioResponse>()
@@ -1027,8 +1033,8 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::{
-            FD, SDIO_RETRY_DELAY_TICKS, SDIO_STATUS_CARD_INSERTED, deinitialize, delay_10ms,
-            TransferFailure, finish_transfer, status_has_card, transfer_request_valid,
+            FD, SDIO_RETRY_DELAY_TICKS, SDIO_STATUS_CARD_INSERTED, TransferFailure, deinitialize,
+            delay_10ms, finish_transfer, status_has_card, transfer_request_valid,
         };
         use ogc_core::powerpc::read_timebase;
 
@@ -1041,7 +1047,10 @@ mod imp {
         #[test]
         fn transfer_result_uses_the_command_result_only() {
             assert_eq!(finish_transfer(Ok(0), -1), Ok(0));
-            let failed = Err(TransferFailure::Command { command: 25, status: -123 });
+            let failed = Err(TransferFailure::Command {
+                command: 25,
+                status: -123,
+            });
             assert_eq!(finish_transfer(failed, 0), failed);
             assert_eq!(finish_transfer(failed, -1), failed);
         }

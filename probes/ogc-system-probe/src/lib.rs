@@ -22,8 +22,6 @@ mod aesnd_stream_probe;
 pub mod aram_probe;
 #[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
 pub mod arena_probe;
-#[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
-pub mod mii_probe;
 #[cfg(target_arch = "powerpc")]
 mod ax88772_probe;
 #[cfg(target_arch = "powerpc")]
@@ -55,8 +53,6 @@ pub mod font_probe;
 pub mod general_probe;
 #[cfg(target_arch = "powerpc")]
 mod hid_descriptor_probe;
-#[cfg(target_arch = "powerpc")]
-mod loader_formats_probe;
 #[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
 pub mod hid_probe;
 #[cfg(target_arch = "powerpc")]
@@ -67,6 +63,10 @@ pub mod ipc_async_probe;
 mod iso_tail_fixture;
 #[cfg(target_arch = "powerpc")]
 pub mod keyboard_probe;
+#[cfg(target_arch = "powerpc")]
+mod loader_formats_probe;
+#[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
+pub mod mii_probe;
 #[cfg(target_arch = "powerpc")]
 mod modplay_probe;
 #[cfg(target_arch = "powerpc")]
@@ -101,9 +101,9 @@ mod usbstorage_transport_probe;
 pub mod video_probe;
 #[cfg(target_arch = "powerpc")]
 mod wd_probe;
-#[cfg(target_arch = "powerpc")]
+#[cfg(all(target_arch = "powerpc", not(gamecube)))]
 pub mod wifi_discovery;
-#[cfg(target_arch = "powerpc")]
+#[cfg(all(target_arch = "powerpc", not(gamecube)))]
 mod wifi_report;
 #[cfg(target_arch = "powerpc")]
 pub mod wii_remote_stability_probe;

@@ -89,14 +89,22 @@ mod tests {
     fn shutdown_keeps_failed_ios_close_pending_for_handoff() {
         for status in [-37, 0] {
             let state = Arc::new(TransferState::new());
-            let mut request = Some(TransferRequest { state: state.clone() });
+            let mut request = Some(TransferRequest {
+                state: state.clone(),
+            });
             assert_eq!(poll_close(&mut request, TransferRequest::raw_result), None);
             assert!(request.is_some());
             state.complete(status);
-            assert_eq!(poll_close(&mut request, TransferRequest::raw_result), Some(status));
+            assert_eq!(
+                poll_close(&mut request, TransferRequest::raw_result),
+                Some(status)
+            );
             assert_eq!(request.is_none(), status >= 0);
             if status < 0 {
-                assert_eq!(poll_close(&mut request, TransferRequest::raw_result), Some(-37));
+                assert_eq!(
+                    poll_close(&mut request, TransferRequest::raw_result),
+                    Some(-37)
+                );
                 assert!(request.is_some());
             }
         }

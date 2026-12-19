@@ -1,13 +1,13 @@
 use crate::ControllerKind;
 use ogc_bt_sync as bt;
 
-pub use ogc_controller_protocol::reports::{
-    MappedControllerReport, SwitchReportError, map_bluetooth_hid_report,
-    map_pokken_hid_report, map_switch_hid_report_calibrated,
-};
 pub(crate) use ogc_controller_protocol::reports::map_hat;
 #[cfg(any(test, target_arch = "powerpc"))]
 pub(crate) use ogc_controller_protocol::reports::normalize_calibrated_axis;
+pub use ogc_controller_protocol::reports::{
+    MappedControllerReport, SwitchReportError, map_bluetooth_hid_report, map_pokken_hid_report,
+    map_switch_hid_report_calibrated,
+};
 #[cfg(target_arch = "powerpc")]
 pub(crate) use ogc_controller_protocol::reports::{map_if_u16, map_if_u32, normalize_i8};
 
@@ -314,25 +314,34 @@ mod tests {
     #[test]
     fn matching_shoulders_or_triggers_join_but_mixed_reports_do_not() {
         let sample = |kind, left, right| {
-            let report = [0x30, 0, 0, right, 0, left, 0x00, 0x05, 0xa0, 0x00, 0x03, 0x90];
-            let decoded = map_switch_hid_report_calibrated(
-                kind, &report, asymmetric_switch_calibration(),
-            ).unwrap();
+            let report = [
+                0x30, 0, 0, right, 0, left, 0x00, 0x05, 0xa0, 0x00, 0x03, 0x90,
+            ];
+            let decoded =
+                map_switch_hid_report_calibrated(kind, &report, asymmetric_switch_calibration())
+                    .unwrap();
             crate::ControllerState {
-                connected: true, kind, buttons: decoded.buttons, axes: decoded.axes,
+                connected: true,
+                kind,
+                buttons: decoded.buttons,
+                axes: decoded.axes,
                 ..crate::ControllerState::empty()
             }
         };
         let left = ControllerKind::JoyConLeft;
         let right = ControllerKind::JoyConRight;
-        assert_eq!(crate::joycon::join_chord([
-            (2, sample(left, 0x40, 0)),
-            (3, sample(right, 0, 0x40)),
-        ].into_iter()), Some((2, 3)));
-        assert_eq!(crate::joycon::join_chord([
-            (2, sample(left, 0x80, 0)),
-            (3, sample(right, 0, 0x40)),
-        ].into_iter()), None);
+        assert_eq!(
+            crate::joycon::join_chord(
+                [(2, sample(left, 0x40, 0)), (3, sample(right, 0, 0x40)),].into_iter()
+            ),
+            Some((2, 3))
+        );
+        assert_eq!(
+            crate::joycon::join_chord(
+                [(2, sample(left, 0x80, 0)), (3, sample(right, 0, 0x40)),].into_iter()
+            ),
+            None
+        );
     }
 
     #[test]

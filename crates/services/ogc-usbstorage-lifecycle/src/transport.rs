@@ -92,7 +92,11 @@ pub fn inquiry_device_type(timeout: i32, mut attempt: impl FnMut(&mut [u8; 36]) 
     }
     response.fill(0);
     let second = attempt(&mut response);
-    if second >= 0 { i32::from(response[0] & 0x1f) } else { second }
+    if second >= 0 {
+        i32::from(response[0] & 0x1f)
+    } else {
+        second
+    }
 }
 
 /// Prepare a logical unit before Read Capacity.
@@ -299,7 +303,11 @@ mod tests {
         let mut calls = Vec::new();
         let result = reset_until_timeout(TIMEOUT, |step| {
             calls.push(step);
-            if step == BotResetStep::ClassReset { TIMEOUT } else { 0 }
+            if step == BotResetStep::ClassReset {
+                TIMEOUT
+            } else {
+                0
+            }
         });
         assert_eq!(result, TIMEOUT);
         assert_eq!(calls, [BotResetStep::ClassReset]);
@@ -310,21 +318,40 @@ mod tests {
         let vendor = 0x8001_2233u32 as i32;
         let mut handle = vendor;
         assert_eq!(
-            close_storage_transport(&mut handle, |id| { assert_eq!(id, vendor); -17 },
-                |_| panic!("vendor token is not an IOS FD")),
+            close_storage_transport(
+                &mut handle,
+                |id| {
+                    assert_eq!(id, vendor);
+                    -17
+                },
+                |_| panic!("vendor token is not an IOS FD")
+            ),
             -17,
         );
         assert_eq!(handle, vendor);
         assert_eq!(
-            close_storage_transport(&mut handle, |id| { assert_eq!(id, vendor); 0 },
-                |_| panic!("vendor token is not an IOS FD")),
+            close_storage_transport(
+                &mut handle,
+                |id| {
+                    assert_eq!(id, vendor);
+                    0
+                },
+                |_| panic!("vendor token is not an IOS FD")
+            ),
             0,
         );
         assert_eq!(handle, CLOSED_USB_HANDLE);
         handle = 8;
         assert_eq!(
-            close_storage_transport(&mut handle, |_| panic!("legacy handle is an IOS FD"),
-                |fd| { assert_eq!(*fd, 8); *fd = CLOSED_USB_HANDLE; 0 }),
+            close_storage_transport(
+                &mut handle,
+                |_| panic!("legacy handle is an IOS FD"),
+                |fd| {
+                    assert_eq!(*fd, 8);
+                    *fd = CLOSED_USB_HANDLE;
+                    0
+                }
+            ),
             0,
         );
         assert_eq!(handle, CLOSED_USB_HANDLE);
@@ -371,18 +398,24 @@ mod tests {
     fn inquiry_stops_on_timeout_but_retries_an_ordinary_error() {
         const TIMEOUT: i32 = -10008;
         let mut calls = 0;
-        assert_eq!(inquiry_device_type(TIMEOUT, |_| {
-            calls += 1;
+        assert_eq!(
+            inquiry_device_type(TIMEOUT, |_| {
+                calls += 1;
+                TIMEOUT
+            }),
             TIMEOUT
-        }), TIMEOUT);
+        );
         assert_eq!(calls, 1);
         calls = 0;
-        assert_eq!(inquiry_device_type(TIMEOUT, |response| {
-            calls += 1;
-            assert_eq!(response[0], 0);
-            response[0] = 0xe5;
-            if calls == 1 { -5 } else { 0 }
-        }), 5);
+        assert_eq!(
+            inquiry_device_type(TIMEOUT, |response| {
+                calls += 1;
+                assert_eq!(response[0], 0);
+                response[0] = 0xe5;
+                if calls == 1 { -5 } else { 0 }
+            }),
+            5
+        );
         assert_eq!(calls, 2);
     }
 

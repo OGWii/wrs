@@ -69,6 +69,7 @@ def prepare(root, toolchain):
     shared_sources = {
         "crates/services/ogc-std-runtime/src/fs_abi.rs": "std/src/sys/wii_fs_abi.rs",
         "crates/core/ogc-sysbase/src/error.rs": "std/src/sys/io/error/newlib.rs",
+        "crates/services/ogc-network-sys/src/socket_errno.rs": "std/src/sys/net/connection/wii_errno.rs",
         "crates/services/ogc-network-sys/src/socket_error.rs": "std/src/sys/net/connection/wii_error.rs",
         "crates/services/ogc-network-sys/src/socket_abi.rs": "std/src/sys/wii_net_abi.rs",
     }

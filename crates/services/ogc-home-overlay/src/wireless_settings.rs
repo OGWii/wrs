@@ -37,10 +37,7 @@ impl Family {
             }
             Self::Generic => {
                 matches!(player.id.source, ControllerSource::BluetoothHid(_))
-                    && matches!(
-                        player.kind,
-                        ControllerKind::GenericBluetoothHid
-                    )
+                    && matches!(player.kind, ControllerKind::GenericBluetoothHid)
             }
         }
     }
@@ -105,7 +102,16 @@ const WII: [Row; 7] = [
 ];
 const WII_SIDEWAYS: [Row; 8] = {
     let [idle, rumble, connect, disconnect, reconnect, test, back] = WII;
-    [idle, rumble, Row::Sideways, connect, disconnect, reconnect, test, back]
+    [
+        idle,
+        rumble,
+        Row::Sideways,
+        connect,
+        disconnect,
+        reconnect,
+        test,
+        back,
+    ]
 };
 const JOYCON: &[Row] = &[
     Row::Idle,
@@ -226,39 +232,64 @@ mod tests {
     #[test]
     fn sideways_requires_an_opted_in_wii_menu_and_a_confirm_edge() {
         let mut menu = Menu::default();
-        assert!(menu.rows_with_sideways(true).iter().all(|row| *row != Row::Sideways));
-        assert_eq!(menu.update_with_sideways([Key::Confirm], None, false, true), Event::None);
+        assert!(
+            menu.rows_with_sideways(true)
+                .iter()
+                .all(|row| *row != Row::Sideways)
+        );
+        assert_eq!(
+            menu.update_with_sideways([Key::Confirm], None, false, true),
+            Event::None
+        );
         assert_eq!(menu.family, Some(Family::WiiRemote));
         assert!(!menu.rows().contains(&Row::Sideways));
         let rows = menu.rows_with_sideways(true);
         let index = rows.iter().position(|row| *row == Row::Sideways).unwrap();
         assert_eq!(rows[index - 1], Row::Rumble);
         for _ in 0..index {
-            assert_eq!(menu.update_with_sideways([Key::Down], None, false, true), Event::None);
+            assert_eq!(
+                menu.update_with_sideways([Key::Down], None, false, true),
+                Event::None
+            );
         }
         assert_eq!(menu.focus, index);
         for key in [Key::Left, Key::Right] {
-            assert_eq!(menu.update_with_sideways([key], None, false, true), Event::None);
+            assert_eq!(
+                menu.update_with_sideways([key], None, false, true),
+                Event::None
+            );
         }
         assert_eq!(menu.update_with_sideways([], None, true, true), Event::None);
-        assert_eq!(menu.update_with_sideways([], Some(usize::MAX), true, true), Event::None);
+        assert_eq!(
+            menu.update_with_sideways([], Some(usize::MAX), true, true),
+            Event::None
+        );
         assert_eq!(
             menu.update_with_sideways([Key::Confirm], None, false, true),
             Event::Use(Row::Sideways, true)
         );
-        assert_eq!(menu.update_with_sideways([], None, false, true), Event::None);
+        assert_eq!(
+            menu.update_with_sideways([], None, false, true),
+            Event::None
+        );
         assert_eq!(
             menu.update_with_sideways([], Some(index), true, true),
             Event::Use(Row::Sideways, true)
         );
-        assert_eq!(menu.update_with_sideways([Key::Home], None, false, true), Event::Close);
+        assert_eq!(
+            menu.update_with_sideways([Key::Home], None, false, true),
+            Event::Close
+        );
         assert_eq!(
             menu.update_with_sideways([Key::Back], None, false, true),
             Event::None
         );
         assert!(!menu.rows_with_sideways(true).contains(&Row::Sideways));
         for family in [Family::JoyCon, Family::Xbox, Family::Generic] {
-            let menu = Menu { family: Some(family), focus: 0 };
+            let menu = Menu {
+                family: Some(family),
+                focus: 0,
+            };
             assert_eq!(menu.rows_with_sideways(true), menu.rows());
             assert!(!menu.rows_with_sideways(true).contains(&Row::Sideways));
         }
@@ -269,8 +300,14 @@ mod tests {
         let mut menu = Menu::default();
         assert_eq!(menu.update([], Some(1), true), Event::None);
         assert_eq!(menu.family, Some(Family::JoyCon));
-        assert_eq!(menu.update([Key::Left], None, false), Event::Use(Row::Idle, false));
-        assert_eq!(menu.update([Key::Right], None, false), Event::Use(Row::Idle, true));
+        assert_eq!(
+            menu.update([Key::Left], None, false),
+            Event::Use(Row::Idle, false)
+        );
+        assert_eq!(
+            menu.update([Key::Right], None, false),
+            Event::Use(Row::Idle, true)
+        );
     }
 
     #[test]

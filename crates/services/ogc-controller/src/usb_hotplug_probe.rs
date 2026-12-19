@@ -31,8 +31,11 @@ fn sample(manager: &mut ControllerManager, entries: &[usb::UsbDeviceEntry]) {
 }
 
 fn open(manager: &mut ControllerManager, token: u32, buttons: Buttons) -> Result<(), &'static str> {
-    let Some(UsbHotplugJob(UsbHotplugOperation::Open { slot, entry, .. })) =
-        manager.take_usb_hotplug_job()
+    let Some(UsbHotplugJob {
+        slot,
+        open: Some(UsbHotplugOpen { entry, .. }),
+        ..
+    }) = manager.take_usb_hotplug_job()
     else {
         return Err("no open job for eligible snapshot");
     };
@@ -51,12 +54,14 @@ fn open(manager: &mut ControllerManager, token: u32, buttons: Buttons) -> Result
     device.state.buttons = buttons;
     // Test fixture owns the only outstanding job; no IOS operation ran.
     unsafe {
-        manager.finish_usb_hotplug_job(UsbHotplugCompletion(UsbHotplugResult::Open {
+        manager.finish_usb_hotplug_job(UsbHotplugCompletion::opened(
             slot,
-            entry,
-            device,
-            error: None,
-        }))
+            UsbHotplugOpened {
+                entry,
+                device,
+                error: None,
+            },
+        ))
     };
     Ok(())
 }
@@ -137,10 +142,13 @@ pub fn run_usb_hotplug_probe(
     )?;
     report.release();
 
-    let Some(UsbHotplugJob(UsbHotplugOperation::Close { slot: 0, .. })) =
-        manager.take_usb_hotplug_job()
+    let Some(UsbHotplugJob {
+        slot: 0,
+        open: None,
+        close_fd: 40,
+    }) = manager.take_usb_hotplug_job()
     else {
-        return Err("no close job after old report retired");
+        return Err("no close job for the old handle after report retirement");
     };
     need(
         manager.take_usb_hotplug_job().is_none(),
@@ -148,12 +156,23 @@ pub fn run_usb_hotplug_probe(
     )?;
     frame(WaitingForClose, &snapshot(&mut manager))?;
     // This is the completion of the fabricated close, not an IOS request.
-    unsafe {
-        manager.finish_usb_hotplug_job(UsbHotplugCompletion(UsbHotplugResult::Close {
-            slot: 0,
-            code: usb::USB_OK,
-        }))
+    unsafe { manager.finish_usb_hotplug_job(UsbHotplugCompletion::closed(0, usb::USB_FAILED)) };
+    need(
+        manager.usb.devices[0].fd == 40
+            && manager.usb.errors[0]
+                .as_ref()
+                .is_some_and(|error| error.cleanup_code == Some(usb::USB_FAILED)),
+        "failed close lost the old handle or cleanup error",
+    )?;
+    let Some(UsbHotplugJob {
+        slot: 0,
+        open: None,
+        close_fd: 40,
+    }) = manager.take_usb_hotplug_job()
+    else {
+        return Err("failed close did not retry the old handle");
     };
+    unsafe { manager.finish_usb_hotplug_job(UsbHotplugCompletion::closed(0, usb::USB_OK)) };
 
     open(&mut manager, 2, Buttons::DOWN)?;
     let replug = snapshot(&mut manager);
@@ -179,8 +198,11 @@ pub fn run_usb_hotplug_probe(
         ..DEVICE
     };
     sample(&mut fair, &[DEVICE, other]);
-    let Some(UsbHotplugJob(UsbHotplugOperation::Open { slot, entry, .. })) =
-        fair.take_usb_hotplug_job()
+    let Some(UsbHotplugJob {
+        slot,
+        open: Some(UsbHotplugOpen { entry, .. }),
+        ..
+    }) = fair.take_usb_hotplug_job()
     else {
         return Err("missing first fairness job");
     };
@@ -190,16 +212,18 @@ pub fn run_usb_hotplug_probe(
     )?;
     sample(&mut fair, &[DEVICE, other]);
     unsafe {
-        fair.finish_usb_hotplug_job(UsbHotplugCompletion(UsbHotplugResult::Open {
+        fair.finish_usb_hotplug_job(UsbHotplugCompletion::opened(
             slot,
-            entry,
-            device: UsbControllerDevice::empty(slot),
-            error: Some(usb_error(
-                slot,
-                "synthetic open",
-                InputFailure::UnsupportedReport,
-            )),
-        }))
+            UsbHotplugOpened {
+                entry,
+                device: UsbControllerDevice::empty(slot),
+                error: Some(usb_error(
+                    slot,
+                    "synthetic open",
+                    InputFailure::UnsupportedReport,
+                )),
+            },
+        ))
     };
     open(&mut fair, other.token, Buttons::empty())
 }

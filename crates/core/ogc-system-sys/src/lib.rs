@@ -5,12 +5,12 @@ mod clock;
 mod dev;
 #[cfg(ogc_dev)]
 mod dev_protocol;
-mod rtc;
-mod startup_plan;
 #[cfg(any(test, target_arch = "powerpc"))]
 mod font_extent;
 #[cfg(any(test, all(target_arch = "powerpc", not(gamecube))))]
 mod mem2_layout;
+mod rtc;
+mod startup_plan;
 pub use clock::{ClockError, ClockSnapshot, RtcStage};
 #[cfg(ogc_dev)]
 pub use dev::capture as capture_dev_report;
@@ -204,7 +204,9 @@ static SYS_POWER_DISPATCH_CALLED: AtomicBool = AtomicBool::new(false);
 static SYS_POWER_DISPATCH_RESULT: AtomicBool = AtomicBool::new(false);
 static SYS_ARENA1_LO: AtomicUsize = AtomicUsize::new(0);
 static SYS_ARENA1_HI: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(gamecube))]
 static SYS_ARENA2_LO: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(gamecube))]
 static SYS_ARENA2_HI: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_arch = "powerpc")]
 static SYS_LWP_WORKSPACE: ArenaAllocator = ArenaAllocator::new();

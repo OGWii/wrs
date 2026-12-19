@@ -32,7 +32,13 @@ pub extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
     let zero_mask = unsafe { pad::pad_read(initialized.0.as_mut_ptr().cast()) };
     let mut expected = [0u8; 12];
     expected[core::mem::offset_of!(pad::PadStatus, err)] = pad::PAD_ERR_NO_CONTROLLER as i8 as u8;
-    let cold_bytes = zero_mask == 0 && initialized.0.chunks_exact(12).all(|slot| slot == expected);
+    let cold_bytes = zero_mask == 0
+        && initialized
+            .0
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .all(|slot| slot == &expected);
 
     let projected = pad::pad_diagnostic_output_projection();
     let fields_and_padding = projected & 1 != 0;

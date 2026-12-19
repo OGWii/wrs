@@ -47,6 +47,9 @@ static MATCHED_BUFFERS: AtomicU32 = AtomicU32::new(0);
 static REPLACED_BUFFERS: AtomicU32 = AtomicU32::new(0);
 static SILENT_BUFFERS: AtomicU32 = AtomicU32::new(0);
 static RUNNING_CALLS: AtomicU32 = AtomicU32::new(0);
+static STALE_DSP_METRICS: AtomicU32 = AtomicU32::new(0);
+static AUDIO_CALLBACK_DSP_TIME: AtomicU32 = AtomicU32::new(0);
+static RUNNING_AFTER_MEASURED_AUDIO: AtomicU32 = AtomicU32::new(0);
 static STREAM_CALLS: AtomicU32 = AtomicU32::new(0);
 static INVALID_BUFFER: AtomicU32 = AtomicU32::new(0);
 static OUTPUT_EVIDENCE: crate::aesnd_output_evidence::OutputEvidence =
@@ -54,6 +57,7 @@ static OUTPUT_EVIDENCE: crate::aesnd_output_evidence::OutputEvidence =
 
 unsafe extern "C" fn audio(ptr: *mut c_void, len: u32, _arg: *mut c_void) {
     AUDIO_CALLS.fetch_add(1, Ordering::Relaxed);
+    AUDIO_CALLBACK_DSP_TIME.store(snd::get_dsp_process_time(), Ordering::Relaxed);
     if ptr.is_null() || len != 384 {
         INVALID_BUFFER.fetch_add(1, Ordering::Relaxed);
         return;
@@ -81,6 +85,12 @@ unsafe extern "C" fn audio(ptr: *mut c_void, len: u32, _arg: *mut c_void) {
 unsafe extern "C" fn voice(pb: *mut snd::Aesndpb, event: u32, _arg: *mut c_void) {
     if event == snd::VOICE_STATE_RUNNING {
         RUNNING_CALLS.fetch_add(1, Ordering::Relaxed);
+        if AUDIO_CALLBACK_DSP_TIME.load(Ordering::Relaxed) != 0 {
+            RUNNING_AFTER_MEASURED_AUDIO.fetch_add(1, Ordering::Relaxed);
+        }
+        if snd::get_dsp_process_time() != 0 || snd::get_dsp_process_usage() != 0.0 {
+            STALE_DSP_METRICS.fetch_add(1, Ordering::Relaxed);
+        }
         // C callbacks receive the command pointer. These setters must accept it.
         snd::set_voice_volume(pb, 0x80, 0x40);
     }
@@ -100,6 +110,9 @@ pub fn run(logger: &mut ProbeLogger) {
         AUDIO_CALLS.store(0, Ordering::Release);
         MATCHED_BUFFERS.store(0, Ordering::Release);
         RUNNING_CALLS.store(0, Ordering::Release);
+        STALE_DSP_METRICS.store(0, Ordering::Release);
+        AUDIO_CALLBACK_DSP_TIME.store(0, Ordering::Release);
+        RUNNING_AFTER_MEASURED_AUDIO.store(0, Ordering::Release);
         INVALID_BUFFER.store(0, Ordering::Release);
         logger.report_step(&alloc::format!("AESND native pass {pass}: initialize DSP"));
         snd::init();
@@ -162,6 +175,11 @@ pub fn run(logger: &mut ProbeLogger) {
         logger.record(
             "pause preserves completed DSP metric",
             time > 0 && snd::get_dsp_process_time() == time,
+        );
+        logger.record(
+            "DSP metrics clear between the audio and first voice callbacks",
+            RUNNING_AFTER_MEASURED_AUDIO.load(Ordering::Acquire) > 0
+                && STALE_DSP_METRICS.load(Ordering::Acquire) == 0,
         );
         logger.record(
             "DSP usage reports the completed interval",
@@ -430,12 +448,19 @@ fn probe_process_cycle(logger: &mut ProbeLogger) {
         && !cycle.begin(101)
         && !cycle.complete(200);
     cycle.request_output();
+    let (expected_time, expected_usage) = if cfg!(gamecube) {
+        (1_500, 75.0)
+    } else {
+        (1_000, 50.0)
+    };
     let completed = cycle.output_requested()
         && cycle.complete(60_850)
         && cycle.is_ready()
         && !cycle.is_active()
         && !cycle.output_requested()
         && cycle.microseconds(60_750_000) == 1_000
+        && cycle.process_time() == expected_time
+        && cycle.process_usage() == expected_usage
         && !cycle.complete(70_000);
     cycle.task_done();
     let stopped =

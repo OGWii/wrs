@@ -160,7 +160,9 @@ impl SwitchSetupStep {
             Self::ReportMode => SWITCH_SUBCMD_SET_REPORT_MODE,
             Self::UserCalibration | Self::FactoryCalibration => SWITCH_SUBCMD_SPI_FLASH_READ,
             #[cfg(feature = "joycon-record-readback-probe")]
-            Self::PairingRecordHeader(_) | Self::PairingRecordKey(_) => SWITCH_SUBCMD_SPI_FLASH_READ,
+            Self::PairingRecordHeader(_) | Self::PairingRecordKey(_) => {
+                SWITCH_SUBCMD_SPI_FLASH_READ
+            }
         }
     }
 }
@@ -299,8 +301,8 @@ impl SwitchSetupEngine {
 
     #[cfg(feature = "joycon-record-readback-probe")]
     pub fn enable_pairing_record_readback(&mut self) {
-        self.inspect_pairing_record = self.needs_left && !self.needs_right
-            && self.legacy_joycon.is_some();
+        self.inspect_pairing_record =
+            self.needs_left && !self.needs_right && self.legacy_joycon.is_some();
     }
 
     #[cfg(feature = "joycon-record-readback-probe")]
@@ -310,7 +312,9 @@ impl SwitchSetupEngine {
 
     #[cfg(feature = "joycon-record-readback-probe")]
     pub fn pairing_record_read_pending(&self) -> bool {
-        self.step.and_then(SwitchSetupStep::pairing_record_request).is_some()
+        self.step
+            .and_then(SwitchSetupStep::pairing_record_request)
+            .is_some()
     }
 
     #[cfg(feature = "joycon-record-readback-probe")]
@@ -333,14 +337,22 @@ impl SwitchSetupEngine {
     ) -> Result<SwitchSetupProgress, SwitchSetupError> {
         use PairingRecordReadback as ResultKind;
         if !ack.ack {
-            return self.finish_pairing_record_read(ResultKind::Unavailable).map(SwitchSetupProgress::Send);
+            return self
+                .finish_pairing_record_read(ResultKind::Unavailable)
+                .map(SwitchSetupProgress::Send);
         }
         // Ignore an out-of-order successful read of a different range.
-        if ack.data.get(..4).is_some_and(|echo| echo != address.to_le_bytes()) {
+        if ack
+            .data
+            .get(..4)
+            .is_some_and(|echo| echo != address.to_le_bytes())
+        {
             return Ok(SwitchSetupProgress::Ignored);
         }
         let Some(data) = spi_read_data(ack.data, address, length) else {
-            return self.finish_pairing_record_read(ResultKind::InvalidLayout).map(SwitchSetupProgress::Send);
+            return self
+                .finish_pairing_record_read(ResultKind::InvalidLayout)
+                .map(SwitchSetupProgress::Send);
         };
         let result = match step {
             SwitchSetupStep::PairingRecordHeader(index) => {
@@ -352,11 +364,13 @@ impl SwitchSetupEngine {
                     ResultKind::InvalidLayout
                 } else if data[0] == 0x95 && data[4..10] == host {
                     self.retries = 0;
-                    return self.queue_step(SwitchSetupStep::PairingRecordKey(index))
+                    return self
+                        .queue_step(SwitchSetupStep::PairingRecordKey(index))
                         .map(SwitchSetupProgress::Send);
                 } else if index + 1 < MAX_PAIRING_RECORD_HEADERS {
                     self.retries = 0;
-                    return self.queue_step(SwitchSetupStep::PairingRecordHeader(index + 1))
+                    return self
+                        .queue_step(SwitchSetupStep::PairingRecordHeader(index + 1))
                         .map(SwitchSetupProgress::Send);
                 } else {
                     ResultKind::InspectionLimit
@@ -374,7 +388,8 @@ impl SwitchSetupEngine {
             }
             _ => return Err(SwitchSetupError::NotStarted),
         };
-        self.finish_pairing_record_read(result).map(SwitchSetupProgress::Send)
+        self.finish_pairing_record_read(result)
+            .map(SwitchSetupProgress::Send)
     }
 
     fn fallback_session_bond(&mut self) -> Result<SwitchOutputPacket, SwitchSetupError> {
@@ -493,7 +508,8 @@ impl SwitchSetupEngine {
                 SwitchSetupStep::BondCommit => {
                     #[cfg(feature = "joycon-record-readback-probe")]
                     if self.inspect_pairing_record {
-                        return self.queue_step(SwitchSetupStep::PairingRecordHeader(0))
+                        return self
+                            .queue_step(SwitchSetupStep::PairingRecordHeader(0))
                             .map(SwitchSetupProgress::Send);
                     }
                     self.queue_step(SwitchSetupStep::ReportMode)
@@ -703,7 +719,9 @@ impl SwitchSetupEngine {
             }
             #[cfg(feature = "joycon-record-readback-probe")]
             SwitchSetupStep::PairingRecordHeader(_) | SwitchSetupStep::PairingRecordKey(_) => {
-                let (address, length) = step.pairing_record_request().ok_or(SwitchSetupError::NotStarted)?;
+                let (address, length) = step
+                    .pairing_record_request()
+                    .ok_or(SwitchSetupError::NotStarted)?;
                 build_switch_spi_read_packet(self.packet_counter, address, length)
             }
             _ => build_switch_setup_packet(step, self.packet_counter),
@@ -1046,36 +1064,57 @@ mod tests {
         let mut setup = SwitchSetupEngine::new_legacy_joycon(true, [1, 2, 3, 4, 5, 6], [7; 6]);
         setup.enable_pairing_record_readback();
         setup.queue_step(SwitchSetupStep::BondKey).unwrap();
-        let reply = [2, 0xaa, 0xbb, 0x88, 0x99, 0xee, 0xff, 0xcc, 0xdd,
-            0x22, 0x33, 0x00, 0x11, 0x66, 0x77, 0x44, 0x55];
-        let expected_key = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-            0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
-        let SwitchSetupProgress::Send(commit) = setup.receive(&ack_report(1, &reply, true)).unwrap() else {
+        let reply = [
+            2, 0xaa, 0xbb, 0x88, 0x99, 0xee, 0xff, 0xcc, 0xdd, 0x22, 0x33, 0x00, 0x11, 0x66, 0x77,
+            0x44, 0x55,
+        ];
+        let expected_key = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
+        let SwitchSetupProgress::Send(commit) =
+            setup.receive(&ack_report(1, &reply, true)).unwrap()
+        else {
             panic!("key response must request commit");
         };
         assert_eq!(&commit.bytes()[10..], &[1, 3]);
-        let SwitchSetupProgress::Send(header) = setup.receive(&ack_report(1, &[3], true)).unwrap() else {
+        let SwitchSetupProgress::Send(header) = setup.receive(&ack_report(1, &[3], true)).unwrap()
+        else {
             panic!("commit must request a record header");
         };
         assert_eq!(&header.bytes()[10..], &[0x10, 0, 0x20, 0, 0, 10]);
         let other = [0x95, 0x22, 0, 0, 8, 8, 8, 8, 8, 8];
-        let SwitchSetupProgress::Send(header) = setup.receive(&spi_ack(0x10, 0x2000, &other)).unwrap() else {
+        let SwitchSetupProgress::Send(header) =
+            setup.receive(&spi_ack(0x10, 0x2000, &other)).unwrap()
+        else {
             panic!("foreign record must not expose its key");
         };
         assert_eq!(&header.bytes()[10..], &[0x10, 0x26, 0x20, 0, 0, 10]);
         let ours = [0x95, 0x22, 0, 0, 6, 5, 4, 3, 2, 1];
-        let SwitchSetupProgress::Send(key) = setup.receive(&spi_ack(0x10, 0x2026, &ours)).unwrap() else {
+        let SwitchSetupProgress::Send(key) = setup.receive(&spi_ack(0x10, 0x2026, &ours)).unwrap()
+        else {
             panic!("matched Wii header must request exactly its key");
         };
         assert_eq!(&key.bytes()[10..], &[0x10, 0x30, 0x20, 0, 0, 16]);
         let mut reversed = expected_key;
         reversed.reverse();
         let mut direct = setup;
-        direct.receive(&spi_ack(0x10, 0x2030, &expected_key)).unwrap();
-        assert_eq!(direct.pairing_record_readback(), Some(PairingRecordReadback::Match));
+        direct
+            .receive(&spi_ack(0x10, 0x2030, &expected_key))
+            .unwrap();
+        assert_eq!(
+            direct.pairing_record_readback(),
+            Some(PairingRecordReadback::Match)
+        );
         setup.receive(&spi_ack(0x10, 0x2030, &reversed)).unwrap();
-        assert_eq!(setup.pairing_record_readback(), Some(PairingRecordReadback::Reversed));
-        assert_eq!(setup.pending_subcommand(), Some(SWITCH_SUBCMD_SET_REPORT_MODE));
+        assert_eq!(
+            setup.pairing_record_readback(),
+            Some(PairingRecordReadback::Reversed)
+        );
+        assert_eq!(
+            setup.pending_subcommand(),
+            Some(SWITCH_SUBCMD_SET_REPORT_MODE)
+        );
         assert!(!alloc::format!("{setup:?}").contains("204, 221, 238, 255"));
     }
 
@@ -1085,7 +1124,9 @@ mod tests {
         use PairingRecordReadback as R;
         let mut setup = SwitchSetupEngine::new_legacy_joycon(true, [1, 2, 3, 4, 5, 6], [7; 6]);
         setup.enable_pairing_record_readback();
-        setup.queue_step(SwitchSetupStep::PairingRecordHeader(0)).unwrap();
+        setup
+            .queue_step(SwitchSetupStep::PairingRecordHeader(0))
+            .unwrap();
         for (frame, expected) in [
             (spi_ack(0x10, 0x2000, &[0xff; 10]), R::NotFoundBeforeErased),
             (spi_ack(0x10, 0x2000, &[0x07; 10]), R::InvalidLayout),
@@ -1094,13 +1135,18 @@ mod tests {
             let mut run = setup;
             run.receive(&frame).unwrap();
             assert_eq!(run.pairing_record_readback(), Some(expected));
-            assert_eq!(run.pending_subcommand(), Some(SWITCH_SUBCMD_SET_REPORT_MODE));
+            assert_eq!(
+                run.pending_subcommand(),
+                Some(SWITCH_SUBCMD_SET_REPORT_MODE)
+            );
         }
         let stale = spi_ack(0x10, 0x8010, &[0; 10]);
         assert_eq!(setup.receive(&stale).unwrap(), SwitchSetupProgress::Ignored);
         let mut bounded = setup;
         let last = 0x2000 + (16 - 1) * 0x26;
-        bounded.queue_step(SwitchSetupStep::PairingRecordHeader(15)).unwrap();
+        bounded
+            .queue_step(SwitchSetupStep::PairingRecordHeader(15))
+            .unwrap();
         let other = [0x95, 0x22, 0, 0, 7, 7, 7, 7, 7, 7];
         bounded.receive(&spi_ack(0x10, last, &other)).unwrap();
         assert_eq!(bounded.pairing_record_readback(), Some(R::InspectionLimit));

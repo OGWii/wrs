@@ -17,6 +17,8 @@ pub use tls::TlsError;
 mod fat_error;
 #[path = "../../crates/services/ogc-std-runtime/src/errors.rs"]
 mod lwp_error;
+#[path = "../../crates/services/ogc-network-sys/src/socket_errno.rs"]
+mod socket_errno;
 #[path = "../../crates/services/ogc-network-sys/src/socket_error.rs"]
 mod socket_error;
 use std::cell::Cell;

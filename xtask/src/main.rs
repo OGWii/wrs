@@ -10,9 +10,6 @@ use std::process::Command;
 mod aesnd_output_evidence_tests;
 mod audit;
 #[cfg(test)]
-#[path = "../../probes/ogc-system-probe/src/wifi_report.rs"]
-mod wifi_report_tests;
-#[cfg(test)]
 #[path = "../../crates/services/ogc-blockfs/src/extent.rs"]
 mod blockfs_extent_tests;
 #[cfg(test)]
@@ -77,15 +74,24 @@ mod ipc_replacement_logic_tests;
 #[path = "../../crates/services/ogc-network-sys/src/startup_ip.rs"]
 mod network_startup_tests;
 #[cfg(test)]
+#[path = "../../crates/services/ogc-network-sys/src/socket_errno.rs"]
+mod socket_errno;
+#[cfg(test)]
 #[path = "../../crates/services/ogc-network-sys/src/socket_error.rs"]
 mod socket_error;
+#[cfg(test)]
+#[path = "../../crates/services/ogc-network-sys/src/startup_ip_core.rs"]
+mod startup_ip_core;
+#[cfg(test)]
+#[path = "../../probes/ogc-system-probe/src/wifi_report.rs"]
+mod wifi_report_tests;
 
 #[cfg(test)]
 #[test]
 fn network_startup_timeout_preserves_error_domain_through_ffi() {
     use socket_error::NetError;
 
-    let timeout = network_startup_tests::startup_timeout_status();
+    let timeout = startup_ip_core::startup_timeout_status();
     let local = NetError::local(-timeout);
     let ios = NetError::reply(Ok(-76)).unwrap_err();
     let ipc = NetError::reply(Err(-76)).unwrap_err();
@@ -161,9 +167,11 @@ fn main() -> Result<(), String> {
         "build-pad-probes" => build_pad_probes(),
         "build-dolphin-probes" => build_dolphin_probes(),
         "build-agent-probes" => build_agent_probes(),
-        "build-wifi-sd" => {
-            build_probe_selection(false, ProbeBuildMode::Plain, Some(&["wifi_discovery_probe"]))
-        }
+        "build-wifi-sd" => build_probe_selection(
+            false,
+            ProbeBuildMode::Plain,
+            Some(&["wifi_discovery_probe"]),
+        ),
         "build-ax88772-sd" => {
             build_probe_selection(false, ProbeBuildMode::Plain, Some(&["ax88772_probe"]))
         }
@@ -2056,7 +2064,11 @@ fn toolchain_lib_dir(nightly_rustc: &str) -> Option<String> {
 fn check_group(group: &str) -> Result<(), String> {
     let root = repo_root()?;
     let packages = workspace::packages_for_group(&root, group)?;
-    let (workspace_packages, standalone_packages) = split_group_packages(group, &packages);
+    let (workspace_packages, standalone_packages) = if group == "probes" {
+        split_probe_packages(&root, &packages)?
+    } else {
+        (packages, Vec::new())
+    };
     if !workspace_packages.is_empty() {
         check_runtime_packages(
             &root,
@@ -2066,28 +2078,82 @@ fn check_group(group: &str) -> Result<(), String> {
         )?;
     }
     for package in standalone_packages {
-        let manifest = standalone_package_manifest(&package)
-            .ok_or_else(|| format!("no standalone manifest is registered for {package}"))?;
-        run_command(
-            runtime_check_command(&root, &format!("group-{group}-{package}"), "check")?
-                .args(["--manifest-path", manifest]),
+        check_standalone_probe(
+            &root,
+            &format!("group-{group}-{}", package.name),
+            "check",
+            &package,
         )?;
     }
     Ok(())
 }
 
-fn split_group_packages(group: &str, packages: &[String]) -> (Vec<String>, Vec<String>) {
-    packages
-        .iter()
-        .cloned()
-        .partition(|package| !(group == "probes" && package == "easycap-patterns"))
+#[derive(Debug)]
+struct StandalonePackage {
+    name: String,
+    manifest: PathBuf,
 }
 
-fn standalone_package_manifest(package: &str) -> Option<&'static str> {
-    match package {
-        "easycap-patterns" => Some("probes/easycap-patterns/Cargo.toml"),
-        _ => None,
+fn split_probe_packages(
+    root: &Path,
+    packages: &[String],
+) -> Result<(Vec<String>, Vec<StandalonePackage>), String> {
+    let output = Command::new("cargo")
+        .args([
+            "metadata",
+            "--offline",
+            "--no-deps",
+            "--format-version",
+            "1",
+        ])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("read SDK workspace metadata: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "read SDK workspace metadata: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
     }
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let members = metadata["packages"]
+        .as_array()
+        .ok_or("SDK workspace metadata has no packages")?;
+    let roles = workspace::load_roles(root)?;
+    let mut workspace_packages = Vec::new();
+    let mut standalone_packages = Vec::new();
+    for name in packages {
+        if members.iter().any(|package| package["name"] == *name) {
+            workspace_packages.push(name.clone());
+        } else {
+            let role = roles
+                .iter()
+                .find(|role| role.package == *name)
+                .ok_or_else(|| format!("no crate role is registered for {name}"))?;
+            standalone_packages.push(StandalonePackage {
+                name: name.clone(),
+                manifest: role.path.join("Cargo.toml"),
+            });
+        }
+    }
+    Ok((workspace_packages, standalone_packages))
+}
+
+fn check_standalone_probe(
+    root: &Path,
+    label: &str,
+    subcommand: &str,
+    package: &StandalonePackage,
+) -> Result<(), String> {
+    // Hello Wii uses the pinned Wii standard library, unlike the bare probes.
+    let with_std = package.name == "hello-wii";
+    let mut command = powerpc_check_command(root, label, subcommand, false, with_std)?;
+    command.arg("--manifest-path").arg(&package.manifest);
+    if with_std {
+        command.args(["--locked", "--all-features"]);
+    }
+    run_command(&mut command)
 }
 
 fn check_all_runtime() -> Result<(), String> {
@@ -2104,7 +2170,7 @@ fn clippy() -> Result<(), String> {
     check_runtime_packages(&root, &packages, "all-runtime", "clippy")?;
 
     let packages = workspace::packages_for_group(&root, "probes")?;
-    let (probes, standalone_probes) = split_group_packages("probes", &packages);
+    let (probes, standalone_probes) = split_probe_packages(&root, &packages)?;
     for features in [
         None,
         Some("ogc-system-probe/dolphin-automation"),
@@ -2121,12 +2187,7 @@ fn clippy() -> Result<(), String> {
         run_command(&mut check)?;
     }
     for package in standalone_probes {
-        let manifest = standalone_package_manifest(&package)
-            .ok_or_else(|| format!("no standalone manifest is registered for {package}"))?;
-        run_command(
-            runtime_check_command(&root, "all-runtime", "clippy")?
-                .args(["--manifest-path", manifest]),
-        )?;
+        check_standalone_probe(&root, "all-runtime", "clippy", &package)?;
     }
     run_command(
         runtime_check_command(&root, "all-runtime", "clippy")?.args([
@@ -2139,12 +2200,12 @@ fn clippy() -> Result<(), String> {
         ]),
     )?;
 
-    let mut gamecube = powerpc_check_command(&root, "all-runtime", "clippy", true)?;
+    let mut gamecube = powerpc_check_command(&root, "all-runtime", "clippy", true, false)?;
     gamecube.args([
         "-p",
         "ogc-stm",
         "-p",
-        "ogc",
+        "wrs",
         "-p",
         "ogc-system-probe",
         "--features",
@@ -2175,7 +2236,7 @@ fn check_runtime_packages(
 }
 
 fn runtime_check_command(root: &Path, label: &str, subcommand: &str) -> Result<Command, String> {
-    powerpc_check_command(root, label, subcommand, false)
+    powerpc_check_command(root, label, subcommand, false, false)
 }
 
 fn powerpc_check_command(
@@ -2183,6 +2244,7 @@ fn powerpc_check_command(
     label: &str,
     subcommand: &str,
     gamecube: bool,
+    with_std: bool,
 ) -> Result<Command, String> {
     let rustup = env::var("RUSTUP").unwrap_or_else(|_| "rustup".to_string());
     let nightly_rustc = rustup_which(&rustup, "rustc")?;
@@ -2197,6 +2259,15 @@ fn powerpc_check_command(
         rustflags.push_str("\x1f--cfg=gamecube");
     }
     rustflags.push_str("\x1f-D\x1fwarnings");
+    if with_std {
+        let compiler = wii_build_compiler(root, &rustup)?;
+        let sysroot = compiler
+            .parent()
+            .ok_or("prepared Wii compiler has no parent directory")?
+            .join("sysroot");
+        rustflags.push_str("\x1f--sysroot\x1f");
+        rustflags.push_str(sysroot.to_str().ok_or("Wii sysroot path must be UTF-8")?);
+    }
 
     fs::create_dir_all(&target_dir).map_err(|err| format!("{}: {err}", target_dir.display()))?;
 
@@ -2211,11 +2282,15 @@ fn powerpc_check_command(
         command.args(["run", "nightly", "cargo", "check"]);
         command
     };
+    if !with_std {
+        command.args([
+            "-Z",
+            "build-std=core,alloc",
+            "-Z",
+            "build-std-features=compiler-builtins-mem",
+        ]);
+    }
     command
-        .arg("-Z")
-        .arg("build-std=core,alloc")
-        .arg("-Z")
-        .arg("build-std-features=compiler-builtins-mem")
         .arg("-Z")
         .arg("json-target-spec")
         .arg("--target")
@@ -2403,23 +2478,36 @@ fn verify_complete() -> Result<(), String> {
 
 #[cfg(test)]
 mod check_group_tests {
+    use std::path::Path;
+
     #[test]
     fn probe_group_separates_standalone_manifests_from_workspace_packages() {
-        let packages = vec![
-            "easycap-patterns".to_string(),
-            "ogc-system-probe".to_string(),
-        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let packages = super::workspace::packages_for_group(root, "probes").unwrap();
+        let (workspace, standalone) = super::split_probe_packages(root, &packages).unwrap();
         assert_eq!(
-            super::split_group_packages("probes", &packages),
-            (
-                vec!["ogc-system-probe".to_string()],
-                vec!["easycap-patterns".to_string()]
-            )
+            workspace,
+            ["abi-probe", "examples", "lwp-probe", "ogc-system-probe"]
         );
         assert_eq!(
-            super::standalone_package_manifest("easycap-patterns"),
-            Some("probes/easycap-patterns/Cargo.toml")
+            standalone
+                .iter()
+                .map(|package| package.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "easycap-patterns",
+                "hello-wii",
+                "lwbt-name-probe",
+                "native-cond-order",
+                "pad-output-probe",
+                "startup-ip-ram",
+                "tuxedo-mailbox-order"
+            ]
         );
-        assert_eq!(super::standalone_package_manifest("ogc-system-probe"), None);
+        assert!(
+            standalone
+                .iter()
+                .all(|package| root.join(&package.manifest).is_file())
+        );
     }
 }

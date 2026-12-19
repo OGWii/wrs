@@ -3,6 +3,8 @@ use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut};
 use crate::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, ToSocketAddrs};
 use crate::sys::wii::NetRequest;
 use crate::time::Duration;
+#[path = "wii_errno.rs"]
+mod socket_errno;
 #[path = "wii_error.rs"]
 mod wii_error;
 #[path = "wii_vectored.rs"]

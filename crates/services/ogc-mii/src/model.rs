@@ -20,8 +20,8 @@ use crate::face::{
 #[cfg(target_arch = "powerpc")]
 use crate::geometry::list_bytes;
 use crate::geometry::{
-    MII_HEAD_LODS, MiiMesh, SharedMeshData, head_lods, load_shape, make_fallback_body, pack_mesh,
-    unpack_raw_mii,
+    MII_HEAD_LODS, MiiMesh, ShapeFormat, ShapePlacement, SharedMeshData, head_lods, load_shape,
+    make_fallback_body, pack_mesh, unpack_raw_mii,
 };
 use crate::record::{Mii, RawMii};
 #[cfg(target_arch = "powerpc")]
@@ -542,11 +542,15 @@ impl MiiModel {
             res,
             A_FACELINE,
             usize::from(m.face_type),
-            b"face",
-            true,
-            1.0,
-            [0.0; 3],
-            false,
+            ShapeFormat {
+                tag: b"face",
+                texcoords: true,
+            },
+            ShapePlacement {
+                scale: 1.0,
+                at: [0.0; 3],
+                flip: false,
+            },
             Some(&mut anchors),
         )?;
         part[MII_PART_FACELINE].tex = MII_TEX_FACE as i32;
@@ -555,11 +559,15 @@ impl MiiModel {
             res,
             A_MASK,
             usize::from(m.face_type),
-            b"mask",
-            true,
-            1.0,
-            [0.0; 3],
-            false,
+            ShapeFormat {
+                tag: b"mask",
+                texcoords: true,
+            },
+            ShapePlacement {
+                scale: 1.0,
+                at: [0.0; 3],
+                flip: false,
+            },
             None,
         )?;
         part[MII_PART_MASK].tex = MII_TEX_COUNT as i32;
@@ -567,13 +575,49 @@ impl MiiModel {
         let hair_flip = m.hair_flip != 0;
         let hair_idx = usize::from(m.hair_type);
         part[MII_PART_HAIR] = load_shape(
-            res, A_HAIR, hair_idx, b"hair", false, 1.0, anchors[2], hair_flip, None,
+            res,
+            A_HAIR,
+            hair_idx,
+            ShapeFormat {
+                tag: b"hair",
+                texcoords: false,
+            },
+            ShapePlacement {
+                scale: 1.0,
+                at: anchors[2],
+                flip: hair_flip,
+            },
+            None,
         )?;
         part[MII_PART_FOREHEAD] = load_shape(
-            res, A_FOREHEAD, hair_idx, b"frhd", false, 1.0, anchors[2], hair_flip, None,
+            res,
+            A_FOREHEAD,
+            hair_idx,
+            ShapeFormat {
+                tag: b"frhd",
+                texcoords: false,
+            },
+            ShapePlacement {
+                scale: 1.0,
+                at: anchors[2],
+                flip: hair_flip,
+            },
+            None,
         )?;
         part[MII_PART_CAP] = load_shape(
-            res, A_CAP, hair_idx, b"cap_", true, 1.0, anchors[2], hair_flip, None,
+            res,
+            A_CAP,
+            hair_idx,
+            ShapeFormat {
+                tag: b"cap_",
+                texcoords: true,
+            },
+            ShapePlacement {
+                scale: 1.0,
+                at: anchors[2],
+                flip: hair_flip,
+            },
+            None,
         )?;
 
         part[MII_PART_HAIR].color = rgba_u32(HAIR_COLORS[pick(usize::from(m.hair_color), 8)]);
@@ -585,11 +629,15 @@ impl MiiModel {
                 res,
                 A_BEARD,
                 usize::from(m.beard_type),
-                b"berd",
-                false,
-                1.0,
-                anchors[1],
-                false,
+                ShapeFormat {
+                    tag: b"berd",
+                    texcoords: false,
+                },
+                ShapePlacement {
+                    scale: 1.0,
+                    at: anchors[1],
+                    flip: false,
+                },
                 None,
             )?;
             part[MII_PART_BEARD].color = rgba_u32(HAIR_COLORS[pick(usize::from(m.beard_color), 8)]);
@@ -602,22 +650,30 @@ impl MiiModel {
             res,
             A_NOSE,
             usize::from(m.nose_type),
-            b"nose",
-            false,
-            nose_scale,
-            at,
-            false,
+            ShapeFormat {
+                tag: b"nose",
+                texcoords: false,
+            },
+            ShapePlacement {
+                scale: nose_scale,
+                at,
+                flip: false,
+            },
             None,
         )?;
         part[MII_PART_NOSELINE] = load_shape(
             res,
             A_NLINE,
             usize::from(m.nose_type),
-            b"nsln",
-            true,
-            nose_scale,
-            at,
-            false,
+            ShapeFormat {
+                tag: b"nsln",
+                texcoords: true,
+            },
+            ShapePlacement {
+                scale: nose_scale,
+                at,
+                flip: false,
+            },
             None,
         )?;
         part[MII_PART_NOSE].color = rgba_as5(SKIN_COLORS[pick(usize::from(m.face_color), 6)]);
@@ -628,8 +684,21 @@ impl MiiModel {
             let mut g_at = anchors[0];
             g_at[1] += 5.0 - 1.5 * (f32::from(m.glass_y) - 11.0);
             g_at[2] += 2.0;
-            part[MII_PART_GLASS] =
-                load_shape(res, A_GLASS, 0, b"glas", true, g_scale, g_at, false, None)?;
+            part[MII_PART_GLASS] = load_shape(
+                res,
+                A_GLASS,
+                0,
+                ShapeFormat {
+                    tag: b"glas",
+                    texcoords: true,
+                },
+                ShapePlacement {
+                    scale: g_scale,
+                    at: g_at,
+                    flip: false,
+                },
+                None,
+            )?;
             part[MII_PART_GLASS].tex = MII_TEX_GLASS as i32;
         }
 

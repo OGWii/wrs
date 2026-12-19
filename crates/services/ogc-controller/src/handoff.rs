@@ -32,7 +32,7 @@ impl JoyConHandoff {
             .0
             .iter()
             .flatten()
-            .zip(out[PREFIX.len()..].chunks_exact_mut(2))
+            .zip(out[PREFIX.len()..].as_chunks_mut::<2>().0)
         {
             dest.copy_from_slice(&[hex[(byte >> 4) as usize], hex[(byte & 15) as usize]]);
         }
@@ -52,7 +52,7 @@ impl JoyConHandoff {
             return None;
         }
         let mut pair = [[0; 6]; 2];
-        for (byte, src) in pair.iter_mut().flatten().zip(encoded.chunks_exact(2)) {
+        for (byte, src) in pair.iter_mut().flatten().zip(encoded.as_chunks::<2>().0) {
             let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
             *byte = digit(src[0])? << 4 | digit(src[1])?;
         }

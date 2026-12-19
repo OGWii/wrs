@@ -2,11 +2,11 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+use crate::ControllerConnection;
 use crate::hid::{HidError, HidReportMap};
 use crate::reports::map_hat;
 use crate::{Axes, Buttons};
-#[cfg(test)]
-use crate::ControllerConnection;
 #[cfg(any(test, target_arch = "powerpc"))]
 use crate::{ControllerKind, ControllerSource, ControllerState};
 #[cfg(any(test, target_arch = "powerpc"))]

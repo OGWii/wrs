@@ -1,0 +1,232 @@
+diff --git a/probes/ogc-system-probe/src/lib.rs b/probes/ogc-system-probe/src/lib.rs
+index 5421501e..7a067eb8 100644
+--- a/probes/ogc-system-probe/src/lib.rs
++++ b/probes/ogc-system-probe/src/lib.rs
+@@ -697,7 +697,7 @@ pub fn run_arena_probe_bin() -> i32 {
+ #[cfg(all(target_arch = "powerpc", not(feature = "gamecube-card-probe")))]
+ pub fn run_mii_probe_bin() -> i32 {
+     configure_probe_app_dir("mii-probe");
+-    let mut logger = init_probe_logger();
++    let mut logger = init_probe_logger_without_display_sync();
+     mii_probe::run(&mut logger);
+     logger.summary();
+     finish_probe()
+diff --git a/probes/ogc-system-probe/src/mii_probe.rs b/probes/ogc-system-probe/src/mii_probe.rs
+index 0530c837..b5f9b245 100644
+--- a/probes/ogc-system-probe/src/mii_probe.rs
++++ b/probes/ogc-system-probe/src/mii_probe.rs
+@@ -39,6 +39,7 @@ pub fn run(logger: &mut ProbeLogger) {
+     check_database(logger, &mii);
+     check_remote_image(logger, &mii);
+     check_resources(logger);
++    check_synthetic_graphics(logger);
+ }
+
+ fn check_database(logger: &mut ProbeLogger, mii: &Mii) {
+@@ -119,3 +120,189 @@ fn check_resources(logger: &mut ProbeLogger) {
+         matches!(decode_rfl_texture(&tex[..63]), Err(MiiError::Format)),
+     );
+ }
++
++fn check_synthetic_graphics(logger: &mut ProbeLogger) {
++    use alloc::sync::Arc;
++    use ogc_gx as gx;
++    use ogc_mii as sdk;
++
++    const RFL: &[u8] = include_bytes!("../test-data/mii-gfx/mii-face-synthetic.rfl");
++    const BODY: &[u8] = include_bytes!("../test-data/mii-gfx/mii-body-synthetic.brres");
++    const EFFECT: &[u8] = include_bytes!("../test-data/mii-gfx/mii-fx-synthetic.breff");
++    const EFFECT_TEX: &[u8] = include_bytes!("../test-data/mii-gfx/mii-fx-synthetic.breft");
++    const WH: u16 = 64;
++    const HEIGHT: u16 = 48;
++    const BYTES: usize = WH as usize * WH as usize * 4;
++    #[repr(align(32))]
++    struct Aligned<const N: usize>([u8; N]);
++    static mut FIFO: Aligned<65536> = Aligned([0; 65536]);
++    static mut IMAGE: Aligned<BYTES> = Aligned([0; BYTES]);
++    let clear = gx::GxColor {
++        r: 0,
++        g: 0,
++        b: 0,
++        a: 0,
++    };
++
++    logger.section("SYNTHETIC MII GX GRAPHICS");
++    let Ok(res) = sdk::mii_res_attach(RFL) else {
++        logger.record("Synthetic Mii face archive opens", false);
++        return;
++    };
++    logger.record(
++        "Synthetic Mii face archive has face assets",
++        res.has_face_assets(),
++    );
++    let mii = sdk::unpack_raw_mii(&[0; sdk::MII_SIZE]);
++    let Ok(mut model) = sdk::mii_model_make(&res, &mii, WH as usize) else {
++        logger.record("Synthetic Mii builds face model", false);
++        return;
++    };
++    logger.record(
++        "Synthetic Mii builds nonempty face meshes and masks",
++        model.part.iter().any(|part| part.nverts != 0)
++            && model.mask.iter().any(|tex| tex.w == WH && tex.h == WH),
++    );
++    let Ok(mut body) = sdk::mii_body_attach(BODY) else {
++        logger.record("Synthetic Mii parses authored body", false);
++        return;
++    };
++    let lod = sdk::mii_body_make_lods(&mut body, None);
++    logger.note(&alloc::format!(
++        "authored bones={}, animations={}, lod={lod:?}",
++        body.nbones,
++        body.nanims
++    ));
++    logger.record(
++        "Synthetic Mii parses authored bones, animations and LODs",
++        body.nbones > 0 && body.nanims > 0 && lod.is_ok(),
++    );
++    logger.record(
++        "Synthetic Mii attaches the authored body",
++        sdk::mii_model_set_body(&mut model, Arc::new(body)).is_ok(),
++    );
++    logger.record(
++        "Synthetic Mii parses effect and its textures",
++        sdk::mii_fx_attach(EFFECT, Some(EFFECT_TEX))
++            .is_ok_and(|effect| effect.nemitters > 0 && effect.ntex > 0),
++    );
++
++    // The aligned statics are held exclusively by this probe until GX drains.
++    let initialized = unsafe { gx::init(core::ptr::addr_of_mut!(FIFO.0).cast(), 65536) };
++    logger.record("Mii positive GX FIFO initializes", !initialized.is_null());
++    if initialized.is_null() {
++        return;
++    }
++    let mut short = Aligned([0x73; 32]);
++    let zero_width = capture(&model, None, (0, WH), clear, &mut short.0);
++    let zero_height = capture(&model, None, (WH, 0), clear, &mut short.0);
++    let insufficient = capture(&model, None, (WH, HEIGHT), clear, &mut short.0);
++    logger.record(
++        "Mii capture rejects zero width, zero height and short buffers without writes",
++        [zero_width, zero_height, insufficient]
++            .iter()
++            .all(|r| *r == Err(MiiError::Arg))
++            && short.0 == [0x73; 32],
++    );
++
++    let pose = sdk::MiiPose {
++        anim: 1,
++        frame: 3.5,
++        from_anim: 1,
++        from_frame: 1.0,
++        from_weight: 0.4,
++        ..sdk::MiiPose::default()
++    };
++    let image = unsafe { &mut *core::ptr::addr_of_mut!(IMAGE.0) };
++    image.fill(0xbd);
++    // Flush the canary; an unexpected GPU copy beyond 64 × 48 must be visible after invalidate.
++    unsafe { ogc_cache::dc_flush_range(image.as_ptr().cast(), BYTES as u32) };
++    let result = capture(&model, Some(&pose), (WH, HEIGHT), clear, image);
++    let landscape = verify_capture(
++        logger,
++        "Mii 64x48 authored-body GX capture contains rendered model pixels",
++        result,
++        image,
++        (WH, HEIGHT),
++        None,
++    );
++
++    image.fill(0xbd);
++    unsafe { ogc_cache::dc_flush_range(image.as_ptr().cast(), BYTES as u32) };
++    let result = capture(&model, Some(&pose), (HEIGHT, WH), clear, image);
++    verify_capture(
++        logger,
++        "Mii 48x64 authored-body GX capture changes geometry when width and height swap",
++        result,
++        image,
++        (HEIGHT, WH),
++        Some(landscape),
++    );
++}
++
++fn capture(
++    model: &ogc_mii::MiiModel,
++    pose: Option<&ogc_mii::MiiPose>,
++    size: (u16, u16),
++    clear: ogc_gx::GxColor,
++    image: &mut [u8],
++) -> ogc_mii::MiiResult<()> {
++    ogc_mii::mii_capture(model, pose, size, 0.1, 1.0, clear, image)
++}
++
++fn verify_capture(
++    logger: &mut ProbeLogger,
++    label: &str,
++    result: ogc_mii::MiiResult<()>,
++    image: &[u8],
++    (width, height): (u16, u16),
++    prior_hash: Option<u32>,
++) -> u32 {
++    // PE fence then cache invalidate expose the completed GPU-written pixels.
++    let done = unsafe { ogc_gx::finish_frame_and_wait() };
++    unsafe { ogc_cache::dc_invalidate_range(image.as_ptr().cast(), image.len() as u32) };
++    let mut opaque = 0;
++    let mut clear = 0;
++    let mut colored = 0;
++    let mut min = [usize::MAX; 2];
++    let mut max = [0; 2];
++    let (pixels, tail) = image.split_at(usize::from(width) * usize::from(height) * 4);
++    let canary = tail.iter().all(|value| *value == 0xbd);
++    for (index, tile) in pixels.as_chunks::<64>().0.iter().enumerate() {
++        for offset in (0..32).step_by(2) {
++            let alpha = tile[offset];
++            let rgb = [tile[offset + 1], tile[offset + 32], tile[offset + 33]];
++            if alpha >= 240 {
++                opaque += 1;
++                if rgb != [0; 3] {
++                    colored += 1;
++                    let tiles_per_row = usize::from(width) / 4;
++                    let x = (index % tiles_per_row) * 4 + (offset / 2) % 4;
++                    let y = (index / tiles_per_row) * 4 + (offset / 2) / 4;
++                    min[0] = min[0].min(x);
++                    min[1] = min[1].min(y);
++                    max[0] = max[0].max(x);
++                    max[1] = max[1].max(y);
++                }
++            }
++            if alpha == 0 && rgb == [0; 3] {
++                clear += 1;
++            }
++        }
++    }
++    let hash = pixels.iter().fold(0x811c_9dc5u32, |hash, value| {
++        (hash ^ u32::from(*value)).wrapping_mul(0x0100_0193)
++    });
++    logger.note(&alloc::format!("{label}: {result:?}, pe={done}, opaque={opaque}, transparent={clear}, colored={colored}, bounds={min:?}..{max:?}, canary={canary}, fnv={hash:08x}"));
++    logger.record(
++        label,
++        result.is_ok()
++            && done
++            && opaque > 0
++            && clear > 0
++            && colored > 0
++            && canary
++            && prior_hash != Some(hash),
++    );
++    hash
++}
+diff --git a/xtask/src/dolphin.rs b/xtask/src/dolphin.rs
+index 6ebc53ff..2349c23e 100644
+--- a/xtask/src/dolphin.rs
++++ b/xtask/src/dolphin.rs
+@@ -101,10 +101,10 @@ impl ProbeSpec {
+     }
+
+     fn headless_backend(self) -> Result<&'static str, String> {
+-        if self.is_thread_probe() || matches!(self.name, "network_probe" | "mii_probe") {
++        if self.is_thread_probe() || self.name == "network_probe" {
+             Ok("Null")
+         } else if cfg!(target_os = "macos")
+-            && matches!(self.name, "ogc_system_probe" | "aesnd_native_probe")
++            && matches!(self.name, "ogc_system_probe" | "aesnd_native_probe" | "mii_probe")
+         {
+             // These probes retain rendered report pages from the embedded framebuffer.
+             Ok("Metal")

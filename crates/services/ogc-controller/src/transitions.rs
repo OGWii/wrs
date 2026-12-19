@@ -329,10 +329,23 @@ mod tests {
         let replacement = raw.sample(0, sample(1, true, 2)).unwrap();
         assert_eq!(
             raw.sample(0, sample(1, false, 0)),
-            Ok(RawButtonFrame { up: 2, ..RawButtonFrame::default() })
+            Ok(RawButtonFrame {
+                up: 2,
+                ..RawButtonFrame::default()
+            })
         );
-        assert_eq!(replacement, RawButtonFrame { held: 2, down: 0, up: 1 });
-        assert_eq!(raw.sample(0, sample(1, false, 0)), Ok(RawButtonFrame::default()));
+        assert_eq!(
+            replacement,
+            RawButtonFrame {
+                held: 2,
+                down: 0,
+                up: 1
+            }
+        );
+        assert_eq!(
+            raw.sample(0, sample(1, false, 0)),
+            Ok(RawButtonFrame::default())
+        );
     }
 
     #[test]

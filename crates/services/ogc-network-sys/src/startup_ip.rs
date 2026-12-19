@@ -1,27 +1,9 @@
-//! SO_GETHOSTID returns IPv4 bits through a signed IOS result register.
-//!
-//! Unicast addresses from 128.0.0.0 through 223.255.255.255 have the sign bit
-//! set. Do not interpret those addresses as errors. Negative error codes and
-//! reserved multicast/class-E values remain errors; zero means DHCP is pending.
+//! Trace the most recent startup host-ID query without retaining assigned IPs.
 
-/// Translate only the two socket-service statuses that callers retry.
-/// Transport submission errors stay in their own domain; for example IPC
-/// -6 is ENOENT, not the socket service's EAGAIN. Do not transform IP bits.
-pub(super) fn startup_socket_result(reply: Result<i32, i32>) -> Result<i32, i32> {
-    match reply {
-        Ok(-6) => Ok(-11),   // IOS EAGAIN -> newlib EAGAIN
-        Ok(-76) => Ok(startup_timeout_status()),
-        other => other,
-    }
-}
+use super::startup_ip_core::{MAX_NETWORK_IP_RETRIES, checked_host_id, startup_socket_result};
 
-fn checked_host_id(value: i32) -> Result<i32, i32> {
-    if value < 0 && (value as u32 >> 24) >= 224 {
-        Err(value)
-    } else {
-        Ok(value)
-    }
-}
+#[cfg(test)]
+use super::startup_ip_core::{retry_network_ip, startup_network_ip, startup_timeout_status};
 
 /// The most recent host-ID query state in an SDK initialization attempt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,7 +53,9 @@ impl HostIpTrace {
                 self.state = HostIpState::NoAddress;
                 self.zero_replies += 1;
             }
-            Ok(value) if checked_host_id(startup_socket_result(Ok(value)).unwrap_or(value)).is_err() => {
+            Ok(value)
+                if checked_host_id(startup_socket_result(Ok(value)).unwrap_or(value)).is_err() =>
+            {
                 self.state = HostIpState::IosError;
                 self.raw_error = value;
             }
@@ -87,43 +71,6 @@ impl HostIpTrace {
             self.state = HostIpState::Exhausted;
         }
     }
-}
-
-pub(super) const MAX_NETWORK_IP_RETRIES: usize = 100;
-
-pub(super) fn retry_network_ip(
-    timeout_error: i32,
-    mut query: impl FnMut() -> Result<i32, i32>,
-    mut wait: impl FnMut(),
-) -> Result<i32, i32> {
-    for attempt in 0..=MAX_NETWORK_IP_RETRIES {
-        let host_id = checked_host_id(query()?)?;
-        if host_id != 0 {
-            return Ok(host_id);
-        }
-        if attempt < MAX_NETWORK_IP_RETRIES {
-            wait();
-        }
-    }
-    Err(timeout_error)
-}
-
-pub(super) fn startup_network_ip(
-    timeout_error: i32,
-    startup: impl FnOnce() -> Result<i32, i32>,
-    query: impl FnMut() -> Result<i32, i32>,
-    wait: impl FnMut(),
-) -> Result<i32, i32> {
-    let result = startup()?;
-    if result < 0 {
-        return Err(result);
-    }
-    retry_network_ip(timeout_error, query, wait)
-}
-
-/// Return the signed target ABI status used for local and IOS timeouts.
-pub(super) fn startup_timeout_status() -> i32 {
-    super::socket_error::convert_ios_error(-76)
 }
 
 #[cfg(test)]

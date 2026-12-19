@@ -280,7 +280,7 @@ impl Voices<'_> {
 }
 
 impl Output {
-    fn cycle_us(self) -> u32 {
+    pub(crate) fn cycle_us(self) -> u32 {
         match self {
             Self::Wii32 | Self::GameCube32 => 7500,
             Self::Wii48 | Self::GameCube48 => 5000,
@@ -478,8 +478,9 @@ mod history_tests {
 pub mod task;
 
 #[cfg(target_arch = "powerpc")]
-#[allow(unsafe_code)]
-pub mod runtime;
+pub mod runtime {
+    pub use crate::dsp_runtime::*;
+}
 
 #[cfg(test)]
 mod loop_exit_tests {

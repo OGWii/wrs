@@ -166,7 +166,13 @@ mod wii {
                     &mut menu,
                     |menu| {
                         // SAFETY: only this loop owns the allocated, inactive XFB.
-                        unsafe { controller_global_input::draw_order(menu, DISPLAY_MODE, DRAW_FRAMEBUFFER) }
+                        unsafe {
+                            controller_global_input::draw_order(
+                                menu,
+                                DISPLAY_MODE,
+                                DRAW_FRAMEBUFFER,
+                            )
+                        }
                         swap_framebuffers();
                     },
                 );

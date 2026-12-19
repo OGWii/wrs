@@ -1,9 +1,7 @@
 //! Probe-local synthetic checks, with no device or logger dependency.
-#[allow(dead_code)]
-#[path = "../../../crates/services/ogc-network-sys/src/socket_error.rs"]
-mod socket_error;
-#[allow(dead_code)]
-#[path = "../../../crates/services/ogc-network-sys/src/startup_ip.rs"]
+#[path = "../../../crates/services/ogc-network-sys/src/socket_errno.rs"]
+mod socket_errno;
+#[path = "../../../crates/services/ogc-network-sys/src/startup_ip_core.rs"]
 mod startup_ip;
 
 pub(super) fn dhcp_retry() -> (Result<i32, i32>, u32, u32, u32) {
@@ -27,7 +25,6 @@ pub(super) fn dhcp_retry() -> (Result<i32, i32>, u32, u32, u32) {
 }
 
 // The standalone probe exercises the same sibling binding on timeout cases.
-#[allow(dead_code)]
 pub(super) fn timeout_observation(raw: i32) -> [u32; 6] {
     let timeout = startup_ip::startup_timeout_status();
     let ios = startup_ip::startup_socket_result(Ok(raw));

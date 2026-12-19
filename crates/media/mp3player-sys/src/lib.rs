@@ -309,7 +309,6 @@ unsafe fn start_backend() {
             if stop_status != snd::SND_OK {
                 BACKEND_ERROR.store(stop_status, Ordering::Release);
             }
-            return;
         }
     }
 }

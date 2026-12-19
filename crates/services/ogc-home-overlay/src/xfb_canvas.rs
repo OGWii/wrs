@@ -23,7 +23,7 @@ impl<'a> XfbMenuCanvas<'a> {
     ) -> Option<Self> {
         if width == 0
             || height == 0
-            || width % 2 != 0
+            || !width.is_multiple_of(2)
             || width > u16::MAX as usize
             || height > u16::MAX as usize
             || stride_words < width / 2

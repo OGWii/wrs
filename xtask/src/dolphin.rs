@@ -103,8 +103,10 @@ impl ProbeSpec {
     fn headless_backend(self) -> Result<&'static str, String> {
         if self.is_thread_probe() || matches!(self.name, "network_probe" | "mii_probe") {
             Ok("Null")
-        } else if cfg!(target_os = "macos") && self.name == "ogc_system_probe" {
-            // The system probe reads rendered pixels from the embedded framebuffer.
+        } else if cfg!(target_os = "macos")
+            && matches!(self.name, "ogc_system_probe" | "aesnd_native_probe")
+        {
+            // These probes retain rendered report pages from the embedded framebuffer.
             Ok("Metal")
         } else {
             Err(format!("The NoGUI runner does not support {}", self.name))
@@ -1319,6 +1321,7 @@ mod wpad_probe_selection_tests {
     fn headless_support_preserves_system_nand_and_input_limits() {
         for (name, supported, nand) in [
             ("ogc_system_probe", cfg!(target_os = "macos"), true),
+            ("aesnd_native_probe", cfg!(target_os = "macos"), true),
             ("network_probe", true, true),
             ("mii_probe", true, false),
             ("lwp_probe", true, false),
@@ -1340,6 +1343,8 @@ mod wpad_probe_selection_tests {
             ("wii_std_thread_probe", "Null"),
             #[cfg(target_os = "macos")]
             ("ogc_system_probe", "Metal"),
+            #[cfg(target_os = "macos")]
+            ("aesnd_native_probe", "Metal"),
         ] {
             let spec = super::select_probes(&[name.into()]).unwrap()[0];
             let mut args = vec!["--batch".to_string(), "--video_backend=OGL".to_string()];

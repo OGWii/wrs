@@ -27,7 +27,7 @@ unsafe extern "C" fn read(sector: u32, count: u32, buffer: *mut core::ffi::c_voi
     let out = unsafe {
         core::slice::from_raw_parts_mut(buffer.cast::<u8>(), count as usize * SECTOR_SIZE)
     };
-    for (lba, dst) in out.chunks_exact_mut(SECTOR_SIZE).enumerate() {
+    for (lba, dst) in out.as_chunks_mut::<SECTOR_SIZE>().0.iter_mut().enumerate() {
         let lba = sector + lba as u32;
         if let Some(i) = PRESENT_SECTORS.iter().position(|&n| n == lba) {
             let start = i * SECTOR_SIZE;

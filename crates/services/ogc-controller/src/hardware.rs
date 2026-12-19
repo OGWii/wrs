@@ -267,61 +267,96 @@ impl UsbControllerDevice {
 }
 
 /// One reserved hotplug operation for an external application worker.
-pub struct UsbHotplugJob(UsbHotplugOperation);
-enum UsbHotplugOperation {
-    Open {
-        slot: usize,
-        entry: usb::UsbDeviceEntry,
-        hook: Option<fn(&'static str)>,
-        bindings: usb_hid::HidButtonBindings,
-        keyboards: bool,
-    },
-    Close {
-        slot: usize,
-        fd: i32,
-    },
+pub struct UsbHotplugJob {
+    slot: usize,
+    open: Option<UsbHotplugOpen>,
+    // Used only when there is no open request.
+    close_fd: i32,
+}
+
+struct UsbHotplugOpen {
+    entry: usb::UsbDeviceEntry,
+    hook: Option<fn(&'static str)>,
+    bindings: usb_hid::HidButtonBindings,
+    keyboards: bool,
 }
 
 /// Return this to the issuing manager even if probing or closing failed.
-pub struct UsbHotplugCompletion(UsbHotplugResult);
-enum UsbHotplugResult {
-    Open {
-        slot: usize,
-        entry: usb::UsbDeviceEntry,
-        device: UsbControllerDevice,
-        error: Option<ControllerError>,
-    },
-    Close {
-        slot: usize,
-        code: i32,
-    },
+pub struct UsbHotplugCompletion {
+    slot: usize,
+    opened: Option<UsbHotplugOpened>,
+    // Used only when there is no open result.
+    close_code: i32,
 }
+
+struct UsbHotplugOpened {
+    entry: usb::UsbDeviceEntry,
+    device: UsbControllerDevice,
+    error: Option<ControllerError>,
+}
+
+impl UsbHotplugCompletion {
+    fn opened(slot: usize, result: UsbHotplugOpened) -> Self {
+        Self {
+            slot,
+            opened: Some(result),
+            close_code: usb::USB_OK,
+        }
+    }
+
+    fn closed(slot: usize, code: i32) -> Self {
+        Self {
+            slot,
+            opened: None,
+            close_code: code,
+        }
+    }
+}
+
 impl UsbHotplugJob {
+    fn open(slot: usize, request: UsbHotplugOpen) -> Self {
+        Self {
+            slot,
+            open: Some(request),
+            close_fd: -1,
+        }
+    }
+
+    fn close(slot: usize, fd: i32) -> Self {
+        Self {
+            slot,
+            open: None,
+            close_fd: fd,
+        }
+    }
+
     /// May block in IOS. Does not borrow the manager or use report DMA slots.
     pub fn run(self) -> UsbHotplugCompletion {
-        UsbHotplugCompletion(match self.0 {
-            UsbHotplugOperation::Open {
+        let Self {
+            slot,
+            open,
+            close_fd,
+        } = self;
+        if let Some(UsbHotplugOpen {
+            entry,
+            hook,
+            bindings,
+            keyboards,
+        }) = open
+        {
+            let mut device = UsbControllerDevice::empty(slot);
+            let error = open_usb_controller(&mut device, &entry, hook, bindings, keyboards).err();
+            UsbHotplugCompletion::opened(
                 slot,
-                entry,
-                hook,
-                bindings,
-                keyboards,
-            } => {
-                let mut device = UsbControllerDevice::empty(slot);
-                let error =
-                    open_usb_controller(&mut device, &entry, hook, bindings, keyboards).err();
-                UsbHotplugResult::Open {
-                    slot,
+                UsbHotplugOpened {
                     entry,
                     device,
                     error,
-                }
-            }
-            UsbHotplugOperation::Close { slot, fd } => UsbHotplugResult::Close {
-                slot,
-                code: close_usb_controller(fd),
-            },
-        })
+                },
+            )
+        } else {
+            UsbHotplugCompletion::closed(slot, close_usb_controller(close_fd))
+        }
     }
 }
 
@@ -526,22 +561,18 @@ impl UsbControllerBus {
     }
 
     fn open_job(&self, entry: usb::UsbDeviceEntry) -> Option<UsbHotplugJob> {
-        if self
-            .devices
-            .iter()
-            .any(|device| {
-                usb_device_id_is_owned(
-                    device.fd,
-                    UsbHotplugIdentity {
-                        device_id: device.device_id,
-                        vid: device.vid,
-                        pid: device.pid,
-                        token: device.discovery_token,
-                    },
-                    usb_entry_identity(&entry),
-                )
-            })
-        {
+        if self.devices.iter().any(|device| {
+            usb_device_id_is_owned(
+                device.fd,
+                UsbHotplugIdentity {
+                    device_id: device.device_id,
+                    vid: device.vid,
+                    pid: device.pid,
+                    token: device.discovery_token,
+                },
+                usb_entry_identity(&entry),
+            )
+        }) {
             return None;
         }
         let slot = self.devices.iter().enumerate().position(|(slot, device)| {
@@ -553,18 +584,20 @@ impl UsbControllerBus {
             .find(|profile| profile.vid == entry.vid && profile.pid == entry.pid)
             .map(|profile| profile.bindings)
             .unwrap_or_else(usb_hid::HidButtonBindings::empty);
-        Some(UsbHotplugJob(UsbHotplugOperation::Open {
+        Some(UsbHotplugJob::open(
             slot,
-            entry,
-            // The legacy diagnostic hook may paint VI from the frame thread.
-            hook: if self.offload_hotplug {
-                None
-            } else {
-                self.startup_hook
+            UsbHotplugOpen {
+                entry,
+                // The legacy diagnostic hook may paint VI from the frame thread.
+                hook: if self.offload_hotplug {
+                    None
+                } else {
+                    self.startup_hook
+                },
+                bindings,
+                keyboards: self.boot_keyboards_enabled,
             },
-            bindings,
-            keyboards: self.boot_keyboards_enabled,
-        }))
+        ))
     }
 
     fn reconcile(&mut self, entries: &[usb::UsbDeviceEntry]) {
@@ -620,55 +653,59 @@ impl UsbControllerBus {
                 !device.connected && device.fd >= 0 && usb_report_slots_idle(*slot)
             })?;
         self.next_close_slot = (slot + 1) % MAX_USB_CONTROLLERS;
-        Some(UsbHotplugJob(UsbHotplugOperation::Close {
-            slot,
-            fd: self.devices[slot].fd,
-        }))
+        Some(UsbHotplugJob::close(slot, self.devices[slot].fd))
     }
 
     fn finish_hotplug(&mut self, result: UsbHotplugCompletion) {
         self.hotplug_gate.complete();
-        match result.0 {
-            UsbHotplugResult::Open {
+        let UsbHotplugCompletion {
+            slot,
+            opened,
+            close_code,
+        } = result;
+        if let Some(UsbHotplugOpened {
+            entry,
+            mut device,
+            error,
+        }) = opened
+        {
+            let latest = if let Some(count) = self.discovery_count {
+                &self.discovery_entries[..count]
+            } else {
+                &self.hotplug_entries[..self.hotplug_count]
+            };
+            if self.offload_hotplug
+                && !self.hotplug_gate.adopt_open(
+                    self.enabled,
+                    usb_entry_identity(&entry),
+                    latest.iter().map(usb_entry_identity),
+                )
+            {
+                device.retire();
+            }
+            if let Some(error) = error {
+                self.errors[slot] = Some(error);
+            }
+            if self.offload_hotplug
+                && device.connected
+                && let Some(decoder) = device.hid_decoder.as_mut()
+                && let Some(profile) = self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.vid == entry.vid && profile.pid == entry.pid)
+            {
+                decoder.replace_bindings(profile.bindings);
+            }
+            // Even a failed or stale probe may own a real handle.
+            self.devices[slot] = device;
+        } else {
+            self.close_failed = close_code != usb::USB_OK;
+            record_usb_close(
+                &mut self.devices[slot],
+                &mut self.errors[slot],
                 slot,
-                entry,
-                mut device,
-                error,
-            } => {
-                let latest = if let Some(count) = self.discovery_count {
-                    &self.discovery_entries[..count]
-                } else {
-                    &self.hotplug_entries[..self.hotplug_count]
-                };
-                if self.offload_hotplug
-                    && !self.hotplug_gate.adopt_open(
-                        self.enabled,
-                        usb_entry_identity(&entry),
-                        latest.iter().map(usb_entry_identity),
-                    )
-                {
-                    device.retire();
-                }
-                if let Some(error) = error {
-                    self.errors[slot] = Some(error);
-                }
-                if self.offload_hotplug
-                    && device.connected
-                    && let Some(decoder) = device.hid_decoder.as_mut()
-                    && let Some(profile) = self
-                        .profiles
-                        .iter()
-                        .find(|profile| profile.vid == entry.vid && profile.pid == entry.pid)
-                {
-                    decoder.replace_bindings(profile.bindings);
-                }
-                // Even a failed or stale probe may own a real handle.
-                self.devices[slot] = device;
-            }
-            UsbHotplugResult::Close { slot, code } => {
-                self.close_failed = code != usb::USB_OK;
-                record_usb_close(&mut self.devices[slot], &mut self.errors[slot], slot, code);
-            }
+                close_code,
+            );
         }
     }
 
@@ -1390,9 +1427,11 @@ impl ControllerManager {
         {
             if let Some(pair) = self.pending_pair.as_mut()
                 && pair.page_next(
-                    |address| self.bluetooth.iter().any(|slot| {
-                        slot.connected && slot.address.bytes == address
-                    }),
+                    |address| {
+                        self.bluetooth
+                            .iter()
+                            .any(|slot| slot.connected && slot.address.bytes == address)
+                    },
                     wpad::reconnect_bluetooth_hid,
                 )
             {
@@ -2192,12 +2231,7 @@ impl ControllerManager {
             raw_buttons.wpad_up[chan] = raw_frame.up;
             if let Some(state) = state {
                 let metadata = sample.map(wpad_metadata).unwrap_or_default();
-                self.push_with_transitions(
-                    &mut snapshot,
-                    &mut seen,
-                    WPAD_SLOT_BASE + chan,
-                    state,
-                );
+                self.push_with_transitions(&mut snapshot, &mut seen, WPAD_SLOT_BASE + chan, state);
                 snapshot.set_metadata(state.source, metadata);
             }
         }
@@ -2228,7 +2262,10 @@ impl ControllerManager {
             let state =
                 combine_joycon_pair(left, right, self.bluetooth[left], self.bluetooth[right]);
             self.push_with_transitions(&mut snapshot, &mut seen, BT_SLOT_BASE + left, state);
-            snapshot.set_colors(state.source, [self.bluetooth_colors(left), self.bluetooth_colors(right)]);
+            snapshot.set_colors(
+                state.source,
+                [self.bluetooth_colors(left), self.bluetooth_colors(right)],
+            );
         }
 
         for (idx, was_seen) in seen.iter().copied().enumerate() {
@@ -2685,7 +2722,8 @@ impl ControllerManager {
 
     /// Enable L on one left Joy-Con plus R on one right Joy-Con to join them.
     pub fn enable_joycon_join_chord(&mut self) {
-        if !self.joycon_join_chord && crate::automatic_bluetooth_discovery()
+        if !self.joycon_join_chord
+            && crate::automatic_bluetooth_discovery()
             && let Some(pair) = crate::handoff::startup_pair()
         {
             self.pending_pair = crate::joycon::PendingPair::new(pair.0);
@@ -2701,12 +2739,18 @@ impl ControllerManager {
             return;
         }
         if let Some((left, right)) = self.active_joycon_pair() {
-            if [left, right].into_iter().any(|slot| crate::joycon::single_chord(self.bluetooth[slot].state)) {
+            if [left, right]
+                .into_iter()
+                .any(|slot| crate::joycon::single_chord(self.bluetooth[slot].state))
+            {
                 self.clear_joycon_pair();
             }
             return;
         }
-        let states = self.bluetooth.iter().enumerate()
+        let states = self
+            .bluetooth
+            .iter()
+            .enumerate()
             .filter(|(_, slot)| slot.connected)
             .map(|(index, slot)| (index, slot.state));
         let pair = crate::joycon::join_chord(states.clone()).or_else(|| {
@@ -2739,8 +2783,14 @@ impl ControllerManager {
             let device = &self.bluetooth[slot];
             let cached = &mut self.switch_player_lights[slot];
             let retry = &mut self.switch_light_retry[slot];
-            if !device.connected || !device.state.connected || !matches!(device.kind,
-                ControllerKind::JoyConLeft | ControllerKind::JoyConRight | ControllerKind::SwitchPro)
+            if !device.connected
+                || !device.state.connected
+                || !matches!(
+                    device.kind,
+                    ControllerKind::JoyConLeft
+                        | ControllerKind::JoyConRight
+                        | ControllerKind::SwitchPro
+                )
             {
                 *cached = None;
                 *retry = 0;

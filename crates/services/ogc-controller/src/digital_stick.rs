@@ -29,7 +29,12 @@ impl StickDirectionSample {
         } else {
             (axes.left_x, axes.left_y)
         };
-        Self { id, x, y, threshold }
+        Self {
+            id,
+            x,
+            y,
+            threshold,
+        }
     }
 }
 
@@ -409,10 +414,23 @@ mod tests {
             (ControllerKind::SwitchPro, (18000, -19000)),
             (ControllerKind::XboxOne, (18000, -19000)),
         ] {
-            let id = ControllerId { source: ControllerSource::BluetoothHid(2), generation: 4 };
-            let state = ControllerState { source: id.source, kind, connected: true,
-                axes: Axes { left_x: 18000, left_y: -19000, right_x: -24000, right_y: 13000,
-                    ..Axes::default() }, ..ControllerState::empty() };
+            let id = ControllerId {
+                source: ControllerSource::BluetoothHid(2),
+                generation: 4,
+            };
+            let state = ControllerState {
+                source: id.source,
+                kind,
+                connected: true,
+                axes: Axes {
+                    left_x: 18000,
+                    left_y: -19000,
+                    right_x: -24000,
+                    right_y: 13000,
+                    ..Axes::default()
+                },
+                ..ControllerState::empty()
+            };
             let sample = super::StickDirectionSample::primary(id, &state, 8192);
             assert_eq!((sample.x, sample.y), expected, "{kind:?}");
             assert_eq!(sample.id, id);

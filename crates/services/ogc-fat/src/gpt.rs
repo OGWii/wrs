@@ -41,10 +41,15 @@ pub(crate) fn protective_sector_count(sector: &[u8]) -> Option<u64> {
     if sector.get(510..512) != Some(&[0x55, 0xaa]) {
         return None;
     }
-    sector[446..510].chunks_exact(16).find_map(|entry| {
-        let sectors = le32(entry, 12);
-        (entry[4] == 0xee && le32(entry, 8) == 1 && sectors != 0).then_some(u64::from(sectors) + 1)
-    })
+    sector[446..510]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .find_map(|entry| {
+            let sectors = le32(entry, 12);
+            (entry[4] == 0xee && le32(entry, 8) == 1 && sectors != 0)
+                .then_some(u64::from(sectors) + 1)
+        })
 }
 
 pub(crate) fn find<T, E>(

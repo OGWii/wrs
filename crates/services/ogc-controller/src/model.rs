@@ -18,7 +18,9 @@ pub const MAX_CONTROLLERS: usize = MAX_GAMECUBE_CONTROLLERS
     + MAX_USB_GAMECUBE_PORTS
     + MAX_BLUETOOTH_HID_CONTROLLERS;
 
-pub use ogc_controller_protocol::{Axes, Buttons, ControllerConnection, ControllerKind, ControllerSource};
+pub use ogc_controller_protocol::{
+    Axes, Buttons, ControllerConnection, ControllerKind, ControllerSource,
+};
 
 /// Current normalized state for one controller.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -265,14 +267,27 @@ mod connection_tests {
     #[test]
     fn reported_colors_are_per_source_and_keep_both_pair_halves_in_order() {
         let pair = ControllerSource::BluetoothHidPair(3, 2);
-        let left = ogc_bt_sync::switch::SwitchColors { body: [0, 0, 0], buttons: [1; 3] };
-        let right = ogc_bt_sync::switch::SwitchColors { body: [0xff, 0x40, 0x53], buttons: [2; 3] };
+        let left = ogc_bt_sync::switch::SwitchColors {
+            body: [0, 0, 0],
+            buttons: [1; 3],
+        };
+        let right = ogc_bt_sync::switch::SwitchColors {
+            body: [0xff, 0x40, 0x53],
+            buttons: [2; 3],
+        };
         let mut snapshot = ControllerSnapshot::empty();
-        snapshot.push(ControllerState { source: pair, kind: ControllerKind::JoyConPair,
-            connected: true, ..ControllerState::empty() });
+        snapshot.push(ControllerState {
+            source: pair,
+            kind: ControllerKind::JoyConPair,
+            connected: true,
+            ..ControllerState::empty()
+        });
         snapshot.set_colors(pair, [Some(left), Some(right)]);
         assert_eq!(snapshot.colors(pair), [Some(left), Some(right)]);
-        assert_eq!(snapshot.colors(ControllerSource::BluetoothHid(3)), [None; 2]);
+        assert_eq!(
+            snapshot.colors(ControllerSource::BluetoothHid(3)),
+            [None; 2]
+        );
         assert_eq!(ControllerSnapshot::empty().colors(pair), [None; 2]);
     }
 
@@ -382,7 +397,11 @@ impl ControllerSnapshot {
 
     #[cfg(any(test, target_arch = "powerpc"))]
     pub(crate) fn set_colors(&mut self, source: ControllerSource, colors: ControllerColors) {
-        if let Some(index) = self.controllers().iter().position(|state| state.source == source) {
+        if let Some(index) = self
+            .controllers()
+            .iter()
+            .position(|state| state.source == source)
+        {
             self.colors[index] = colors;
         }
     }
@@ -508,7 +527,10 @@ impl ControllerSnapshot {
             }
             let id = self.controller_id(player.source)?;
             self.connected_state(id)?;
-            Some(crate::RosterPlayer { id, kind: player.kind })
+            Some(crate::RosterPlayer {
+                id,
+                kind: player.kind,
+            })
         })
     }
 
@@ -561,18 +583,29 @@ mod tests {
     #[test]
     fn player_roster_keeps_slots_and_device_generations() {
         let mut snapshot = ControllerSnapshot::empty();
-        let wired = ControllerId { source: ControllerSource::GameCube(0), generation: 7 };
-        let wireless = ControllerId { source: ControllerSource::BluetoothHid(4), generation: 19 };
+        let wired = ControllerId {
+            source: ControllerSource::GameCube(0),
+            generation: 7,
+        };
+        let wireless = ControllerId {
+            source: ControllerSource::BluetoothHid(4),
+            generation: 19,
+        };
         let wired_state = ControllerState {
-            source: wired.source, kind: ControllerKind::GameCube, connected: true,
+            source: wired.source,
+            kind: ControllerKind::GameCube,
+            connected: true,
             ..ControllerState::empty()
         };
         let wireless_state = ControllerState {
-            source: wireless.source, kind: ControllerKind::JoyConRight, connected: true,
+            source: wireless.source,
+            kind: ControllerKind::JoyConRight,
+            connected: true,
             ..ControllerState::empty()
         };
         let unidentified = ControllerState {
-            source: ControllerSource::BluetoothHid(1), connected: true,
+            source: ControllerSource::BluetoothHid(1),
+            connected: true,
             ..ControllerState::empty()
         };
         snapshot.push_identified(wireless_state, wireless);
@@ -584,9 +617,15 @@ mod tests {
         assert_eq!(
             snapshot.player_roster(),
             [
-                Some(crate::RosterPlayer { id: wired, kind: ControllerKind::GameCube }),
+                Some(crate::RosterPlayer {
+                    id: wired,
+                    kind: ControllerKind::GameCube
+                }),
                 None,
-                Some(crate::RosterPlayer { id: wireless, kind: ControllerKind::JoyConRight }),
+                Some(crate::RosterPlayer {
+                    id: wireless,
+                    kind: ControllerKind::JoyConRight
+                }),
                 None,
             ],
         );
@@ -626,9 +665,19 @@ mod tests {
     #[test]
     fn connected_state_rejects_replaced_disconnected_and_unidentified_devices() {
         let source = ControllerSource::WiiBluetooth(1);
-        let current = ControllerId { source, generation: 2 };
-        let previous = ControllerId { source, generation: 1 };
-        let state = ControllerState { source, connected: true, ..ControllerState::empty() };
+        let current = ControllerId {
+            source,
+            generation: 2,
+        };
+        let previous = ControllerId {
+            source,
+            generation: 1,
+        };
+        let state = ControllerState {
+            source,
+            connected: true,
+            ..ControllerState::empty()
+        };
 
         let mut snapshot = ControllerSnapshot::empty();
         assert_eq!(snapshot.connected_state(current), None);
@@ -637,7 +686,13 @@ mod tests {
         assert_eq!(snapshot.connected_state(previous), None);
 
         let mut disconnected = ControllerSnapshot::empty();
-        disconnected.push_identified(ControllerState { connected: false, ..state }, current);
+        disconnected.push_identified(
+            ControllerState {
+                connected: false,
+                ..state
+            },
+            current,
+        );
         assert_eq!(disconnected.connected_state(current), None);
 
         let mut unidentified = ControllerSnapshot::empty();

@@ -3139,7 +3139,8 @@ pub unsafe fn dolphin_parent_swapctrlcaps_probe() -> (u8, u8, u8, u8, bool) {
         release(key);
         event(KEYBOARD_RELEASED, key, symbol, modifiers) && down
     };
-    let variants: [(&[u8], &[u8], u8, u16, u16); 3] = [
+    type SwapLayoutCase = (&'static [u8], &'static [u8], u8, u16, u16);
+    let variants: [SwapLayoutCase; 3] = [
         (b"us-swapctrlcaps\n", b"us", 5, 0x0062, 0x0042),
         (b"fr-swapctrlcaps\n", b"fr", 20, 0x0061, 0x0041),
         (b"jp-swapctrlcaps\n", b"jp", 5, 0x0062, 0x0042),
@@ -3368,13 +3369,15 @@ pub unsafe fn dolphin_caps_shift_probe() -> (u8, u8, u8) {
         });
         down && up
     };
-    let cases: [(&[u8], u8, u16, u16, u8, u16, u16); 3] = [
+    type CapsShiftCase = (&'static [u8], u8, u16, u16, u8, u16, u16);
+    let cases: [CapsShiftCase; 3] = [
         (b"us", 4, 0x61, 0x41, 30, 0x31, 0x21),
         (b"fr", 20, 0x61, 0x41, 16, 0x2c, 0x3f),
         (b"us-dvorak", 5, 0x78, 0x58, 20, 0x27, 0x22),
     ];
     let (mut selected, mut caps_shift, mut controls) = (0, 0, 0);
-    for (case, (name, letter, lower, upper, punct, plain, shifted)) in cases.into_iter().enumerate() {
+    for (case, (name, letter, lower, upper, punct, plain, shifted)) in cases.into_iter().enumerate()
+    {
         let Some(layout) = layout_from_name(name) else {
             continue;
         };
@@ -3398,7 +3401,13 @@ pub unsafe fn dolphin_caps_shift_probe() -> (u8, u8, u8) {
         let both_punct = pair(punct, shifted, both);
         submit_usb_event(USBKEYBOARD_RELEASED, 225);
         queue_flush();
-        if normal && shift && caps_modifier && caps && both_punct && pair(letter, upper, MOD_CAPSLOCK) {
+        if normal
+            && shift
+            && caps_modifier
+            && caps
+            && both_punct
+            && pair(letter, upper, MOD_CAPSLOCK)
+        {
             controls |= bit;
         }
     }

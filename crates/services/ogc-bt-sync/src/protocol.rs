@@ -56,22 +56,10 @@ pub const L2CAP_CONFIG_OPTION_MTU: u8 = 0x01;
 pub const L2CAP_HID_RECOMMENDED_MTU: u16 = 64;
 
 pub use ogc_controller_protocol::hidp::{
-HIDP_HDR_TRANS_MASK,
-HIDP_HDR_PARAM_MASK,
-HIDP_TRANS_HANDSHAKE,
-HIDP_TRANS_HIDCONTROL,
-HIDP_TRANS_GETREPORT,
-HIDP_TRANS_SETREPORT,
-HIDP_TRANS_GETPROTOCOL,
-HIDP_TRANS_SETPROTOCOL,
-HIDP_TRANS_GETIDLE,
-HIDP_TRANS_SETIDLE,
-HIDP_TRANS_DATA,
-HIDP_TRANS_DATAC,
-HIDP_DATA_RTYPE_OTHER,
-HIDP_DATA_RTYPE_INPUT,
-HIDP_DATA_RTYPE_OUTPUT,
-HIDP_DATA_RTYPE_FEATURE,
+    HIDP_DATA_RTYPE_FEATURE, HIDP_DATA_RTYPE_INPUT, HIDP_DATA_RTYPE_OTHER, HIDP_DATA_RTYPE_OUTPUT,
+    HIDP_HDR_PARAM_MASK, HIDP_HDR_TRANS_MASK, HIDP_TRANS_DATA, HIDP_TRANS_DATAC,
+    HIDP_TRANS_GETIDLE, HIDP_TRANS_GETPROTOCOL, HIDP_TRANS_GETREPORT, HIDP_TRANS_HANDSHAKE,
+    HIDP_TRANS_HIDCONTROL, HIDP_TRANS_SETIDLE, HIDP_TRANS_SETPROTOCOL, HIDP_TRANS_SETREPORT,
 };
 
 pub const HCI_EVENT_INQUIRY_COMPLETE: u8 = 0x01;
@@ -657,7 +645,11 @@ pub fn parse_l2cap_signal_payload(signal: L2capSignal<'_>) -> Result<L2capSignal
 pub fn parse_hidp_packet(buf: &[u8]) -> Result<HidpPacket<'_>> {
     let (transaction, parameter, payload) =
         ogc_controller_protocol::hidp::split_packet(buf).ok_or(Error::MalformedL2cap)?;
-    Ok(HidpPacket { transaction, parameter, payload })
+    Ok(HidpPacket {
+        transaction,
+        parameter,
+        payload,
+    })
 }
 
 pub fn build_l2cap_connection_request(
@@ -842,7 +834,11 @@ pub fn parse_event(buf: &[u8]) -> Result<HciEvent<'_>> {
 
     match buf[0] {
         HCI_EVENT_ENCRYPTION_CHANGE | HCI_EVENT_ENCRYPTION_CHANGE_V2 => {
-            let expected = if buf[0] == HCI_EVENT_ENCRYPTION_CHANGE { 6 } else { 7 };
+            let expected = if buf[0] == HCI_EVENT_ENCRYPTION_CHANGE {
+                6
+            } else {
+                7
+            };
             if buf.len() != expected {
                 return Err(Error::MalformedEvent);
             }
@@ -1510,7 +1506,9 @@ mod tests {
 
         let ctrl_cfg_req = [L2CAP_CFG_REQ, 2, 4, 0, 0x40, 0x00, 0, 0];
         let ctrl_cfg_rsp_cont = [L2CAP_CFG_RSP, 3, 6, 0, 0x70, 0x00, 1, 0, 0, 0];
-        state.observe_signal(parse_l2cap_signal(&ctrl_cfg_rsp_cont).unwrap()).unwrap();
+        state
+            .observe_signal(parse_l2cap_signal(&ctrl_cfg_rsp_cont).unwrap())
+            .unwrap();
         assert!(!state.control.local_configured);
         let ctrl_cfg_rsp = [L2CAP_CFG_RSP, 4, 6, 0, 0x70, 0x00, 0, 0, 0, 0];
         let ctrl_cfg_req_cont = [L2CAP_CFG_REQ, 2, 4, 0, 0x40, 0x00, 1, 0];

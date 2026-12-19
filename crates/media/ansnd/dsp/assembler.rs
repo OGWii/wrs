@@ -280,7 +280,7 @@ impl Field {
                         .ok_or("expected DSP memory address")?,
                     symbols,
                 )?;
-                if max == 255 && !(value < 128 || value >= 0xff80) {
+                if max == 255 && (128..0xff80).contains(&value) {
                     return Err("DSP short address out of range");
                 }
                 Ok(value & max)

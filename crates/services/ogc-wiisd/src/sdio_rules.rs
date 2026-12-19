@@ -384,10 +384,23 @@ mod write_protect_tests {
     #[test]
     fn write_requires_a_present_unlocked_card() {
         assert_eq!(write_permission(0x110001), Ok(()));
-        assert_eq!(write_permission(0x110005), Err(WritePermissionError::Locked));
-        assert_eq!(write_permission(0x110000), Err(WritePermissionError::NotPresent));
+        assert_eq!(
+            write_permission(0x110005),
+            Err(WritePermissionError::Locked)
+        );
+        assert_eq!(
+            write_permission(0x110000),
+            Err(WritePermissionError::NotPresent)
+        );
         assert_eq!(write_permission(0x4), Err(WritePermissionError::NotPresent));
-        assert_eq!(write_permission(-39), Err(WritePermissionError::Status(-39)));
-        assert_eq!(inserted_status(0x110005), Ok(true), "locked cards remain readable");
+        assert_eq!(
+            write_permission(-39),
+            Err(WritePermissionError::Status(-39))
+        );
+        assert_eq!(
+            inserted_status(0x110005),
+            Ok(true),
+            "locked cards remain readable"
+        );
     }
 }

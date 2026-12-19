@@ -505,7 +505,12 @@ where
                     return Err(Error::ReadOnly);
                 }
                 plan.try_reserve(1).map_err(|_| Error::NoSpace)?;
-                plan.push((entry.parent, entry.entry_offset, entry.secondary_count, entry.stream));
+                plan.push((
+                    entry.parent,
+                    entry.entry_offset,
+                    entry.secondary_count,
+                    entry.stream,
+                ));
             }
             if entry.directory() {
                 if entry.stream.length == 0 || !entry.stream.length.is_multiple_of(cluster_bytes) {
@@ -534,11 +539,12 @@ where
             let record = bytes.get_mut(..size).ok_or(Error::Corrupt)?;
             let mut cursor = Cursor::default();
             if self.data.read(parent, &mut cursor, offset, record)? != size
-                || record[0] != 0x85 || record[1] != secondaries
+                || record[0] != 0x85
+                || record[1] != secondaries
             {
                 return Err(Error::Corrupt);
             }
-            for slot in record.chunks_exact_mut(32) {
+            for slot in record.as_chunks_mut::<32>().0 {
                 slot[0] &= 0x7f;
             }
             if self.data.write(parent, &mut cursor, offset, record)? != size {
@@ -990,25 +996,58 @@ pub(crate) mod tests {
             let mut image = fixture.borrow_mut();
             image[57][0] |= 0xf0;
             image[57][1] |= 1;
-            add_delete_fixture_entry(&mut image, 56, 160, "apps", Stream::new(6, 512, 512, true), 0x10);
-            add_delete_fixture_entry(&mut image, 60, 0, "remove", Stream::new(7, 512, 512, true), 0x10);
-            add_delete_fixture_entry(&mut image, 60, 96, "keep",
-                Stream::new(if alias { 7 } else { 8 }, 512, 512, true), 0x10);
-            add_delete_fixture_entry(&mut image, 61, 0, "nested", Stream::new(9, 512, 512, true), 0x10);
-            add_delete_fixture_entry(&mut image, 63, 0, "data.bin", Stream::new(10, 4, 4, true), attrs);
+            add_delete_fixture_entry(
+                &mut image,
+                56,
+                160,
+                "apps",
+                Stream::new(6, 512, 512, true),
+                0x10,
+            );
+            add_delete_fixture_entry(
+                &mut image,
+                60,
+                0,
+                "remove",
+                Stream::new(7, 512, 512, true),
+                0x10,
+            );
+            add_delete_fixture_entry(
+                &mut image,
+                60,
+                96,
+                "keep",
+                Stream::new(if alias { 7 } else { 8 }, 512, 512, true),
+                0x10,
+            );
+            add_delete_fixture_entry(
+                &mut image,
+                61,
+                0,
+                "nested",
+                Stream::new(9, 512, 512, true),
+                0x10,
+            );
+            add_delete_fixture_entry(
+                &mut image,
+                63,
+                0,
+                "data.bin",
+                Stream::new(10, 4, 4, true),
+                attrs,
+            );
             image[64][..4].copy_from_slice(b"gone");
         }
         fixture
     }
 
+    type TransientReader<F> = (Arc<AtomicBool>, F);
+
     fn transient_reader(
         sectors: Vec<[u8; 512]>,
         fault: u32,
         error: Error,
-    ) -> (
-        Arc<AtomicBool>,
-        impl FnMut(u32, &mut [u8]) -> Result<(), Error>,
-    ) {
+    ) -> TransientReader<impl FnMut(u32, &mut [u8]) -> Result<(), Error>> {
         let trigger = Arc::new(AtomicBool::new(false));
         let fail = trigger.clone();
         let read = move |lba, out: &mut [u8]| {
@@ -1207,32 +1246,48 @@ pub(crate) mod tests {
         for cluster in 2..=10 {
             let index = cluster - 2;
             assert_eq!(
-                bytes[57][index / 8] & (1 << index % 8) != 0,
+                bytes[57][index / 8] & (1 << (index % 8)) != 0,
                 !matches!(cluster, 7 | 9 | 10),
             );
         }
         drop(bytes);
         drop(m);
         let mut m = Mounted::open_writable(
-            4096, 512, read_fixture(image.clone()), write_fixture(image, None),
-        ).unwrap();
+            4096,
+            512,
+            read_fixture(image.clone()),
+            write_fixture(image, None),
+        )
+        .unwrap();
         assert!(matches!(m.lookup("/apps/remove"), Err(Error::NotFound)));
         assert!(m.lookup("/apps/keep").unwrap().directory());
         let keep = m.lookup("/a.txt").unwrap();
         let mut contents = [0; 12];
-        assert_eq!(m.data.read(keep.stream, &mut Cursor::default(), 0, &mut contents), Ok(12));
+        assert_eq!(
+            m.data
+                .read(keep.stream, &mut Cursor::default(), 0, &mut contents),
+            Ok(12)
+        );
         assert_eq!(&contents, b"hello world!");
-        assert_eq!(m.remove_directory_tree("/apps/remove"), Err(Error::NotFound));
+        assert_eq!(
+            m.remove_directory_tree("/apps/remove"),
+            Err(Error::NotFound)
+        );
     }
 
     #[test]
     fn delete_preflight_does_not_write_on_alias_or_read_only_child() {
-        for (attrs, alias, error) in [(0x21, false, Error::ReadOnly), (0x20, true, Error::Corrupt)] {
+        for (attrs, alias, error) in [(0x21, false, Error::ReadOnly), (0x20, true, Error::Corrupt)]
+        {
             let image = app_delete_fixture(attrs, alias);
             let before = image.borrow().clone();
             let mut m = Mounted::open_writable(
-                4096, 512, read_fixture(image.clone()), write_fixture(image.clone(), None),
-            ).unwrap();
+                4096,
+                512,
+                read_fixture(image.clone()),
+                write_fixture(image.clone(), None),
+            )
+            .unwrap();
             assert_eq!(m.remove_directory_tree("apps/remove"), Err(error));
             assert!(!m.write_blocked);
             assert!(*image.borrow() == before);
@@ -1257,16 +1312,23 @@ pub(crate) mod tests {
                     image.borrow_mut()[lba as usize].copy_from_slice(data);
                     Ok(())
                 }
-            }).unwrap();
+            })
+            .unwrap();
             match m.remove_directory_tree("/apps/remove") {
-                Ok(()) => { completed = true; break; }
+                Ok(()) => {
+                    completed = true;
+                    break;
+                }
                 Err(error) => assert_eq!(error, Error::Io),
             }
             assert_eq!(m.remove_directory_tree("/apps/keep"), Err(Error::Dirty));
             if fail_at != 0 {
                 assert!(matches!(
                     Mounted::open_writable(
-                        4096, 512, read_fixture(image.clone()), write_fixture(image.clone(), None),
+                        4096,
+                        512,
+                        read_fixture(image.clone()),
+                        write_fixture(image.clone(), None),
                     ),
                     Err(Error::Dirty)
                 ));
@@ -1281,37 +1343,57 @@ pub(crate) mod tests {
     #[ignore = "requires the independently formatted disposable exFAT deletion image"]
     fn independently_formatted_image_tree_delete() {
         use std::{
-            env, fs::OpenOptions, io::{Read, Seek, SeekFrom, Write},
+            env,
+            fs::OpenOptions,
+            io::{Read, Seek, SeekFrom, Write},
         };
         let path = env::var_os("OGC_EXFAT_DELETE_IMAGE").expect("disposable image required");
         assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
-        let image = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let image = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
         let count = image.metadata().unwrap().len() / 512;
         let mut writer = image.try_clone().unwrap();
         let mut reader = image.try_clone().unwrap();
         let mut volume = crate::Volume::mount_writable_with_io(
-            count, 512,
+            count,
+            512,
             move |lba, out| {
-                reader.seek(SeekFrom::Start(u64::from(lba) * 512)).map_err(|_| Error::Io)?;
+                reader
+                    .seek(SeekFrom::Start(u64::from(lba) * 512))
+                    .map_err(|_| Error::Io)?;
                 reader.read_exact(out).map_err(|_| Error::Io)
             },
             move |lba, bytes| {
-                writer.seek(SeekFrom::Start(u64::from(lba) * 512)).map_err(|_| Error::Io)?;
+                writer
+                    .seek(SeekFrom::Start(u64::from(lba) * 512))
+                    .map_err(|_| Error::Io)?;
                 writer.write_all(bytes).map_err(|_| Error::Io)
             },
-        ).unwrap();
+        )
+        .unwrap();
         assert!(volume.stat("/apps/delete/nested/payload.bin").unwrap().size > 4096);
         assert!(volume.stat("/apps/keep/sentinel.txt").is_ok());
-        let mut old = volume.open_handle("/apps/delete/nested/payload.bin").unwrap();
+        let mut old = volume
+            .open_handle("/apps/delete/nested/payload.bin")
+            .unwrap();
         volume.remove_directory_tree("/apps/delete").unwrap();
-        assert_eq!(volume.read_handle(&mut old, &mut [0]), Err(Error::InvalidHandle));
+        assert_eq!(
+            volume.read_handle(&mut old, &mut [0]),
+            Err(Error::InvalidHandle)
+        );
         drop(volume);
         image.sync_all().unwrap();
         let mut reader = std::fs::File::open(&path).unwrap();
         let mut volume = crate::Volume::mount_with_reader(count, 512, move |lba, _, out| {
-            reader.seek(SeekFrom::Start(u64::from(lba) * 512)).map_err(|_| Error::Io)?;
+            reader
+                .seek(SeekFrom::Start(u64::from(lba) * 512))
+                .map_err(|_| Error::Io)?;
             reader.read_exact(out).map_err(|_| Error::Io)
-        }).unwrap();
+        })
+        .unwrap();
         assert!(matches!(volume.stat("/apps/delete"), Err(Error::NotFound)));
         let mut kept = volume.open("/apps/keep/sentinel.txt").unwrap();
         let mut output = [0; 32];

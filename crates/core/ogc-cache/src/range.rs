@@ -28,7 +28,7 @@ mod tests {
                 let expected = (0..33)
                     .filter(|i| {
                         let base = 0x1000 + i * 32;
-                        length != 0 && base <= start + length as usize - 1 && base + 32 > start
+                        length != 0 && base < start + length as usize && base + 32 > start
                     })
                     .count();
                 assert_eq!(

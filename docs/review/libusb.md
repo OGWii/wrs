@@ -257,3 +257,52 @@ read, resubmission, thread exit with borrowed storage, or destruction of
 callback state until matching completion and ownership handoff. Test a late
 reply from a prior generation. If exclusion cannot be established, retain
 a session-owned request and require explicit drain in a separate fix.
+
+## 2026-12-19: Allocation-free USB layout checks
+
+WRS base `27357ec59c0d8266952d1a60d65c4980c4a6f55f`. The SHA-256 of
+the tracked WRS build diff before the report was
+`0887b0a365687deb6e922f4cc315327e8ae49af617486c397ba7f9a1390a745f`.
+Independent source review found no change to allocation, routing,
+session ownership, or cleanup retry behavior. The higher-level USB
+mount and worker state are Rust-only. The read-only libogc reference
+`635e9e02878dbdc11a5077089e973df33a93fea5` is relevant to the
+underlying USB operations, not those higher-level types.
+
+The [production mount state](../../crates/services/ogc-blockfs/src/usb/mount_state.rs)
+keeps at most one active filesystem. Failed FAT unregister, transport
+retirement, and pending cleanup retain ownership for retry. The
+[registered host tests](../../crates/services/ogc-blockfs/tests/usb_mount_state.rs)
+use the same state code with controlled backends. The Wii PowerPC
+`usbstorage_capacity_probe` with `usb-read-only-mount-probe` compiled
+and linked in normal mode. DOL SHA-256: `d9a664b8b7b8319f58c80a0e2f9e6c0d7e609579b6bacb2679d33275e74b302f`.
+No device-backed mount ran. The production probe still needs separate
+FAT32 and exFAT USB fixtures, each with the expected `/nincfg.bin`.
+
+The [hotplug fixture](../../crates/services/ogc-controller/src/usb_hotplug_probe.rs)
+ran in guarded HBC `emulator-acceptance` from
+`79223e6dc9f9de996d68ba7981c7cd737e11db23`, compiled and linked with
+Rust `1.101.0-nightly` (`ea137335b78829b4514bf1b4c16302f74fab8581`),
+then converted with `cargo xtask elf-to-dol`.
+ELF SHA-256: `f270d58b5fbd81a8a740116e0ef0884b22f39ebd75cb318807bcb1dfbe0f6867`.
+DOL SHA-256: `41ba75c6961647721b5f0436405c9c39d031ebc13d434b215671401c1ad737f3`.
+The guarded `usb-controller-hotplug` case used Dolphin NoGUI
+`2609b-dirty`, headless Metal, a private profile, and no SD card.
+The guest confirmed simulated detach, late completion, close, replug,
+and browser input. It also verified that a failed close retains the
+same descriptor and error and requests a retry for that descriptor.
+The fixture does not exercise real IOS USB device or DMA traffic.
+No physical Wii ran.
+
+### Normal read-only mount probe rebuild
+
+The final Clippy source snapshot (working-diff SHA-256
+`2a2e4c8bce8e1433cad33026eed8a629795c080ed26230cca04fb9f2ab802363`)
+compiled and linked `usbstorage_capacity_probe` for Wii PowerPC in
+normal (`--no-dev`) mode with `usb-read-only-mount-probe`.
+DOL SHA-256:
+`43c4dad41b14030786ca76b37c127db09f7a3ed77b7dd18694b7be26d6947d27`.
+ELF SHA-256:
+`d12bb9a75d8fa9d1486550e12db06317cc7272d4b17e2b7ed40f049459f6529f`.
+The read-only volume, fixture-byte readback, and owned-session close
+were not run on USB media. This is build evidence only.

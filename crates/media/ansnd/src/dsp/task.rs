@@ -165,7 +165,7 @@ impl Transfer {
 
 /// Retire the current transfer only when the final word was acknowledged.
 #[cfg(any(target_arch = "powerpc", test))]
-pub(super) fn finish_pending_mail(
+pub(crate) fn finish_pending_mail(
     pending: &mut Option<Transfer>,
     poll: impl FnOnce(&mut Transfer) -> bool,
 ) -> bool {
@@ -182,7 +182,7 @@ pub(super) fn finish_pending_mail(
 /// Advance a retained cold-start transfer without restarting its cursor.
 /// The caller excludes callbacks and never uses this for a running cycle.
 #[cfg(any(target_arch = "powerpc", test))]
-pub(super) fn finish_startup_mail(
+pub(crate) fn finish_startup_mail(
     initialized: &mut bool,
     pending: &mut Option<Transfer>,
     poll: impl FnOnce(&mut Transfer) -> bool,
@@ -233,7 +233,7 @@ impl Default for Mixer {
 
 impl Mixer {
     #[cfg(any(target_arch = "powerpc", test))]
-    pub(super) fn completed_bank(&self) -> Option<usize> {
+    pub(crate) fn completed_bank(&self) -> Option<usize> {
         self.ready.then_some(self.bank)
     }
 
@@ -298,7 +298,7 @@ impl Mixer {
     /// Consume the released mix without queuing it to AI. The DSP has
     /// already rotated its bank, so the CPU must also rotate.
     #[cfg(target_arch = "powerpc")]
-    pub(super) fn discard_completed(&mut self) -> bool {
+    pub(crate) fn discard_completed(&mut self) -> bool {
         if !self.ready {
             return false;
         }
@@ -308,18 +308,18 @@ impl Mixer {
     }
 
     #[cfg(target_arch = "powerpc")]
-    pub(super) fn hold_resume(&mut self) {
+    pub(crate) fn hold_resume(&mut self) {
         self.yielding = false;
         self.asserted = false;
     }
 
     #[cfg(target_arch = "powerpc")]
-    pub(super) fn is_yielding(&self) -> bool {
+    pub(crate) fn is_yielding(&self) -> bool {
         self.yielding
     }
 
     #[cfg(target_arch = "powerpc")]
-    pub(super) fn prepare_rate_change(&mut self) -> Transfer {
+    pub(crate) fn prepare_rate_change(&mut self) -> Transfer {
         debug_assert!(!self.ready && !self.yielding && self.awaiting.is_none());
         self.yielding = true;
         self.asserted = false;
