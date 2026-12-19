@@ -16,7 +16,17 @@
         any(feature = "order-a", feature = "order-b", feature = "gains")
     ),
     all(feature = "order-a", any(feature = "order-b", feature = "gains")),
-    all(feature = "order-b", feature = "gains")
+    all(feature = "order-b", feature = "gains"),
+    all(
+        feature = "loop",
+        any(
+            feature = "half-rate",
+            feature = "clip",
+            feature = "order-a",
+            feature = "order-b",
+            feature = "gains"
+        )
+    )
 ))]
 compile_error!("select at most one PCM fixture feature");
 
@@ -39,7 +49,12 @@ const ORDER_A: bool = cfg!(feature = "order-a");
 const ORDER_B: bool = cfg!(feature = "order-b");
 const ORDER: bool = ORDER_A || ORDER_B;
 const GAINS: bool = cfg!(feature = "gains");
-const PROFILE: u32 = if GAINS {
+const LOOP: bool = cfg!(feature = "loop");
+const LOOP_START_FRAME: u32 = 17;
+const LOOP_REGION: (u32, u32) = (53, 226);
+const PROFILE: u32 = if LOOP {
+    5
+} else if GAINS {
     4
 } else if ORDER_A {
     2
@@ -93,7 +108,9 @@ const fn make_input(variant: usize) -> AlignedInput {
     let mut index = 0;
     while index < FRAMES {
         let plateau = index / 120;
-        let value = if GAINS && variant == 1 {
+        let value = if LOOP {
+            16 * (index as i16 - 300)
+        } else if GAINS && variant == 1 {
             GAINS_OTHER_PLATEAUS[plateau % GAINS_OTHER_PLATEAUS.len()]
         } else if CLIP || ORDER || GAINS {
             CLIP_PLATEAUS[plateau % CLIP_PLATEAUS.len()]
@@ -162,8 +179,8 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
             id,
             Config {
                 samples,
-                start: 0,
-                loop_region: None,
+                start: if LOOP { LOOP_START_FRAME } else { 0 },
+                loop_region: LOOP.then_some(LOOP_REGION),
                 rate: INPUT_RATE,
                 pitch: 1.0,
                 volume,

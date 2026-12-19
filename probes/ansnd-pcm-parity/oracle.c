@@ -21,11 +21,15 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 4
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), or 4 (gains)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 5
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), or 5 (loop)"
 #endif
 #if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
+#if ANSND_TEST_PROFILE == 5
+#error "The loop profile requires a 48000 Hz source"
+#else
 #error "The multivoice profiles require a 48000 Hz source"
+#endif
 #endif
 
 enum {
@@ -35,9 +39,11 @@ enum {
     ORDER_A = 2,
     ORDER_B = 3,
     GAINS = 4,
-    VOICE_COUNT = ANSND_TEST_PROFILE == SINGLE ? 1 : ANSND_TEST_PROFILE == CLIP ||
-                  ANSND_TEST_PROFILE == GAINS ? 2 : 3,
-    SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A ? 2 : 1,
+    LOOP = 5,
+    MULTIVOICE = ANSND_TEST_PROFILE >= CLIP && ANSND_TEST_PROFILE <= GAINS,
+    VOICE_COUNT = !MULTIVOICE ? 1 :
+                  ANSND_TEST_PROFILE == ORDER_A || ANSND_TEST_PROFILE == ORDER_B ? 3 : 2,
+    SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
     BANK_BYTES = 960,
     BANK_COUNT = 3,
     MARKER = 0x50434d42,
@@ -132,7 +138,7 @@ static void capture(void *buffer, u32 length, void *context)
 
 static int start_voices(const s32 voices[VOICE_COUNT])
 {
-#if ANSND_TEST_PROFILE != 0
+#if ANSND_TEST_PROFILE != 0 && ANSND_TEST_PROFILE != 5
     // Native start saves and restores IRQ state. The outer lock prevents the
     // DSP request callback from publishing an incomplete set of running voices.
     u32 irq = IRQ_Disable();
@@ -141,7 +147,7 @@ static int start_voices(const s32 voices[VOICE_COUNT])
     for (unsigned int i = 0; i < VOICE_COUNT && result == ANSND_ERROR_OK; ++i) {
         result = ansnd_start_voice((u32)voices[i]);
     }
-#if ANSND_TEST_PROFILE != 0
+#if ANSND_TEST_PROFILE != 0 && ANSND_TEST_PROFILE != 5
     IRQ_Restore(irq);
 #endif
     return result;
@@ -162,7 +168,9 @@ int main(void)
     VIDEO_WaitVSync();
 
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
-#if ANSND_TEST_PROFILE != 0
+#if ANSND_TEST_PROFILE == 5
+        samples[0][i] = (int16_t)(16 * ((int)i - 300));
+#elif ANSND_TEST_PROFILE != 0
         static const int16_t plateaus[] = {30000, -30000, 4096, -4096, 24000, -24000};
         samples[0][i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
 #if ANSND_TEST_PROFILE == 4
@@ -212,10 +220,13 @@ int main(void)
         .format = ANSND_VOICE_PCM_FORMAT_SIGNED_16_PCM,
         .channels = 1,
         .pitch = 1.0f,
-        .left_volume = ANSND_TEST_PROFILE != SINGLE ? 1.0f : 0.5f,
-        .right_volume = ANSND_TEST_PROFILE != SINGLE ? 1.0f : 0.25f,
+        .left_volume = MULTIVOICE ? 1.0f : 0.5f,
+        .right_volume = MULTIVOICE ? 1.0f : 0.25f,
         .frame_data_ptr = sample_address,
         .frame_count = FRAME_COUNT,
+        .start_offset = ANSND_TEST_PROFILE == LOOP ? 17 : 0,
+        .loop_start_offset = ANSND_TEST_PROFILE == LOOP ? 53 : 0,
+        .loop_end_offset = ANSND_TEST_PROFILE == LOOP ? 226 : 0,
     };
     s32 voices[VOICE_COUNT];
     for (unsigned int i = 0; i < VOICE_COUNT; ++i) {

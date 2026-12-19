@@ -25,13 +25,18 @@ case "$profile" in
     order-a) profile_code=2 ;;
     order-b) profile_code=3 ;;
     gains) profile_code=4 ;;
+    loop) profile_code=5 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, or gains" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, or loop" >&2
         exit 2
         ;;
 esac
 if [ "$profile_code" -ne 0 ] && [ "$source_rate" != 48000 ]; then
-    echo "The multivoice profiles require a 48000 Hz source" >&2
+    if [ "$profile" = loop ]; then
+        echo "The loop profile requires a 48000 Hz source" >&2
+    else
+        echo "The multivoice profiles require a 48000 Hz source" >&2
+    fi
     exit 2
 fi
 : "${DEVKITPRO:?Set DEVKITPRO}"

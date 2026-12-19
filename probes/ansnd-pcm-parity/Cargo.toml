@@ -10,6 +10,7 @@ clip = []
 order-a = []
 order-b = []
 gains = []
+loop = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

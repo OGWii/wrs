@@ -2980,3 +2980,14 @@ on two plateaus. Six pairs of signed sample values matched exactly.
 Earlier unity, half-rate, two-voice clip and three-voice order
 digests stayed unchanged. No production code changed or physical
 hardware ran. Looping playback remains open.
+
+## 2026-12-19: ANSND looped PCM
+
+The [loop fixture](probes/ansnd-pcm-parity/README.md#looped-mono-pcm)
+starts at source frame 17 and wraps from frame 225 to frame 53.
+Wii and GameCube Dolphin LLE matched pinned C for all 2,880
+bytes, including three wraps. The independent oracle checked
+all 720 right/left sample pairs without a phase adjustment.
+Earlier retained PCM digests stayed unchanged. No production
+code changed or physical hardware ran. Explicit stop-looping
+and ADPCM looping remain open.

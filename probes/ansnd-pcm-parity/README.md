@@ -150,6 +150,30 @@ Wii and GameCube Dolphin LLE. The 2,880-byte PCM SHA-256 was
 `ff60a7b168cfd28323003172d599c7789d7c985fbeed1bfe79e6367f326871cd`
 on both. No physical hardware ran.
 
+## Looped mono PCM
+
+The `loop` fixture plays a signed mono 48 kHz ramp
+(`16 * (frame - 300)`) at unity pitch with left/right gains
+0.5/0.25. Playback starts at source frame 17, then wraps
+from frame 225 to frame 53. The configured loop is half-open
+`[53, 226)`: the pinned C driver writes the inclusive DSP end
+address at frame 225 (`src/ansndlib.c:1020–1029`). The DSP
+reloads the loop address on overflow (`src/dspmixer.s:631–676`).
+
+The comparator checks all 720 stereo frames, in addition
+to comparing the 2,880 captured bytes with native C. The wraps
+occur at output frames 209, 382 and 555, in three different banks.
+At each wrap the DMA right/left values change from
+(−300, −600) to (−988, −1976), then (−984, −1968).
+There is no output phase adjustment. Both console runs
+matched this complete PCM SHA-256:
+
+`baf0510d610d77b36044e3c6e3e316130f04b1f9d4f53fb5ebea45ca47d04ba5`
+
+This fixture verifies loop boundaries and continued playback, not
+when an explicit stop-looping request reaches the DSP, ADPCM
+looping, or physical output.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -176,7 +200,7 @@ Pass the optional rate `24000` for the half-rate fixture, or
 `48000 clip` for clipping. Use `48000 order-a` and
 `48000 order-b` for the two slot orders. Use a different
 scratch parent for each rate and profile. Use
-`48000 gains` for the unequal-gain profile.
+`48000 gains` for unequal gains or `48000 loop` for looping.
 
 ## Reproduce the Rust fixtures
 
@@ -191,7 +215,8 @@ cargo xtask build-dol ansnd-pcm-parity --bin ansnd-pcm-parity \
 Use `--probe-features half-rate` for 24 kHz input or
 `--probe-features clip` for the two-voice Wii build. Select
 `--probe-features order-a` or `--probe-features order-b` for order,
-or `--probe-features gains` for unequal gains.
+`--probe-features gains` for unequal gains, or
+`--probe-features loop` for looping.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -205,7 +230,7 @@ with elf2dol, or `--backend rust` with the built xtask executable.
 Pass `--source-rate 24000` for the half-rate run or
 `--profile clip` for the two-voice run. Pass `--profile order-a` or
 `--profile order-b` for the three-voice runs, or `--profile gains`
-for unequal gains. Use
+for unequal gains. For looping, use `--profile loop`. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture.
 The unity runs must also match the retained unity SHA-256.

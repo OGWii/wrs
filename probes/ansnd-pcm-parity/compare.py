@@ -17,7 +17,11 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop")
+PLAY_START = 17
+LOOP_START = 53
+LOOP_END = 226
+LOOP_CAPTURE_FRAMES = 720
 
 
 def mix_level(samples_and_gains):
@@ -38,6 +42,19 @@ def ordered_level(level, signs):
 def gain_levels():
     for samples in zip(*GAIN_INPUT):
         yield tuple(mix_level(zip(samples, gains)) for gains in GAIN_Q15)
+
+
+def loop_levels():
+    # The C PCM configuration encodes an inclusive accelerator end as
+    # base + LOOP_END - 1. Overflow reloads the loop start. Compare the
+    # timeline from the first captured frame, without trimming or shifting.
+    intro = LOOP_END - PLAY_START
+    period = LOOP_END - LOOP_START
+    for frame in range(LOOP_CAPTURE_FRAMES):
+        index = PLAY_START + frame if frame < intro else LOOP_START + (frame - intro) % period
+        sample = 16 * (index - 300)
+        # Exact Q15 quarter and half gain. The bank stores right then left.
+        yield sample // 4, sample // 2
 
 
 def read_capture(directory, backend):
@@ -91,6 +108,8 @@ def main(c_directory, rust_directory, profile="single"):
     elif profile == "gains":
         checks = ((60 + 120 * i, pair, 0)
                   for i, pair in enumerate(gain_levels()))
+    elif profile == "loop":
+        checks = ((frame, pair, 0) for frame, pair in enumerate(loop_levels()))
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")
