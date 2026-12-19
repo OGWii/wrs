@@ -394,3 +394,16 @@ no byte, and modifier and neighboring-key controls. The same fixture also
 checked existing LED, lock, Japanese and unmapped usage behavior. The host
 comparison found no new public Compose or dead-key differences. This is
 not live USB, Compose-wide or physical hardware evidence.
+
+## Italian Caps Lock symbols
+
+The Italian layout now emits `Ì` and `Ù` for Caps Lock without Shift on
+HID usages 46, 49 and 50. Both aliases for the grave-accented u agree.
+Shift still selects `^` and `§`, even when Caps Lock is set.
+
+The pinned source host check corrected 18 ordinary event rows, with
+unchanged neighboring controls and public Compose output. The Wii
+Dolphin fixture reuses the German modifier and FIFO checks and exercises
+both the event symbol and stdin byte. Prior German, Japanese, unmapped,
+lock and LED controls remain in the same runner. No live USB, physical
+keyboard or broader Compose parity claim.

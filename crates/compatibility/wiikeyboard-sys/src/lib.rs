@@ -745,11 +745,8 @@ fn layout_symbol(layout: u8, key: u8, shifted: bool) -> Option<u16> {
         (4, 38) => (b'9' as u16, b')' as u16),
         (4, 39) => (b'0' as u16, b'=' as u16),
         (4, 45) => (b'\'' as u16, b'?' as u16),
-        (4, 46) => (0x00ec, b'^' as u16),
         (4, 47) => (0x00e8, 0x00e9),
         (4, 48) => (b'+' as u16, b'*' as u16),
-        (4, 49) => (0x00f9, 0x00a7),
-        (4, 50) => (0x00f9, 0x00a7),
         (4, 51) => (0x00f2, 0x00c7),
         (4, 52) => (0x00e0, 0x00b0),
         (4, 53) => (b'\\' as u16, b'|' as u16),
@@ -4088,14 +4085,9 @@ pub fn dolphin_keyboard_german_caps_probe() -> (u16, u16, u16, bool) {
                 (51, 0x00f6, 0x00d6),
                 (52, 0x00e4, 0x00c4),
             ] {
-                for caps in [false, true] {
-                    for shift in [false, true] {
-                        let symbol = if caps || shift { upper } else { lower };
-                        for mode in [0, MOD_MODESHIFT, MOD_MODESHIFT | MOD_CONTROL_L] {
-                            probe_german_caps_case(&mut counts, key, symbol, caps, shift, mode);
-                        }
-                    }
-                }
+                probe_caps_matrix(&mut counts, key, true, |caps, shift, _| {
+                    if caps || shift { upper } else { lower }
+                });
             }
             for (key, symbol) in [
                 (4, 0x0041),
@@ -4108,21 +4100,67 @@ pub fn dolphin_keyboard_german_caps_probe() -> (u16, u16, u16, bool) {
                 (104, 0xf500),
                 (120, 0xf500),
             ] {
-                probe_german_caps_case(&mut counts, key, symbol, true, false, 0);
+                probe_caps_case(&mut counts, key, symbol, true, false, 0, false);
             }
         }
         counts
     })
 }
 
+/// Check Italian accent-row Caps projection in the cold FIFO and stdin reader.
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
-fn probe_german_caps_case(
+#[doc(hidden)]
+pub fn dolphin_keyboard_italian_caps_probe() -> (u16, u16, u16, bool) {
+    probe_stdin::run(|| {
+        let mut counts = [0; 3];
+        probe_fifo::reset();
+        KEYBOARD_LAYOUT.store(4, Ordering::Release);
+        // Pinned wscons normal/shift/Caps/Caps+Shift, then the AltGr equivalents.
+        for (key, tested, columns) in [
+            (46, true, [0xec, 0x5e, 0xcc, 0x5e, 0xec, 0x5e, 0xcc, 0x5e]),
+            (49, true, [0xf9, 0xa7, 0xd9, 0xa7, 0xf9, 0xa7, 0xd9, 0xa7]),
+            (50, true, [0xf9, 0xa7, 0xd9, 0xa7, 0xf9, 0xa7, 0xd9, 0xa7]),
+            (45, false, [0x27, 0x3f, 0x27, 0x3f, 0x27, 0x3f, 0x27, 0x3f]),
+            (47, false, [0xe8, 0xe9, 0xc8, 0xe9, 0x7b, 0x5b, 0x7b, 0x5b]),
+            (48, false, [0x2b, 0x2a, 0x2b, 0x2a, 0x7d, 0x5d, 0x7d, 0x5d]),
+            (51, false, [0xf2, 0xc7, 0xd2, 0xc7, 0x40, 0x40, 0x40, 0x40]),
+            (52, false, [0xe0, 0xb0, 0xc0, 0xb0, 0x23, 0x23, 0x23, 0x23]),
+            (53, false, [0x5c, 0x7c, 0x5c, 0x7c, 0x5c, 0x7c, 0x5c, 0x7c]),
+        ] {
+            probe_caps_matrix(&mut counts, key, tested, |caps, shift, altgr| {
+                columns[usize::from(altgr) * 4 + usize::from(caps) * 2 + usize::from(shift)]
+            });
+        }
+        counts
+    })
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+fn probe_caps_matrix(
+    counts: &mut [u16; 3],
+    key: u8,
+    tested: bool,
+    expected: impl Fn(bool, bool, bool) -> u16,
+) {
+    for caps in [false, true] {
+        for shift in [false, true] {
+            for mode in [0, MOD_MODESHIFT, MOD_MODESHIFT | MOD_CONTROL_L] {
+                let symbol = expected(caps, shift, mode == MOD_MODESHIFT);
+                probe_caps_case(counts, key, symbol, caps, shift, mode, tested);
+            }
+        }
+    }
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+fn probe_caps_case(
     counts: &mut [u16; 3],
     key: u8,
     symbol: u16,
     caps: bool,
     shift: bool,
     mode: u16,
+    tested: bool,
 ) {
     const P: i32 = USBKEYBOARD_PRESSED;
     const R: i32 = USBKEYBOARD_RELEASED;
@@ -4142,7 +4180,6 @@ fn probe_german_caps_case(
             }
         }
     }
-    let tested = matches!(key, 47 | 51 | 52);
     counts[if tested { 0 } else { 2 }] += u16::from(probe_stdin::check(P, key, active, symbol));
     for (enabled, modifier, flags, code) in start.into_iter().rev() {
         if enabled {
