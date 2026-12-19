@@ -650,10 +650,11 @@ fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
             | LAYOUT_US_IOPENER
             | LAYOUT_US_IOPENER_SWAPCTRLCAPS
     );
-    // Pinned English descriptors leave 102/103 absent. Emit an explicit
-    // Void so the reader receives one NUL, not a filtered event.
+    // Pinned English descriptors leave these report usages absent. Emit
+    // an explicit Void so the reader receives one NUL, not a filtered event.
     if (key_code == 100 && us_family)
-        || (matches!(key_code, 102 | 103) && (us_family || layout == LAYOUT_UK))
+        || (matches!(key_code, 102 | 103 | 130..=223 | 232..=255)
+            && (us_family || layout == LAYOUT_UK))
     {
         return KS_VOID_SYMBOL;
     }
@@ -4351,6 +4352,194 @@ pub fn dolphin_keyboard_us_iso_void_probe() -> (u16, u16, u16, u16, bool) {
         counts
     });
     (press, release, controls, compose, clean)
+}
+
+/// Check absent English ranges through the real report transition entry.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_english_scan_void_probe() -> (u16, u16, u16, u16, bool) {
+    const P: i32 = USBKEYBOARD_PRESSED;
+    const R: i32 = USBKEYBOARD_RELEASED;
+    let mut compose = 0;
+    let (press, release, controls, clean) = probe_stdin::run(|| {
+        let mut counts = [0; 3];
+        for layout in [
+            0,
+            LAYOUT_UK,
+            LAYOUT_US_SWAPCTRLCAPS,
+            LAYOUT_US_DVORAK,
+            LAYOUT_US_DVORAK_SWAPCTRLCAPS,
+            LAYOUT_US_IOPENER,
+            LAYOUT_US_IOPENER_SWAPCTRLCAPS,
+        ] {
+            probe_fifo::reset();
+            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+            for key in (130..=223).chain(232..=255) {
+                let mut previous = ScanSnapshot::default();
+                let mut entered = [0; 6];
+                let position = usize::from(key) % entered.len();
+                entered[position] = key;
+                counts[0] += probe_scan_projection(
+                    &mut previous,
+                    0,
+                    entered,
+                    &[(P, key, 0, Some(KS_VOID_SYMBOL))],
+                );
+                let mut moved = [0; 6];
+                moved[(position + 1) % entered.len()] = key;
+                counts[2] += probe_scan_projection(
+                    &mut previous,
+                    2,
+                    moved,
+                    &[(P, 225, MOD_SHIFT_L, Some(KS_SHIFT_L))],
+                );
+                let released = probe_scan_projection_mask(
+                    &mut previous,
+                    0,
+                    [0; 6],
+                    &[
+                        (R, 225, 0, Some(KS_SHIFT_L)),
+                        (R, key, 0, Some(KS_VOID_SYMBOL)),
+                    ],
+                );
+                counts[2] += u16::from(released & 1 != 0);
+                counts[1] += u16::from(released & 2 != 0);
+            }
+            for key in [130, 255] {
+                for shift_first in [false, true] {
+                    compose += probe_english_scan_void_compose(key, shift_first);
+                }
+            }
+        }
+        probe_fifo::reset();
+        KEYBOARD_LAYOUT.store(0, Ordering::Release);
+        let mut previous = ScanSnapshot::default();
+        counts[2] += probe_scan_projection(
+            &mut previous,
+            0,
+            [4, 5, 0, 0, 0, 0],
+            &[(P, 4, 0, Some(0x61)), (P, 5, 0, Some(0x62))],
+        );
+        counts[2] += probe_scan_projection(
+            &mut previous,
+            1,
+            [6, 7, 0, 0, 0, 0],
+            &[
+                (P, 224, MOD_CONTROL_L, Some(KS_CONTROL_L)),
+                (R, 4, MOD_CONTROL_L, Some(0x61)),
+                (P, 6, MOD_CONTROL_L, Some(0x63)),
+                (R, 5, MOD_CONTROL_L, Some(0x62)),
+                (P, 7, MOD_CONTROL_L, Some(0x64)),
+            ],
+        );
+        counts[2] += probe_scan_projection(
+            &mut previous,
+            0,
+            [0; 6],
+            &[
+                (R, 224, 0, Some(KS_CONTROL_L)),
+                (R, 6, 0, Some(0x63)),
+                (R, 7, 0, Some(0x64)),
+            ],
+        );
+        counts
+    });
+    (press, release, controls, compose, clean)
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+type EnglishScanEdge = (i32, u8, u16, Option<u16>);
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+fn probe_scan_projection(
+    previous: &mut ScanSnapshot,
+    modifiers: u16,
+    keycodes: [u8; 6],
+    expected: &[EnglishScanEdge],
+) -> u16 {
+    probe_scan_projection_mask(previous, modifiers, keycodes, expected).count_ones() as u16
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+fn probe_scan_projection_mask(
+    previous: &mut ScanSnapshot,
+    modifiers: u16,
+    keycodes: [u8; 6],
+    expected: &[EnglishScanEdge],
+) -> u8 {
+    let next = ScanSnapshot {
+        modifiers,
+        keycodes,
+    };
+    let (mut i, mut checked) = (0, 0);
+    let accepted = emit_scan_transitions(*previous, next, |edge, key| {
+        if let Some(&(wanted_edge, wanted_key, flags, symbol)) = expected.get(i) {
+            let passed = match symbol {
+                Some(symbol) => probe_stdin::check(edge, key, flags, symbol),
+                None => probe_stdin::check_absent(edge, key, flags),
+            };
+            if wanted_edge == edge && wanted_key == key && passed {
+                checked |= 1 << i;
+            }
+        } else {
+            let _ = probe_stdin::check_absent(edge, key, 0);
+        }
+        i += 1;
+    });
+    if accepted {
+        *previous = next;
+    }
+    if accepted && i == expected.len() {
+        checked
+    } else {
+        0
+    }
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+fn probe_english_scan_void_compose(key: u8, shift_first: bool) -> u16 {
+    const P: i32 = USBKEYBOARD_PRESSED;
+    const R: i32 = USBKEYBOARD_RELEASED;
+    let mut previous = ScanSnapshot::default();
+    let mut score = 0;
+    let selected = match KEYBOARD_LAYOUT.load(Ordering::Acquire) {
+        LAYOUT_US_DVORAK | LAYOUT_US_DVORAK_SWAPCTRLCAPS => 0x78,
+        _ => 0x62,
+    };
+    let (retained, first_release, second_release) = if shift_first {
+        (
+            0x40,
+            (R, 225, MOD_META_R | MOD_COMPOSE, Some(KS_SHIFT_L)),
+            (R, 230, MOD_COMPOSE, None),
+        )
+    } else {
+        (
+            2,
+            (R, 230, MOD_SHIFT_L | MOD_COMPOSE, None),
+            (R, 225, MOD_COMPOSE, Some(KS_SHIFT_L)),
+        )
+    };
+    for (flags, usage, expected) in [
+        (2, 0, (P, 225, MOD_SHIFT_L, Some(KS_SHIFT_L))),
+        (
+            0x42,
+            0,
+            (P, 230, MOD_SHIFT_L | MOD_META_R | MOD_COMPOSE, None),
+        ),
+        (retained, 0, first_release),
+        (0, 0, second_release),
+        (0, key, (P, key, MOD_COMPOSE, None)),
+        (0, 0, (R, key, MOD_COMPOSE, None)),
+        (0, key, (P, key, 0, Some(KS_VOID_SYMBOL))),
+        (0, 0, (R, key, 0, Some(KS_VOID_SYMBOL))),
+        (0, 5, (P, 5, 0, Some(selected))),
+        (0, 0, (R, 5, 0, Some(selected))),
+        (0, key, (P, key, 0, Some(KS_VOID_SYMBOL))),
+        (0, 0, (R, key, 0, Some(KS_VOID_SYMBOL))),
+    ] {
+        score += probe_scan_projection(&mut previous, flags, [usage, 0, 0, 0, 0, 0], &[expected]);
+    }
+    score
 }
 
 /// Cold keyboard-open result projection over inert typed USB results.

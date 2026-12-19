@@ -433,3 +433,17 @@ The English fixture checks both ordinary and shifted held/release
 paths as well as Compose recovery after each modifier-release order.
 The 102/103 controls still run across all seven English layouts.
 No full Compose, physical keyboard, or native USB claim.
+
+## English scanner-bound absent ranges
+
+The ordinary scan transition path accepts bytes above 3 in the key
+array. The seven English maps have no entry for 130–223 or 232–255.
+Those values now report Void and contribute one NUL on press, with
+no stdin byte on release. Modifier bits and other layouts are unchanged.
+
+The host comparison fed complete synthetic boot reports through the
+pinned C scan loop and matching Rust transitions. The private Wii
+fixture used the production transition emitter and checked every
+code/layout pair, retained keys moving slots, modifier order and
+Compose recovery. It does not run the actual input provider or
+establish that a physical boot keyboard emits these values.
