@@ -53,3 +53,17 @@ inert host comparison. A private Dolphin fixture passed ten named cases
 on Wii and ten on GameCube. It checked the production-shared masks and
 cold public status. It did not run audio playback, the native mixer
 callback, or physical hardware. Timing and callback order remain open.
+
+## ASND buffer ownership query
+
+Pinned C masks external interrupts while testing pointer membership. The
+Rust query now uses the existing interrupt guard for all three reads. This
+prevents an IRQ from promoting a pending buffer between those reads. It
+does not make the full foreground mixer or its callback path atomic.
+
+No-audio Wii and GameCube Dolphin runs checked busy and free answers,
+invalid slots, return to the incoming interrupt state, and the result
+after pending-buffer promotion. The supplemental C fixture stages that
+record without running the DSP path. The exact linked Rust instructions
+confirm that every membership read is inside the guarded region. No
+live interrupt injection, playback, or physical console was tested.

@@ -438,7 +438,7 @@ asnd-sys,src/lib.rs,add_buffer,656,hardware,hardware-probe,probes/ogc-system-pro
 asnd-sys,src/lib.rs,copy_from_slice,470,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 asnd-sys,src/lib.rs,end,1043,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 asnd-sys,src/lib.rs,get_audio_rate,1083,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
-asnd-sys,src/lib.rs,get_dsp_process_time,1326,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
+asnd-sys,src/lib.rs,get_dsp_process_time,1328,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 asnd-sys,src/lib.rs,get_first_unused_voice,1248,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 asnd-sys,src/lib.rs,get_sample_counter,1063,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 asnd-sys,src/lib.rs,get_samples_per_tick,1067,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
@@ -452,7 +452,7 @@ asnd-sys,src/lib.rs,set_callback,1075,hardware,hardware-probe,probes/ogc-system-
 asnd-sys,src/lib.rs,set_infinite_voice_owned,1171,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 asnd-sys,src/lib.rs,set_voice_owned,1163,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 asnd-sys,src/lib.rs,status_voice,1234,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
-asnd-sys,src/lib.rs,test_voice_buffer_ready,1312,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
+asnd-sys,src/lib.rs,test_voice_buffer_ready,1314,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,run
 modplay-capi,src/lib.rs,get_effect,2514,compatibility-forwarder,host-test,crates/abi/modplay-capi/tests/parser.rs,mod_set_mod_falls_back_to_15_instrument_legacy_layout
 modplay-capi,src/lib.rs,get_effect_op,2522,compatibility-forwarder,host-test,crates/abi/modplay-capi/tests/parser.rs,mod_set_mod_falls_back_to_15_instrument_legacy_layout
 modplay-capi,src/lib.rs,get_instr,2506,compatibility-forwarder,host-test,crates/abi/modplay-capi/tests/parser.rs,mod_set_mod_falls_back_to_15_instrument_legacy_layout
@@ -1711,12 +1711,12 @@ asnd-sys,src/lib.rs,buffer,588,hardware,hardware-probe,probes/ogc-system-probe/s
 asnd-sys,src/lib.rs,buffer_count,647,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,change_pitch_voice,1261,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,change_volume_voice,1269,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
-asnd-sys,src/lib.rs,get_dsp_percent_use,1322,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
+asnd-sys,src/lib.rs,get_dsp_percent_use,1324,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,get_time,1059,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,get_timer_voice,1292,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,is_empty,502,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,len,498,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
-asnd-sys,src/lib.rs,note,1330,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
+asnd-sys,src/lib.rs,note,1332,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,set_infinite_voice,1113,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,set_time,1071,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys
 asnd-sys,src/lib.rs,set_voice,1093,hardware,hardware-probe,probes/ogc-system-probe/src/sound_probe.rs,probe_asnd_sys

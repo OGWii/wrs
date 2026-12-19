@@ -1298,6 +1298,8 @@ pub fn test_pointer(voice: i32, pointer: *mut c_void) -> i32 {
         return SND_INVALID;
     };
     let ptr = mem_virtual_to_physical(pointer.cast_const()) as usize;
+    // Promotion can move the pending buffer into the primary during this query.
+    let _guard = ogc_sys::InterruptGuard::new();
     if ptr != 0
         && (VOICE_BACKUP_PTR[slot].load(Ordering::Acquire) == ptr
             || VOICE_PTR_1[slot].load(Ordering::Acquire) == ptr
