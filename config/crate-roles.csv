@@ -21,6 +21,7 @@ native-cond-order,probes/tuxedo-cond-order,probe,native-condition-order,probes,f
 ansnd-allocate,probes/ansnd-allocate,probe,native-ansnd-allocate,probes,false,probe,pure,audio-probe
 ansnd-adpcm-addresses,probes/ansnd-adpcm-addresses,probe,native-ansnd-adpcm,probes,false,probe,pure,audio-probe
 ansnd-active-count,probes/ansnd-active-count,probe,native-ansnd-count,probes,false,probe,pure,audio-probe
+ansnd-bundled-layout,probes/ansnd-bundled-layout,probe,native-ansnd-layout,probes,false,probe,pure,audio-probe
 startup-ip-ram,probes/startup-ip-ram,probe,startup-ip-ram,probes,false,probe,pure,network-probe
 tuxedo-mailbox-order,probes/tuxedo-mailbox-order,probe,native-mailbox-order,probes,false,probe,pure,lwp-probe
 mad-sys,crates/media/mad-sys,media,mp3-decoder,audio,true,reject,pure,audio-probe

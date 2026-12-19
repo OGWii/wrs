@@ -3393,3 +3393,4 @@ ansnd,src/lib.rs,allocate,210,pure,hardware-probe,probes/ansnd-allocate/src/main
 ansnd,src/dsp/runtime.rs,attach,503,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach
 ansnd,src/dsp/runtime.rs,attach_default,613,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach_default
 ansnd,src/dsp/runtime.rs,attach_registered,598,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach_registered
+ansnd,src/dsp/task.rs,bundled,40,pure,hardware-probe,probes/ansnd-bundled-layout/src/main.rs,probe_bundled,Layout::bundled

@@ -2903,3 +2903,13 @@ that attachment. Replacing registration after retirement changed the
 next callback. On GameCube the empty registration kept both previous
 callbacks quiet while voice callbacks continued. No runtime
 implementation changed, and no physical hardware was used.
+
+## 2026-12-19: ANSND bundled DSP layout
+
+The [bundled layout report](docs/review/evidence/2026-12-19-ansnd-bundled-layout/README.md)
+records 24 Wii layout fields and 18 groups of GameCube checks in
+private Dolphin. The aligned resident 1,184-byte mixer matched the
+recorded upstream digest on both consoles. The probes verified
+address mapping, range limits and overlap rejection without
+attaching a DSP task. No production implementation changed and no
+physical hardware was used.

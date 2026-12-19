@@ -1,0 +1,10 @@
+[package]
+name = "ansnd-bundled-gc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+ansnd = { path = "../../crates/media/ansnd" }
+ogc-dsp = { path = "../../crates/hardware/ogc-dsp" }
+ogc-sys = { path = "../../crates/abi/ogc-sys" }
+[workspace]
