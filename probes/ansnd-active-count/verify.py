@@ -16,6 +16,8 @@ FIELDS = (
     "unsupported_unchanged", "cold_dma_stopped", "duplicate_cold_unchanged",
     "duplicate_running_unchanged", "rejected_callbacks_unused", "retired_dma_stopped",
     "reattach_32khz_cold", "replacement_callbacks", "second_safe_retire",
+    "default_starts_from_32khz", "registered_from_empty", "default_cold_48khz",
+    "default_explicit_start", "default_registered_callback", "default_safe_retire",
 )
 
 def run(args):
@@ -101,6 +103,7 @@ DebugModeEnabled=True
     expected = dict(zip(FIELDS, (
         0x414e5343, 1, 1, 0, 1, 2, 3, 0, 1, 1,
         1, 1, 1, 1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1,
     ), strict=True))
     differences = {name: {"expected": expected[name], "actual": actual[name]}
                    for name in expected if actual[name] != expected[name]}

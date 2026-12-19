@@ -14,7 +14,7 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 const OUTPUT: Output = Output::Wii48;
 const TICKS_PER_SECOND: u64 = 60_750_000;
 const TIMEOUT: u64 = 2 * TICKS_PER_SECOND;
-const RESULT_WORDS: usize = 19;
+const RESULT_WORDS: usize = 25;
 
 #[repr(align(32))]
 struct Pcm([u8; 960]);
@@ -53,6 +53,7 @@ static PUBLISHED: AtomicU32 = AtomicU32::new(u32::MAX);
 static MIXED_PCM: AtomicBool = AtomicBool::new(false);
 static ALTERNATE_VOICES: AtomicBool = AtomicBool::new(false);
 static ALTERNATE_AUDIO: AtomicBool = AtomicBool::new(false);
+static DEFAULT_AUDIO: AtomicBool = AtomicBool::new(false);
 
 #[used]
 #[unsafe(no_mangle)]
@@ -235,6 +236,58 @@ fn probe_attach(result: &mut [u32; RESULT_WORDS]) {
     }
 }
 
+fn default_audio(_: &mut [u8; 960]) {
+    DEFAULT_AUDIO.store(true, Ordering::Release);
+}
+
+fn probe_attach_default(result: &mut [u32; RESULT_WORDS]) {
+    // The previous attachment selected 32 kHz and retired successfully.
+    // A different starting rate proves that default attachment changes it.
+    result[19] =
+        (result[18] == 1 && dma_profile() == (ogc_audio::AI_SAMPLERATE_32KHZ, false, 0)).into();
+    if result[19] == 0 {
+        return;
+    }
+    ALTERNATE_VOICES.store(false, Ordering::Release);
+    ALTERNATE_AUDIO.store(false, Ordering::Release);
+
+    // SAFETY: Main still exclusively owns AI/DSP. The static callbacks are
+    // nonblocking; alternate_voices leaves the cold zeroed blocks inactive.
+    unsafe {
+        result[20] = runtime::register_audio_callback(Some(default_audio))
+            .is_none()
+            .into();
+        let attached = runtime::attach_default(alternate_voices).is_ok();
+        result[21] = (attached
+            && dma_profile() == (ogc_audio::AI_SAMPLERATE_48KHZ, false, 0)
+            && !DEFAULT_AUDIO.load(Ordering::Acquire))
+        .into();
+        if !attached {
+            runtime::register_audio_callback(None);
+            return;
+        }
+        result[22] = wait(|| runtime::start_dma().is_ok()).into();
+        result[23] = (result[22] == 1
+            && wait(|| {
+                ALTERNATE_VOICES.load(Ordering::Acquire) && DEFAULT_AUDIO.load(Ordering::Acquire)
+            })
+            && !ALTERNATE_AUDIO.load(Ordering::Acquire)
+            && ogc_audio::get_dsp_sample_rate() == ogc_audio::AI_SAMPLERATE_48KHZ
+            && ogc_audio::get_dma_enable_flag() != 0)
+            .into();
+
+        if wait(|| runtime::retire().is_ok()) {
+            let previous = runtime::register_audio_callback(None);
+            result[24] = (dma_profile() == (ogc_audio::AI_SAMPLERATE_48KHZ, false, 0)
+                && matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady))
+                && previous.is_some_and(|callback| {
+                    core::ptr::fn_addr_eq(callback, default_audio as runtime::AudioCallback)
+                }))
+            .into();
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
     let mut result = [0; RESULT_WORDS];
@@ -250,6 +303,7 @@ extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
         unsafe { (*IMAGES.0.get())[index] = Some(block) };
     }
     probe_attach(&mut result);
+    probe_attach_default(&mut result);
     finish(result)
 }
 

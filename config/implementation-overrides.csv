@@ -263,3 +263,4 @@ wiikeyboard-sys,src/lib.rs,dolphin_keyboard_english_scan_void_probe,pure,system-
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_english_held_identity_probe,pure,system-probe,Opt-in English held identity through inert scan transitions; no physical USB claim
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_configured_map_provider_probe,pure,keyboard-configured-map-provider-probe,Dedicated inert English configured-map provider; no real file or USB
 ansnd,src/dsp/runtime.rs,attach,hardware,audio-probe,Private Dolphin verifies attachment and callback ownership; physical AI/DSP and rejected scheduler paths stay open
+ansnd,src/dsp/runtime.rs,attach_default,hardware,audio-probe,Private Wii and GameCube Dolphin verify the 48 kHz default and registered postmix callback; physical AI/DSP remain open

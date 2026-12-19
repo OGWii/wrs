@@ -2882,3 +2882,13 @@ without replacing the callbacks or rate, and both consoles
 accepted a new attachment after retirement. The Rust split
 startup model remains distinct from the C lifecycle. No
 production implementation changed and no physical hardware ran.
+
+## 2026-12-19: ANSND default attachment
+
+The [default attachment report](docs/review/evidence/2026-12-19-ansnd-attach-default/README.md)
+records 25 Wii and 23 GameCube private Dolphin LLE checks. Both
+consoles switched from 32 to 48 kHz, held DMA off until explicitly
+started, and used the registered postmix callback rather than
+the earlier explicit callback. Retirement stopped DMA and kept
+the callback registered until cleared. No runtime implementation
+changed, and no physical hardware was used.

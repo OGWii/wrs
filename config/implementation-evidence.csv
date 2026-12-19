@@ -3391,3 +3391,4 @@ ansnd,src/dsp/runtime.rs,active_voice_count,675,pure,hardware-probe,probes/ansnd
 ansnd,src/dsp.rs,adpcm_addresses,167,pure,hardware-probe,probes/ansnd-adpcm-addresses/src/main.rs,make_image
 ansnd,src/lib.rs,allocate,210,pure,hardware-probe,probes/ansnd-allocate/src/main.rs,probe_allocate
 ansnd,src/dsp/runtime.rs,attach,503,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach
+ansnd,src/dsp/runtime.rs,attach_default,613,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach_default
