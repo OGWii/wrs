@@ -9,6 +9,12 @@ fn main() {}
 static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
 #[cfg(target_arch = "powerpc")]
+const PROBE_HEAP_SIZE: usize = 64 * 1024;
+
+#[cfg(target_arch = "powerpc")]
+static mut PROBE_HEAP: [u8; PROBE_HEAP_SIZE] = [0; PROBE_HEAP_SIZE];
+
+#[cfg(target_arch = "powerpc")]
 #[unsafe(export_name = "main")]
 pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
     let mask = wiikeyboard_sys::dolphin_keyboard_led_owner_probe();
@@ -30,12 +36,49 @@ pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
         ));
     }
     ogc_system::report(format_args!("KEYBOARD_LED_OWNER_RESULT mask={mask:x}\n"));
-    i32::from(mask != 0x7f)
+    // The standalone probe owns this region. The event FIFO allocates from it.
+    let heap = unsafe {
+        ALLOC.initialize_region(core::ptr::addr_of_mut!(PROBE_HEAP).cast(), PROBE_HEAP_SIZE)
+    };
+    if let Err(error) = heap {
+        ogc_system::report(format_args!(
+            "KEYBOARD_LOCK_DISPATCH_HEAP error={error:?}\n"
+        ));
+        return 1;
+    }
+    ogc_system::report(format_args!("KEYBOARD_LOCK_DISPATCH_HEAP ready\n"));
+    let (edges, diagnostics) = wiikeyboard_sys::dolphin_keyboard_lock_dispatch_probe();
+    for (i, name) in [
+        "negative_report_recorded",
+        "control_preserves_failure",
+        "positive_preserves_failure",
+        "close_status_unchanged",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ogc_system::report(format_args!(
+            "KEYBOARD_LOCK_DISPATCH_DIAGNOSTIC {name}={}\n",
+            diagnostics & (1 << i) != 0
+        ));
+    }
+    ogc_system::report(format_args!(
+        "KEYBOARD_LOCK_DISPATCH_DIAGNOSTICS_RESULT mask={diagnostics:x}\n"
+    ));
+    for (i, name) in ["us", "fr", "us_swapctrlcaps"].into_iter().enumerate() {
+        let layout = (edges >> (16 * i)) & 0xffff;
+        ogc_system::report(format_args!("KEYBOARD_LOCK_DISPATCH {name}={layout:04x}\n"));
+    }
+    ogc_system::report(format_args!(
+        "KEYBOARD_LOCK_DISPATCH_RESULT mask={edges:012x}\n"
+    ));
+    i32::from(mask != 0x7f || edges != 0xffff_ffff_ffff || diagnostics != 0xf)
 }
 
 #[cfg(target_arch = "powerpc")]
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    ogc_system::report(format_args!("KEYBOARD_LOCK_DISPATCH_PANIC {info}\n"));
     loop {
         core::hint::spin_loop();
     }

@@ -132,6 +132,8 @@ struct UsbKeyboardReport([u8; 8]);
 static USB_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static USB_CONNECTED: AtomicBool = AtomicBool::new(false);
 static USB_LAST_STATUS: AtomicI32 = AtomicI32::new(IPC_OK);
+// Retain the last failed automatic lock LED report separately from close status.
+static LAST_LOCK_LED_ERROR: AtomicI32 = AtomicI32::new(IPC_OK);
 static KEYBOARD_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static HOST_DEVICE_PRESENT: AtomicBool = AtomicBool::new(false);
 static LED_BITS: AtomicU8 = AtomicU8::new(0);
@@ -899,13 +901,17 @@ fn lock_modifier_for_keycode(keycode: u8) -> Option<(u16, i32)> {
     }
 }
 
-fn toggle_lock_modifier(modifiers: u16, keycode: u8) -> Option<(u16, i32, bool)> {
+fn lock_modifier_report(modifiers: u16, keycode: u8, pressed: bool) -> Option<(u16, i32, bool)> {
     let (mask, led) = lock_modifier_for_keycode(keycode)?;
-    let modifiers = modifiers ^ mask;
+    let modifiers = if pressed { modifiers ^ mask } else { modifiers };
     Some((modifiers, led, modifiers & mask != 0))
 }
 
 fn submit_usb_event(type_: i32, key_code: u8) {
+    dispatch_usb_event(type_, key_code, set_led);
+}
+
+fn dispatch_usb_event(type_: i32, key_code: u8, mut report_led: impl FnMut(i32, bool) -> i32) {
     let event = UsbKeyboardEvent { type_, key_code };
     if CALLBACK_PRESENT.load(Ordering::Acquire) {
         unsafe {
@@ -945,13 +951,19 @@ fn submit_usb_event(type_: i32, key_code: u8) {
                 }
                 ACTIVE_MODIFIERS.store(modifiers, Ordering::Release);
             }
-            if keyboard_type == KEYBOARD_PRESSED
-                && let Some((next_modifiers, led, led_on)) =
-                    toggle_lock_modifier(modifiers, modifier_key)
+            let pressed = keyboard_type == KEYBOARD_PRESSED;
+            if let Some((next_modifiers, led, led_on)) =
+                lock_modifier_report(modifiers, modifier_key, pressed)
             {
-                modifiers = next_modifiers;
-                ACTIVE_MODIFIERS.store(modifiers, Ordering::Release);
-                let _ = set_led(led, led_on);
+                // Update the lock state on press. Report it before both events.
+                if pressed {
+                    modifiers = next_modifiers;
+                    ACTIVE_MODIFIERS.store(modifiers, Ordering::Release);
+                }
+                let result = report_led(led, led_on);
+                if result < 0 {
+                    LAST_LOCK_LED_ERROR.store(result, Ordering::Release);
+                }
             }
 
             match keyboard_type {
@@ -2060,22 +2072,31 @@ mod tests {
         let _guard = test_guard();
 
         assert_eq!(
-            toggle_lock_modifier(0, 57),
+            lock_modifier_report(0, 57, true),
             Some((MOD_CAPSLOCK, USBKEYBOARD_LEDCAPS, true))
         );
         assert_eq!(
-            toggle_lock_modifier(MOD_CAPSLOCK, 57),
+            lock_modifier_report(MOD_CAPSLOCK, 57, true),
             Some((0, USBKEYBOARD_LEDCAPS, false))
         );
         assert_eq!(
-            toggle_lock_modifier(0, 71),
+            lock_modifier_report(0, 71, true),
             Some((MOD_HOLDSCREEN, USBKEYBOARD_LEDSCROLL, true))
         );
         assert_eq!(
-            toggle_lock_modifier(0, 83),
+            lock_modifier_report(0, 83, true),
             Some((MOD_NUMLOCK, USBKEYBOARD_LEDNUM, true))
         );
-        assert_eq!(toggle_lock_modifier(0, 4), None);
+        assert_eq!(lock_modifier_report(0, 4, true), None);
+        assert_eq!(
+            lock_modifier_report(MOD_CAPSLOCK, 57, false),
+            Some((MOD_CAPSLOCK, USBKEYBOARD_LEDCAPS, true))
+        );
+        assert_eq!(
+            lock_modifier_report(0, 57, false),
+            Some((0, USBKEYBOARD_LEDCAPS, false))
+        );
+        assert_eq!(lock_modifier_report(0, 4, false), None);
     }
 
     #[test]
@@ -3683,6 +3704,134 @@ pub fn dolphin_keyboard_led_owner_probe() -> u32 {
     .enumerate()
     .fold(0, |mask, (i, pass)| mask | (u32::from(pass) << i))
 }
+/// Check lock-key request and public FIFO order in a standalone cold guest.
+/// The report observer returns an error without opening or using USB.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_lock_dispatch_probe() -> (u64, u8) {
+    if KEYBOARD_INITIALIZED.load(Ordering::Acquire)
+        || USB_INITIALIZED.load(Ordering::Acquire)
+        || USB_CONNECTED.load(Ordering::Acquire)
+        || CALLBACK_PRESENT.load(Ordering::Acquire)
+        || KBD_THREAD_RUNNING.load(Ordering::Acquire)
+        || !EVENT_QUEUE.with_queue(|queue| queue.is_empty())
+    {
+        return (0, 0);
+    }
+    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    KEYBOARD_INITIALIZED.store(true, Ordering::Release);
+    let mut mask = 0;
+    let mut negative_record = true;
+    let mut control_preserves_error = true;
+    let original_close_status = last_status();
+    // An earlier failed automatic report is present before each case.
+    const PRIOR_ERROR: i32 = -7;
+    // Fixed values from the pinned C host oracle: (key, modifier, LED, symbol).
+    // None denotes a momentary Control key, not a lock.
+    let caps = (57, 8, Some(1), 0xf105);
+    let num = (83, 512, Some(0), 0xf10b);
+    let hold = (71, 2048, Some(2), 0xf10c);
+    let ctrl = (224, 16, None, 0xf103);
+    let cases = [
+        (0, [caps, num, hold, ctrl]),
+        (2, [caps, num, hold, ctrl]),
+        (
+            LAYOUT_US_SWAPCTRLCAPS,
+            [(57, 16, None, 0xf103), num, hold, (224, 8, Some(1), 0xf105)],
+        ),
+    ];
+    for (layout_index, (layout, entries)) in cases.into_iter().enumerate() {
+        KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+        for (key_index, (key, modifier, led, symbol)) in entries.into_iter().enumerate() {
+            probe_fifo::reset();
+            for edge in 0..4 {
+                let pressed = edge % 2 == 0;
+                let on = edge < 2;
+                let expected_modifiers = if led.is_some() && on || led.is_none() && pressed {
+                    modifier
+                } else {
+                    0
+                };
+                let previous_error = LAST_LOCK_LED_ERROR.swap(PRIOR_ERROR, Ordering::AcqRel);
+                let mut reports = 0;
+                let mut ordered = true;
+                let usb_event = if pressed {
+                    USBKEYBOARD_PRESSED
+                } else {
+                    USBKEYBOARD_RELEASED
+                };
+                dispatch_usb_event(usb_event, core::hint::black_box(key), |id, value| {
+                    reports += 1;
+                    ordered &= Some(id) == led
+                        && value == on
+                        && ACTIVE_MODIFIERS.load(Ordering::Acquire) == expected_modifiers
+                        && LAST_LOCK_LED_ERROR.load(Ordering::Acquire) == PRIOR_ERROR
+                        && EVENT_QUEUE.with_queue(|queue| queue.is_empty());
+                    -22
+                });
+                let expected = KeyboardEvent {
+                    type_: if pressed {
+                        KEYBOARD_PRESSED
+                    } else {
+                        KEYBOARD_RELEASED
+                    },
+                    modifiers: expected_modifiers,
+                    keycode: key,
+                    symbol,
+                };
+                let error = LAST_LOCK_LED_ERROR.swap(previous_error, Ordering::AcqRel);
+                if reports > 0 {
+                    negative_record &= error == -22;
+                }
+                if led.is_none() {
+                    control_preserves_error &= error == PRIOR_ERROR && reports == 0;
+                }
+                let actual = queue_pop();
+                if ordered
+                    && error == if led.is_some() { -22 } else { PRIOR_ERROR }
+                    && reports == u8::from(led.is_some())
+                    && actual == Some(expected)
+                    && queue_pop().is_none()
+                {
+                    mask |= 1_u64 << (16 * layout_index + 4 * key_index + edge);
+                }
+            }
+        }
+    }
+    probe_fifo::reset();
+    KEYBOARD_LAYOUT.store(0, Ordering::Release);
+    let previous_error = LAST_LOCK_LED_ERROR.swap(PRIOR_ERROR, Ordering::AcqRel);
+    let mut success_reports = 0;
+    dispatch_usb_event(USBKEYBOARD_PRESSED, core::hint::black_box(57), |led, on| {
+        success_reports += u8::from(led == 1 && on);
+        1
+    });
+    let positive_preserves_error = LAST_LOCK_LED_ERROR.swap(previous_error, Ordering::AcqRel)
+        == PRIOR_ERROR
+        && success_reports == 1
+        && queue_pop()
+            == Some(KeyboardEvent {
+                type_: KEYBOARD_PRESSED,
+                modifiers: 8,
+                keycode: 57,
+                symbol: 0xf105,
+            })
+        && queue_pop().is_none();
+    probe_fifo::reset();
+    KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    let diagnostics = [
+        negative_record,
+        control_preserves_error,
+        positive_preserves_error,
+        last_status() == original_close_status,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |bits, (i, pass)| bits | (u8::from(pass) << i));
+    (mask, diagnostics)
+}
+
 /// Cold keyboard-open result projection over inert typed USB results.
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
 #[doc(hidden)]
