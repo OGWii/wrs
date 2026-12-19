@@ -459,6 +459,27 @@ impl DeviceFile {
         )
     }
 
+    /// Read metadata for this opened handle through the same device.
+    pub fn metadata(&self) -> Result<Stat, i32> {
+        let fstat_r = unsafe { (*self.devoptab).fstat_r }.ok_or(-ENOTSUP)?;
+        let mut stat = Stat::default();
+        let reent = current_reent();
+        // SAFETY: The file storage stays live; stat is writable and uses
+        // the target newlib layout required by the registered callback.
+        device_io::status(
+            || unsafe {
+                set_reent_errno(reent, 0);
+                fstat_r(
+                    reent,
+                    self.file_struct,
+                    core::ptr::from_mut(&mut stat).cast(),
+                )
+            },
+            errno,
+        )?;
+        Ok(stat)
+    }
+
     /// Flush metadata and transport buffers; return the actual callback errno.
     pub fn sync(&self) -> Result<(), i32> {
         let fsync_r = unsafe { (*self.devoptab).fsync_r }.ok_or(-ENOTSUP)?;

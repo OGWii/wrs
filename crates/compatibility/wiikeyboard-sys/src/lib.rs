@@ -896,7 +896,7 @@ fn layout_from_console_language(language: i32) -> u8 {
 }
 
 #[cfg(target_arch = "powerpc")]
-fn select_keyboard_layout() {
+fn select_keyboard_layout(language: impl FnOnce() -> i32) {
     if KEYBOARD_LAYOUT_SELECTED.load(Ordering::Acquire) {
         return;
     }
@@ -905,10 +905,18 @@ fn select_keyboard_layout() {
     let layout = ogc_sysbase::DeviceFile::open_read(path)
         .and_then(|file| {
             let mut name = [0u8; 64];
-            let count = file.read(&mut name).ok()?;
-            layout_from_map_contents(&name[..count])
+            let size = usize::try_from(file.metadata().ok()?.st_size).ok()?;
+            if !(1..name.len()).contains(&size) {
+                return None;
+            }
+            let data = &mut name[..size];
+            let count = file.read(data).ok()?;
+            if count != size {
+                return None;
+            }
+            layout_from_map_contents(data)
         })
-        .unwrap_or_else(|| layout_from_console_language(ogc_conf::get_language()));
+        .unwrap_or_else(|| layout_from_console_language(language()));
     KEYBOARD_LAYOUT.store(layout, Ordering::Release);
     // Like libogc's loaded layout identifier, keep the choice across deinit.
     KEYBOARD_LAYOUT_SELECTED.store(true, Ordering::Release);
@@ -1801,7 +1809,7 @@ pub unsafe fn init(keypress_cb: KeyPressCallback) -> i32 {
         {
             return error;
         }
-        select_keyboard_layout();
+        select_keyboard_layout(ogc_conf::get_language);
         KEYBOARD_INITIALIZED.store(true, Ordering::Release);
         unsafe {
             KEYBOARD_CALLBACK = keypress_cb;
@@ -4628,4 +4636,265 @@ pub fn dolphin_keyboard_init_provider_probe() -> u32 {
         .into_iter()
         .enumerate()
         .fold(0, |mask, (bit, pass)| mask | (u32::from(pass) << bit))
+}
+
+// Transient opt-in test source only. Use a dedicated no-worker Wii guest.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+mod configured_map_private_probe {
+    use super::*;
+    use core::ffi::CStr;
+    use core::sync::atomic::{AtomicU32, AtomicUsize};
+    use ogc_sysbase::{Devoptab, O_RDONLY, Reent, Stat};
+
+    struct Case {
+        prefix: &'static [u8],
+        declared: i64,
+        readable: usize,
+        stat_error: bool,
+        layout: u8,
+        order: u32,
+    }
+
+    impl Case {
+        const fn complete(prefix: &'static [u8], layout: u8) -> Self {
+            Self::new(
+                prefix,
+                prefix.len() as i64,
+                prefix.len(),
+                false,
+                layout,
+                0x1234,
+            )
+        }
+        const fn new(
+            prefix: &'static [u8],
+            declared: i64,
+            readable: usize,
+            stat_error: bool,
+            layout: u8,
+            order: u32,
+        ) -> Self {
+            Self {
+                prefix,
+                declared,
+                readable,
+                stat_error,
+                layout,
+                order,
+            }
+        }
+    }
+
+    const CASES: [Case; 15] = [
+        Case::complete(b"us\n", 0),
+        Case::complete(b"uk\r\n", LAYOUT_UK),
+        Case::complete(b"us-swapctrlcaps\n", LAYOUT_US_SWAPCTRLCAPS),
+        Case::complete(b"us-dvorak\n", LAYOUT_US_DVORAK),
+        Case::complete(b"us-swapctrlcaps-dvorak\n", LAYOUT_US_DVORAK_SWAPCTRLCAPS),
+        Case::complete(b"us-iopener\n", LAYOUT_US_IOPENER),
+        Case::complete(b"us-swapctrlcaps-iopener\n", LAYOUT_US_IOPENER_SWAPCTRLCAPS),
+        Case::new(b"uk", 2, 2, false, LAYOUT_UK, 0x1234),
+        Case::new(b"uk\n", 63, 63, false, LAYOUT_UK, 0x1234),
+        Case::new(b"", 0, 0, false, 0, 0x1245),
+        Case::new(b"u", 1, 1, false, 0, 0x12345),
+        Case::new(b"uk\n", 64, 64, false, 0, 0x1245),
+        Case::new(b"uk\n", 80, 3, false, 0, 0x1245),
+        Case::new(b"uk\n", 12, 3, false, 0, 0x12345),
+        Case::new(b"uk\n", 3, 3, true, 0, 0x1245),
+    ];
+
+    #[repr(C)]
+    struct Handle {
+        case: usize,
+        open: bool,
+    }
+
+    static CASE: AtomicUsize = AtomicUsize::new(0);
+    static FILE: AtomicUsize = AtomicUsize::new(0);
+    static REQUEST: AtomicUsize = AtomicUsize::new(0);
+    static TRACE: AtomicU32 = AtomicU32::new(0);
+    static mut PROVIDER: core::mem::MaybeUninit<Devoptab> = core::mem::MaybeUninit::uninit();
+
+    fn step(value: u32) {
+        // This standalone fixture starts no worker and invokes callbacks serially.
+        let old = TRACE.load(Ordering::Acquire);
+        TRACE.store((old << 4) | value, Ordering::Release);
+    }
+
+    unsafe fn case_at(file: *mut c_void) -> &'static Case {
+        assert_eq!(FILE.load(Ordering::Acquire), file as usize);
+        let handle = unsafe { &*file.cast::<Handle>() };
+        assert!(handle.open);
+        &CASES[handle.case]
+    }
+
+    unsafe extern "C" fn open(
+        _: *mut Reent,
+        file: *mut c_void,
+        path: *const c_char,
+        flags: i32,
+        _: i32,
+    ) -> i32 {
+        assert_eq!(flags, O_RDONLY);
+        assert_eq!(unsafe { CStr::from_ptr(path) }, c"/wiikbd.map");
+        assert_eq!(FILE.swap(file as usize, Ordering::AcqRel), 0);
+        // DeviceFile allocated aligned storage for exactly one Handle.
+        unsafe {
+            file.cast::<Handle>().write(Handle {
+                case: CASE.load(Ordering::Acquire),
+                open: true,
+            })
+        };
+        step(1);
+        0
+    }
+
+    unsafe extern "C" fn stat(r: *mut Reent, file: *mut c_void, out: *mut c_void) -> i32 {
+        let item = unsafe { case_at(file) };
+        step(2);
+        if item.stat_error {
+            unsafe { ogc_sysbase::set_reent_errno(r, 5) };
+            return -1;
+        }
+        let value = Stat {
+            st_size: item.declared,
+            ..Stat::default()
+        };
+        // The ABI supplies writable storage for a target Stat.
+        unsafe { out.cast::<Stat>().write(value) };
+        0
+    }
+
+    unsafe extern "C" fn read(
+        _: *mut Reent,
+        file: *mut c_void,
+        out: *mut c_char,
+        len: usize,
+    ) -> isize {
+        let item = unsafe { case_at(file) };
+        step(3);
+        REQUEST.store(len, Ordering::Release);
+        let count = len.min(item.readable);
+        assert!(count <= 64);
+        // Only the returned region is written. Every written byte is backed.
+        let data = unsafe { core::slice::from_raw_parts_mut(out.cast::<u8>(), count) };
+        data.fill(b' ');
+        let n = count.min(item.prefix.len());
+        data[..n].copy_from_slice(&item.prefix[..n]);
+        count as isize
+    }
+
+    unsafe extern "C" fn close(_: *mut Reent, file: *mut c_void) -> i32 {
+        let _ = unsafe { case_at(file) };
+        unsafe { (*file.cast::<Handle>()).open = false };
+        FILE.store(0, Ordering::Release);
+        step(4);
+        0
+    }
+
+    fn projected(layout: u8) -> bool {
+        let (key, symbol) = match layout {
+            LAYOUT_UK => (100, 0x5c),
+            LAYOUT_US_DVORAK | LAYOUT_US_DVORAK_SWAPCTRLCAPS => (5, 0x78),
+            LAYOUT_US_IOPENER | LAYOUT_US_IOPENER_SWAPCTRLCAPS => (58, 0x1b),
+            _ => (100, KS_VOID_SYMBOL),
+        };
+        let (press, release, swap, clean) = probe_stdin::run(|| {
+            probe_fifo::reset();
+            let press = probe_stdin::check(USBKEYBOARD_PRESSED, key, 0, symbol);
+            let release = probe_stdin::check(USBKEYBOARD_RELEASED, key, 0, symbol);
+            let swap =
+                !matches!(
+                    layout,
+                    LAYOUT_US_SWAPCTRLCAPS
+                        | LAYOUT_US_DVORAK_SWAPCTRLCAPS
+                        | LAYOUT_US_IOPENER_SWAPCTRLCAPS
+                ) || (probe_stdin::check(USBKEYBOARD_PRESSED, 57, MOD_CONTROL_L, KS_CONTROL_L)
+                    && probe_stdin::check(USBKEYBOARD_RELEASED, 57, 0, KS_CONTROL_L));
+            [u16::from(press), u16::from(release), u16::from(swap)]
+        });
+        press == 1 && release == 1 && swap == 1 && clean
+    }
+
+    // This is a dedicated serial guest. Refuse an existing default or owner.
+    pub(super) unsafe fn run() -> (u32, u32, u32) {
+        if ogc_sysbase::find_device(c"/wiikbd.map") >= 0
+            || KEYBOARD_LAYOUT_SELECTED.load(Ordering::Acquire)
+            || KEYBOARD_INITIALIZED.load(Ordering::Acquire)
+        {
+            return (0, 0, 0);
+        }
+        // All fields are scalars, raw pointers, or Option function pointers.
+        let mut ops: Devoptab = unsafe { core::mem::zeroed() };
+        ops.name = c"englishmapfixture".as_ptr();
+        ops.struct_size = core::mem::size_of::<Handle>();
+        ops.open_r = Some(open);
+        ops.fstat_r = Some(stat);
+        ops.read_r = Some(read);
+        ops.close_r = Some(close);
+        let address = core::ptr::addr_of_mut!(PROVIDER).cast::<Devoptab>();
+        unsafe { address.write(ops) };
+        let index = unsafe { ogc_sysbase::add_device(address) };
+        if index < 0 {
+            return (0, 0, 0);
+        }
+        ogc_sysbase::setDefaultDevice(index);
+        let mut selectors = 0;
+        let mut observations = 0;
+        let mut events = 0;
+        for (i, item) in CASES.iter().enumerate() {
+            CASE.store(i, Ordering::Release);
+            TRACE.store(0, Ordering::Release);
+            REQUEST.store(0, Ordering::Release);
+            KEYBOARD_LAYOUT_SELECTED.store(false, Ordering::Release);
+            let english = || {
+                step(5);
+                ogc_conf::CONF_LANG_ENGLISH as i32
+            };
+            select_keyboard_layout(english);
+            let selected = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+            if selected == item.layout {
+                selectors |= 1 << i;
+            }
+            let expected_request = if item.order == 0x1234 || item.order == 0x12345 {
+                item.declared as usize
+            } else {
+                0
+            };
+            if TRACE.load(Ordering::Acquire) == item.order
+                && REQUEST.load(Ordering::Acquire) == expected_request
+                && FILE.load(Ordering::Acquire) == 0
+                && KEYBOARD_LAYOUT_SELECTED.load(Ordering::Acquire)
+            {
+                observations |= 1 << i;
+            }
+            if projected(item.layout) {
+                events |= 1 << i;
+            }
+            // Different fallback/file cannot replace either resolved owner.
+            let stopped = TRACE.load(Ordering::Acquire);
+            CASE.store(8, Ordering::Release);
+            select_keyboard_layout(|| {
+                step(6);
+                ogc_conf::CONF_LANG_ENGLISH as i32
+            });
+            if selected != KEYBOARD_LAYOUT.load(Ordering::Acquire)
+                || stopped != TRACE.load(Ordering::Acquire)
+            {
+                observations &= !(1 << i);
+            }
+        }
+        // Provider and table remain backed until this isolated guest exits.
+        (selectors, observations, events)
+    }
+}
+
+/// Validate one cold in-memory map provider in a dedicated test guest.
+///
+/// # Safety
+/// The caller must own a dedicated, serial guest with no device workers.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub unsafe fn dolphin_keyboard_configured_map_provider_probe() -> (u32, u32, u32) {
+    unsafe { configured_map_private_probe::run() }
 }

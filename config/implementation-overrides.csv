@@ -261,3 +261,4 @@ wiikeyboard-sys,src/lib.rs,dolphin_keyboard_english_void_probe,pure,system-probe
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_us_iso_void_probe,pure,system-probe,Opt-in US-family unmapped ISO usage and stdin witness with inert observer; no physical USB or broader Compose claim
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_english_scan_void_probe,pure,system-probe,Opt-in English scanner-bound unmapped usage and stdin witness with inert observer; no physical USB or broader Compose claim
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_english_held_identity_probe,pure,system-probe,Opt-in English held identity through inert scan transitions; no physical USB claim
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_configured_map_provider_probe,pure,keyboard-configured-map-provider-probe,Dedicated inert English configured-map provider; no real file or USB

@@ -462,3 +462,20 @@ the same 343 press bytes and no release bytes. The private Wii probe
 verified 231 reports and all 343 press and 343 release events through
 the Rust scanner and stdin projection. Earlier controls remained
 green. No live transport, hardware, or full English parity claim.
+
+## Configured keyboard-map completeness
+
+The configured map reader now checks metadata on the same open handle
+before reading. The declared size must be 1–63 bytes and the read must
+return exactly that size. Otherwise the console-language fallback is
+used. First-selection latching, automatic close and layout tables
+remain unchanged. The bounded same-handle read is based on pinned C;
+Rust deliberately retains initialized storage and its normal close path.
+
+The private Wii fixture checked all seven English selections plus
+missing or short data, size boundaries and metadata errors. It used a
+synthetic provider with exact read and close ordering, then verified key
+projection and the once-only latch. The previous loader incorrectly
+selected UK in three invalid cases: an oversized file,
+an incomplete read, and a metadata failure. No actual filesystem or USB
+provider was used, and no other locale mapping was changed.
