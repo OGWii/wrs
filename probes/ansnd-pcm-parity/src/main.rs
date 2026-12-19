@@ -1,6 +1,9 @@
 #![no_std]
 #![no_main]
 
+#[cfg(all(feature = "clip", feature = "half-rate"))]
+compile_error!("clip and half-rate are separate fixtures");
+
 use ansnd::dsp::runtime::{self, Fault};
 use ansnd::dsp::{Location, ParameterBlock};
 use ansnd::{Config, Error, Format, Output, Samples, Voices};
@@ -15,6 +18,9 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 const FRAMES: usize = 1536;
 const BANK_SIZE: usize = 960;
 const CAPTURED_BANKS: usize = 3;
+const CLIP: bool = cfg!(feature = "clip");
+const VOICE_COUNT: usize = if CLIP { 2 } else { 1 };
+const CLIP_PLATEAUS: [i16; 6] = [30_000, -30_000, 4096, -4096, 24_000, -24_000];
 const INPUT_RATE: u32 = if cfg!(feature = "half-rate") {
     24_000
 } else {
@@ -39,7 +45,12 @@ const fn make_input() -> AlignedInput {
     let mut input = [0; FRAMES * 2];
     let mut index = 0;
     while index < FRAMES {
-        let value = (((index / 120) % 11) as i16 - 5) * 2048;
+        let plateau = index / 120;
+        let value = if CLIP {
+            CLIP_PLATEAUS[plateau % CLIP_PLATEAUS.len()]
+        } else {
+            ((plateau % 11) as i16 - 5) * 2048
+        };
         let [hi, lo] = value.to_be_bytes();
         input[2 * index] = hi;
         input[2 * index + 1] = lo;
@@ -51,8 +62,7 @@ static INPUT: AlignedInput = make_input();
 
 struct Engine {
     voices: Voices<'static>,
-    id: usize,
-    initial_image: Option<ParameterBlock>,
+    images: [(usize, Option<ParameterBlock>); VOICE_COUNT],
 }
 
 struct EngineSlot(UnsafeCell<Option<Engine>>);
@@ -72,30 +82,27 @@ static mut PCM_BANKS: [[u8; BANK_SIZE]; CAPTURED_BANKS] = [[0; BANK_SIZE]; CAPTU
 
 #[used]
 #[unsafe(no_mangle)]
-static mut PCM_META: [u32; 8] = [0; 8];
+static mut PCM_META: [u32; 9] = [0; 9];
 
 fn stage(location: Location) -> Result<Engine, Error> {
     let mut voices = Voices::new(OUTPUT);
-    let id = voices.allocate()?;
     let samples = Samples::new(&INPUT.0, Format::Mono16Be, FRAMES as u32)?;
-    voices.configure(
-        id,
-        Config {
-            samples,
-            start: 0,
-            loop_region: None,
-            rate: INPUT_RATE,
-            pitch: 1.0,
-            volume: [0.5, 0.25],
-        },
-    )?;
-    voices.start(id, false)?;
-    let initial_image = voices.pcm_addresses(id, location)?;
-    Ok(Engine {
-        voices,
-        id,
-        initial_image: Some(initial_image),
-    })
+    let mut images = [const { (0, None) }; VOICE_COUNT];
+    let config = Config {
+        samples,
+        start: 0,
+        loop_region: None,
+        rate: INPUT_RATE,
+        pitch: 1.0,
+        volume: if CLIP { [1.0, 1.0] } else { [0.5, 0.25] },
+    };
+    for slot in &mut images {
+        let id = voices.allocate()?;
+        voices.configure(id, config)?;
+        voices.start(id, false)?;
+        *slot = (id, Some(voices.pcm_addresses(id, location)?));
+    }
+    Ok(Engine { voices, images })
 }
 
 fn voices(blocks: &mut [ParameterBlock; 48]) {
@@ -105,12 +112,14 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
         CALLBACK_FAILED.store(true, Ordering::Release);
         return;
     };
-    let block = &mut blocks[engine.id];
-    if let Some(initial) = engine.initial_image.take() {
-        *block = initial;
-    }
-    if engine.voices.prepare_cycle(engine.id, block).is_err() {
-        CALLBACK_FAILED.store(true, Ordering::Release);
+    for (id, initial_image) in &mut engine.images {
+        let block = &mut blocks[*id];
+        if let Some(initial) = initial_image.take() {
+            *block = initial;
+        }
+        if engine.voices.prepare_cycle(*id, block).is_err() {
+            CALLBACK_FAILED.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -247,6 +256,7 @@ fn finish(status: u32) -> ! {
         POINTERS[1].load(Ordering::Relaxed),
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
+        u32::from(CLIP),
     ];
     // SAFETY: Only this terminal path writes the report, before the stop symbol.
     unsafe { (&raw mut PCM_META).write_volatile(meta) };

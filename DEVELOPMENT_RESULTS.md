@@ -2946,3 +2946,13 @@ sample values checked independently on each console matched their
 expected values. The unity regression reproduced its retained
 digest on both consoles. No production implementation changed.
 Other resampling ratios and physical hardware remain open.
+
+## 2026-12-19: ANSND two-voice clipping
+
+The [clipping fixture](probes/ansnd-pcm-parity/README.md#two-voice-clipping)
+starts two full-gain voices in one DSP cycle. Wii and GameCube
+Dolphin each matched all 2,880 retained PCM bytes against pinned
+native C. Both signed saturation rails and both unsaturated
+control values matched the independent expected values on each
+channel. The unity and half-rate single-voice regressions passed.
+No production code changed or physical hardware ran.

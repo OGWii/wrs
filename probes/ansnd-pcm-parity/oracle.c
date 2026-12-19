@@ -1,5 +1,6 @@
 /* Native libansnd control for the three-bank ANSND PCM comparison. */
 #include <gccore.h>
+#include <ogc/irq.h>
 #include <ogc/lwp_watchdog.h>
 #if defined(HW_DOL)
 #include <ogc/aram.h>
@@ -17,9 +18,19 @@
 #if ANSND_TEST_SOURCE_RATE != 24000 && ANSND_TEST_SOURCE_RATE != 48000
 #error "ANSND_TEST_SOURCE_RATE must be 24000 or 48000"
 #endif
+#ifndef ANSND_TEST_CLIP
+#define ANSND_TEST_CLIP 0
+#endif
+#if ANSND_TEST_CLIP != 0 && ANSND_TEST_CLIP != 1
+#error "ANSND_TEST_CLIP must be 0 or 1"
+#endif
+#if ANSND_TEST_CLIP && ANSND_TEST_SOURCE_RATE != 48000
+#error "The clipping profile requires a 48000 Hz source"
+#endif
 
 enum {
     FRAME_COUNT = 1536,
+    VOICE_COUNT = 1 + ANSND_TEST_CLIP,
     BANK_BYTES = 960,
     BANK_COUNT = 3,
     MARKER = 0x50434d42,
@@ -32,10 +43,12 @@ enum {
     META_CAPTURED,
     META_FIRST_POINTER,
     META_SOURCE_RATE = 7,
+    META_PROFILE,
+    META_WORDS,
 };
 
 _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
-_Alignas(32) volatile uint32_t PCM_META[8];
+_Alignas(32) volatile uint32_t PCM_META[META_WORDS];
 static _Alignas(32) int16_t samples[FRAME_COUNT];
 
 #if defined(HW_DOL)
@@ -66,6 +79,7 @@ static __attribute__((noreturn)) void finish(uint32_t status)
 {
     PCM_META[META_STATUS] = status;
     PCM_META[META_SOURCE_RATE] = ANSND_TEST_SOURCE_RATE;
+    PCM_META[META_PROFILE] = ANSND_TEST_CLIP;
     PCM_META[META_MARKER] = MARKER;
     DCFlushRange(PCM_BANKS, sizeof PCM_BANKS);
     DCFlushRange((void *)PCM_META, sizeof PCM_META);
@@ -109,6 +123,23 @@ static void capture(void *buffer, u32 length, void *context)
     PCM_META[META_CAPTURED] = count + 1;
 }
 
+static int start_voices(const s32 voices[VOICE_COUNT])
+{
+#if ANSND_TEST_CLIP
+    // Native start saves and restores IRQ state. The outer lock prevents the
+    // DSP request callback from publishing only one of the two running voices.
+    u32 irq = IRQ_Disable();
+#endif
+    int result = ANSND_ERROR_OK;
+    for (unsigned int i = 0; i < VOICE_COUNT && result == ANSND_ERROR_OK; ++i) {
+        result = ansnd_start_voice((u32)voices[i]);
+    }
+#if ANSND_TEST_CLIP
+    IRQ_Restore(irq);
+#endif
+    return result;
+}
+
 int main(void)
 {
     VIDEO_Init();
@@ -124,7 +155,12 @@ int main(void)
     VIDEO_WaitVSync();
 
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
+#if ANSND_TEST_CLIP
+        static const int16_t plateaus[] = {30000, -30000, 4096, -4096, 24000, -24000};
+        samples[i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
+#else
         samples[i] = (int16_t)(((int)((i / 120) % 11) - 5) * 2048);
+#endif
     }
     DCFlushRange(samples, sizeof samples);
     u32 sample_address = MEM_VIRTUAL_TO_PHYSICAL(samples);
@@ -158,28 +194,31 @@ int main(void)
         finish(failure(4, rc));
     }
 
-    s32 voice = ansnd_allocate_voice();
-    if (voice < 0) {
-        finish(failure(5, voice));
-    }
     const ansnd_pcm_voice_config_t config = {
         .samplerate = ANSND_TEST_SOURCE_RATE,
         .format = ANSND_VOICE_PCM_FORMAT_SIGNED_16_PCM,
         .channels = 1,
         .pitch = 1.0f,
-        .left_volume = 0.5f,
-        .right_volume = 0.25f,
+        .left_volume = ANSND_TEST_CLIP ? 1.0f : 0.5f,
+        .right_volume = ANSND_TEST_CLIP ? 1.0f : 0.25f,
         .frame_data_ptr = sample_address,
         .frame_count = FRAME_COUNT,
     };
-    rc = ansnd_configure_pcm_voice((u32)voice, &config);
-    if (rc != ANSND_ERROR_OK) {
-        finish(failure(6, rc));
+    s32 voices[VOICE_COUNT];
+    for (unsigned int i = 0; i < VOICE_COUNT; ++i) {
+        voices[i] = ansnd_allocate_voice();
+        if (voices[i] < 0) {
+            finish(failure(5, voices[i]));
+        }
+        rc = ansnd_configure_pcm_voice((u32)voices[i], &config);
+        if (rc != ANSND_ERROR_OK) {
+            finish(failure(6, rc));
+        }
     }
 
     u64 start = gettime();
     do {
-        rc = ansnd_start_voice((u32)voice);
+        rc = start_voices(voices);
         if (rc != ANSND_ERROR_DSP_STALLED || timed_out(start)) {
             break;
         }

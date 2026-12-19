@@ -6,6 +6,7 @@ publish = false
 
 [features]
 half-rate = []
+clip = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

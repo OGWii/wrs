@@ -11,6 +11,8 @@ import time
 
 
 def capture(args):
+    if args.profile == "clip" and args.source_rate != 48000:
+        raise ValueError("clip profile requires a 48000 Hz source")
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -82,7 +84,7 @@ DebugModeEnabled=True
                 debugger.breakpoint(names["pcm_complete"])
                 debugger.send("c")
                 debugger.stopped_at(names["pcm_complete"], 20)
-                meta = struct.unpack(">8I", debugger.memory(names["PCM_META"], 32))
+                meta = struct.unpack(">9I", debugger.memory(names["PCM_META"], 36))
                 samples = debugger.memory(names["PCM_BANKS"], 3 * 960)
                 debugger.breakpoint(names["pcm_complete"], install=False)
                 debugger.send("c")
@@ -114,19 +116,24 @@ DebugModeEnabled=True
             raise RuntimeError("missing LLE DSP activity")
     if process.returncode != 0:
         raise RuntimeError(f"Dolphin did not shut down cleanly: {process.returncode}")
-    marker, status, leading, count, first, second, third, source_rate = meta
+    marker, status, leading, count, first, second, third, source_rate, profile_id = meta
     if marker != 0x50434D42 or status != 1 or count != 3:
         raise RuntimeError(f"guest result mismatch: {meta!r}")
     if source_rate != args.source_rate:
         raise RuntimeError(f"guest source rate {source_rate} does not match {args.source_rate}")
+    if profile_id != (1 if args.profile == "clip" else 0):
+        raise RuntimeError(f"guest profile id {profile_id} does not match {args.profile}")
     if not (first == third and first != second
             and all(0x80000000 <= addr < 0x81800000 and addr % 32 == 0
                     for addr in (first, second))):
         raise RuntimeError(f"output banks did not alternate: {meta!r}")
     banks = [samples[i:i+960] for i in range(0, len(samples), 960)]
-    if not any(banks[0]) or len(set(banks)) != 3:
-        raise RuntimeError("expected a nonzero first bank and three distinguishable banks")
+    # Saturation can make the first and third clip banks equal.
+    min_distinct = 2 if args.profile == "clip" else 3
+    if not any(banks[0]) or len(set(banks)) < min_distinct:
+        raise RuntimeError(f"expected a nonzero first bank and {min_distinct} distinct banks")
     receipt = dict(mode=args.mode, backend=args.backend, source_rate=source_rate,
+                   profile=args.profile,
                    dsp="LLE interpreter",
                    dol_sha256=hashlib.sha256(dol_bytes).hexdigest(),
                    elf_sha256=hashlib.sha256(args.elf.read_bytes()).hexdigest(),
@@ -143,6 +150,7 @@ if __name__ == "__main__":
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--mode", choices=("Wii", "GameCube"), required=True)
     parser.add_argument("--backend", choices=("c", "rust"), required=True)
+    parser.add_argument("--profile", choices=("single", "clip"), default="single")
     parser.add_argument("--source-rate", type=int, choices=(24000, 48000), default=48000)
     try:
         capture(parser.parse_args())

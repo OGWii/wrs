@@ -53,10 +53,32 @@ these positions distinguish the half-rate fixture from unity.
 The gain check allows at most 16 signed PCM units of error.
 All six values on each console matched the ideal values exactly.
 
-Only one waveform, gain pair and voice were used. Other
-resampling ratios, clipping, voice ordering, looping, ADPCM and
-physical output remain open. No production Rust implementation
-changed and no physical console ran.
+This resampling fixture uses one waveform, gain pair and voice.
+Other resampling ratios remain open.
+
+## Two-voice clipping
+
+The clip fixture starts two full-gain voices in one DSP cycle.
+Both use the same signed mono 48 kHz input. Successive 120-frame
+plateaus are +30000, −30000, +4096, −4096, +24000 and −24000.
+The pinned C driver sets full gain to Q15 `0x7FFF`
+(`src/ansndlib.c:445–446`). The DSP mixes and stores signed
+high words (`src/dspmixer.s:357–366`). Independently of the
+complete C/Rust byte comparison, each channel must give
++32767, −32768, +8190, −8192, +32767 and −32768 at the six
+plateau centers. The middle pair is the non-clipping control.
+
+Wii and GameCube matched 2,880 bytes per console against native C,
+including transitions, and matched all six stereo oracle frames.
+The clip PCM SHA-256 on both consoles was
+`33990503af638b8cdfbfe64e922d9bb22e5ef13dfbee7c62212fcb25a7371869`.
+The repeated rails can make the first and third banks identical.
+The verifier still requires three captured banks, alternating
+bank addresses and different data in at least two banks.
+
+No production Rust code changed and no physical console ran.
+This test does not establish mixer parity with unequal voice
+gains, voice-order effects, looping, ADPCM or physical output.
 
 ## Reproduce the native C fixtures
 
@@ -80,8 +102,9 @@ second independent assembler implementation.
 Run [build-reference.sh](build-reference.sh) with the WRS,
 libansnd, libogc2 and scratch paths to build the two native fixtures.
 It uses GCC and elf2dol from the installed devkitPro toolchain.
-Pass the optional final argument `24000` for the half-rate fixture.
-Use a different scratch parent for each rate.
+Pass the optional rate `24000` for the half-rate fixture, or
+`48000 clip` for clipping. Use a different scratch parent for
+each rate and profile.
 
 ## Reproduce the Rust fixtures
 
@@ -93,17 +116,20 @@ cargo xtask build-dol ansnd-pcm-parity --bin ansnd-pcm-parity \
   --output "$WORK/rust-wii.dol"
 ```
 
-For the 24 kHz input use `--probe-features half-rate` with the Wii build.
+Use `--probe-features half-rate` for 24 kHz input or
+`--probe-features clip` for the two-voice Wii build.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
-Use `--features half-rate` in the GameCube Cargo build for 24 kHz input.
+Use `--features half-rate` or `--features clip` in the GameCube Cargo build.
 Convert the matching ELF with `cargo xtask elf-to-dol`.
 
 Use [verify.py](verify.py) with the matching ELF and DOL, a new
 run path, and the debugger support at HBC
 `79223e6dc9f9de996d68ba7981c7cd737e11db23`. Select `--backend c`
 with elf2dol, or `--backend rust` with the built xtask executable.
-Pass `--source-rate 24000` for the half-rate run. Use
-`compare.py C_RUN RUST_RUN` separately for each console and rate.
+Pass `--source-rate 24000` for the half-rate run or
+`--profile clip` for the two-voice run. Use
+`compare.py C_RUN RUST_RUN` separately for each console and rate,
+with `--profile clip` for clipping.
 The unity runs must also match the retained unity SHA-256.

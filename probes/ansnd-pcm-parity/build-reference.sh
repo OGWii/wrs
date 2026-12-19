@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build the read-only pinned native reference with the prebuilt libogc2 base archives.
 set -eu
-if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
-    echo "Usage: $0 WRS LIBANSND LIBOGC2 WORK [SOURCE_RATE]" >&2
+if [ "$#" -lt 4 ] || [ "$#" -gt 6 ]; then
+    echo "Usage: $0 WRS LIBANSND LIBOGC2 WORK [SOURCE_RATE [PROFILE]]" >&2
     exit 2
 fi
 sdk=$(cd "$1" && pwd)
@@ -15,6 +15,21 @@ case "$source_rate" in
     24000|48000) ;;
     *)
         echo "SOURCE_RATE must be 24000 or 48000" >&2
+        exit 2
+        ;;
+esac
+profile=${6-single}
+case "$profile" in
+    single) clip=0 ;;
+    clip)
+        if [ "$source_rate" != 48000 ]; then
+            echo "The clipping profile requires a 48000 Hz source" >&2
+            exit 2
+        fi
+        clip=1
+        ;;
+    *)
+        echo "PROFILE must be single or clip" >&2
         exit 2
         ;;
 esac
@@ -56,7 +71,7 @@ for spec in wii:mrvl:HW_RVL cube:mogc:HW_DOL; do
         -fno-math-errno -I"$libogc2/include" -I"$reference/include" -I"$PWD/generated" \
         -c "$reference/src/ansndlib.c" -o "$target-reference.o"
     "$cc" "-$machine" -O2 -mcpu=750 -meabi -mhard-float -DGEKKO "-D$define" \
-        "-DANSND_TEST_SOURCE_RATE=$source_rate" \
+        "-DANSND_TEST_SOURCE_RATE=$source_rate" "-DANSND_TEST_CLIP=$clip" \
         -I"$libogc2/include" -I"$reference/include" "$fixture/oracle.c" "$target-reference.o" \
         -L"$libogc2/lib/$target" -Wl,--gc-sections -logc -lm -o "c-$target.elf"
     "$DEVKITPRO/tools/bin/elf2dol" "c-$target.elf" "c-$target.dol"
