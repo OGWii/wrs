@@ -254,3 +254,4 @@ aesnd-sys,src/process_cycle.rs,process_usage,pure,,Private conversion and usage 
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_init_provider_probe,pure,system-probe,Opt-in Wii high keyboard init raw provider-result projection only; boot and USB enumeration are not invoked
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_lock_dispatch_probe,pure,system-probe,Opt-in Wii lock report and FIFO dispatch witness with inert LED observer; no USB transport or physical proof
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_unmapped_usage_probe,pure,system-probe,Opt-in Wii ordinary unmapped HID usages and stdin FIFO with inert observer; no Compose or physical USB claim
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_japanese_symbols_probe,pure,system-probe,Opt-in Wii Japanese raw symbols and stdin byte witness with inert observer; no Compose or physical USB claim

@@ -794,7 +794,13 @@ fn layout_symbol(layout: u8, key: u8, shifted: bool) -> Option<u16> {
         (6, 49) | (6, 50) => (b']' as u16, b'}' as u16),
         (6, 51) => (b';' as u16, b'+' as u16),
         (6, 52) => (b':' as u16, b'*' as u16),
-        (6, 53) => (0, 0),
+        // Preserve the pinned Japanese event symbols, not IME actions.
+        (6, 53) => (0xf112, 0xf112),
+        (6, 135) => (0xf113, 0xf113),
+        (6, 136) => (0x005c, b'_' as u16),
+        (6, 137) => (0xf115, 0xf115),
+        (6, 138) => (0xf116, 0xf116),
+        (6, 139) => (0x005c, b'|' as u16),
         _ => return None,
     };
     Some(if shifted { pair.1 } else { pair.0 })
@@ -3836,11 +3842,10 @@ pub fn dolphin_keyboard_lock_dispatch_probe() -> (u64, u8) {
     (mask, diagnostics)
 }
 
-/// Check ordinary unmapped usages and their real FIFO and stdin projection.
-/// The cold standalone guest uses inert report and read observers, with no USB.
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
-#[doc(hidden)]
-pub fn dolphin_keyboard_unmapped_usage_probe() -> (u16, u16, u16, bool) {
+mod probe_stdin {
+    use super::*;
+
     static BYTE: AtomicU8 = AtomicU8::new(0xa5);
     static CALLS: AtomicU8 = AtomicU8::new(0);
     unsafe extern "C" fn capture(byte: c_char) {
@@ -3848,7 +3853,7 @@ pub fn dolphin_keyboard_unmapped_usage_probe() -> (u16, u16, u16, bool) {
         CALLS.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn check(usb_kind: i32, key: u8, modifiers: u16, symbol: u16) -> bool {
+    pub(super) fn check(usb_kind: i32, key: u8, modifiers: u16, symbol: u16) -> bool {
         BYTE.store(0xa5, Ordering::Release);
         CALLS.store(0, Ordering::Release);
         dispatch_usb_event(usb_kind, core::hint::black_box(key), |_, _| 1);
@@ -3898,82 +3903,178 @@ pub fn dolphin_keyboard_unmapped_usage_probe() -> (u16, u16, u16, bool) {
         event_matches && byte_matches && fifo_drained && stdin_drained
     }
 
-    if KEYBOARD_INITIALIZED.load(Ordering::Acquire)
-        || USB_INITIALIZED.load(Ordering::Acquire)
-        || USB_CONNECTED.load(Ordering::Acquire)
-        || CALLBACK_PRESENT.load(Ordering::Acquire)
-        || KBD_THREAD_RUNNING.load(Ordering::Acquire)
-        || unsafe { core::ptr::addr_of!(KEYBOARD_CALLBACK).read() }.is_some()
-        || !EVENT_QUEUE.with_queue(|q| q.is_empty())
-        || !STDIN_KEY_QUEUE.with_queue(|q| q.is_empty())
-    {
-        return (0, 0, 0, false);
-    }
-    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
-    KEYBOARD_INITIALIZED.store(true, Ordering::Release);
-    unsafe { KEYBOARD_CALLBACK = Some(capture) };
-
-    let mut counts = [0_u16; 3];
-    let mut edge = |kind, key, modifiers, symbol| {
-        let category = if (104..=115).contains(&key) {
-            usize::from(kind == USBKEYBOARD_RELEASED)
-        } else {
-            2
-        };
-        counts[category] += u16::from(check(kind, key, modifiers, symbol));
-    };
-    for (layout, printable) in [(0, 0x61), (LAYOUT_LT, 0x61), (2, 0x71)] {
+    pub(super) fn run(witness: impl FnOnce() -> [u16; 3]) -> (u16, u16, u16, bool) {
+        if KEYBOARD_INITIALIZED.load(Ordering::Acquire)
+            || USB_INITIALIZED.load(Ordering::Acquire)
+            || USB_CONNECTED.load(Ordering::Acquire)
+            || CALLBACK_PRESENT.load(Ordering::Acquire)
+            || KBD_THREAD_RUNNING.load(Ordering::Acquire)
+            || unsafe { core::ptr::addr_of!(KEYBOARD_CALLBACK).read() }.is_some()
+            || !EVENT_QUEUE.with_queue(|q| q.is_empty())
+            || !STDIN_KEY_QUEUE.with_queue(|q| q.is_empty())
+        {
+            return (0, 0, 0, false);
+        }
+        let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+        KEYBOARD_INITIALIZED.store(true, Ordering::Release);
+        unsafe { KEYBOARD_CALLBACK = Some(capture) };
+        let counts = witness();
+        let clean = EVENT_QUEUE.with_queue(|q| q.is_empty())
+            && STDIN_KEY_QUEUE.with_queue(|q| q.is_empty());
+        unsafe { KEYBOARD_CALLBACK = None };
         probe_fifo::reset();
-        KEYBOARD_LAYOUT.store(layout, Ordering::Release);
-        for modifiers in [0, MOD_SHIFT_L, MOD_CAPSLOCK, MOD_CONTROL_L] {
-            let held_key = match modifiers {
-                MOD_CAPSLOCK => Some((57, 0xf105, true)),
-                MOD_CONTROL_L => Some((224, 0xf103, false)),
-                _ => None,
+        stdin_key_clear();
+        KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
+        KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+        (counts[0], counts[1], counts[2], clean)
+    }
+}
+
+/// Check ordinary unmapped usages and their real FIFO and stdin projection.
+/// The cold standalone guest uses inert report and read observers, with no USB.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_unmapped_usage_probe() -> (u16, u16, u16, bool) {
+    probe_stdin::run(|| {
+        let mut counts = [0_u16; 3];
+        let mut edge = |kind, key, modifiers, symbol| {
+            let category = if (104..=115).contains(&key) {
+                usize::from(kind == USBKEYBOARD_RELEASED)
+            } else {
+                2
             };
-            if let Some((key, symbol, toggle)) = held_key {
-                edge(USBKEYBOARD_PRESSED, key, modifiers, symbol);
-                if toggle {
-                    edge(USBKEYBOARD_RELEASED, key, modifiers, symbol);
-                }
-            }
-            for key in 104..=115 {
-                let release_modifiers = if modifiers == MOD_SHIFT_L {
-                    edge(USBKEYBOARD_PRESSED, 225, MOD_SHIFT_L, 0xf101);
-                    edge(USBKEYBOARD_PRESSED, key, MOD_SHIFT_L, 0xf500);
-                    edge(USBKEYBOARD_RELEASED, 225, 0, 0xf101);
-                    0
-                } else {
-                    edge(USBKEYBOARD_PRESSED, key, modifiers, 0xf500);
-                    modifiers
+            counts[category] += u16::from(probe_stdin::check(kind, key, modifiers, symbol));
+        };
+        for (layout, printable) in [(0, 0x61), (LAYOUT_LT, 0x61), (2, 0x71)] {
+            probe_fifo::reset();
+            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+            for modifiers in [0, MOD_SHIFT_L, MOD_CAPSLOCK, MOD_CONTROL_L] {
+                let held_key = match modifiers {
+                    MOD_CAPSLOCK => Some((57, 0xf105, true)),
+                    MOD_CONTROL_L => Some((224, 0xf103, false)),
+                    _ => None,
                 };
-                edge(USBKEYBOARD_RELEASED, key, release_modifiers, 0xf500);
-            }
-            if let Some((key, symbol, toggle)) = held_key {
-                if toggle {
-                    edge(USBKEYBOARD_PRESSED, key, 0, symbol);
+                if let Some((key, symbol, toggle)) = held_key {
+                    edge(USBKEYBOARD_PRESSED, key, modifiers, symbol);
+                    if toggle {
+                        edge(USBKEYBOARD_RELEASED, key, modifiers, symbol);
+                    }
                 }
+                for key in 104..=115 {
+                    let release_modifiers = if modifiers == MOD_SHIFT_L {
+                        edge(USBKEYBOARD_PRESSED, 225, MOD_SHIFT_L, 0xf101);
+                        edge(USBKEYBOARD_PRESSED, key, MOD_SHIFT_L, 0xf500);
+                        edge(USBKEYBOARD_RELEASED, 225, 0, 0xf101);
+                        0
+                    } else {
+                        edge(USBKEYBOARD_PRESSED, key, modifiers, 0xf500);
+                        modifiers
+                    };
+                    edge(USBKEYBOARD_RELEASED, key, release_modifiers, 0xf500);
+                }
+                if let Some((key, symbol, toggle)) = held_key {
+                    if toggle {
+                        edge(USBKEYBOARD_PRESSED, key, 0, symbol);
+                    }
+                    edge(USBKEYBOARD_RELEASED, key, 0, symbol);
+                }
+            }
+            for (key, symbol) in [(69, 0xf30b), (116, 0xf393), (120, 0xf500), (4, printable)] {
+                edge(USBKEYBOARD_PRESSED, key, 0, symbol);
                 edge(USBKEYBOARD_RELEASED, key, 0, symbol);
             }
         }
-        for (key, symbol) in [(69, 0xf30b), (116, 0xf393), (120, 0xf500), (4, printable)] {
-            edge(USBKEYBOARD_PRESSED, key, 0, symbol);
-            edge(USBKEYBOARD_RELEASED, key, 0, symbol);
-        }
-    }
-    probe_fifo::reset();
-    KEYBOARD_LAYOUT.store(LAYOUT_FR_APPLE, Ordering::Release);
-    edge(USBKEYBOARD_PRESSED, 103, 0, 0xf23d);
-    edge(USBKEYBOARD_RELEASED, 103, 0, 0xf23d);
+        probe_fifo::reset();
+        KEYBOARD_LAYOUT.store(LAYOUT_FR_APPLE, Ordering::Release);
+        edge(USBKEYBOARD_PRESSED, 103, 0, 0xf23d);
+        edge(USBKEYBOARD_RELEASED, 103, 0, 0xf23d);
+        counts
+    })
+}
 
-    let clean =
-        EVENT_QUEUE.with_queue(|q| q.is_empty()) && STDIN_KEY_QUEUE.with_queue(|q| q.is_empty());
-    unsafe { KEYBOARD_CALLBACK = None };
-    probe_fifo::reset();
-    stdin_key_clear();
-    KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
-    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
-    (counts[0], counts[1], counts[2], clean)
+/// Check Japanese ordinary event symbols and their real FIFO and stdin bytes.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_japanese_symbols_probe() -> (u16, u16, u16, bool) {
+    probe_stdin::run(|| {
+        let keys = [
+            (53, 0xf112, 0xf112),
+            (135, 0xf113, 0xf113),
+            (136, 0x005c, 0x005f),
+            (137, 0xf115, 0xf115),
+            (138, 0xf116, 0xf116),
+            (139, 0x005c, 0x007c),
+        ];
+        let mut counts = [0_u16; 3];
+        let mut edge = |kind, key, modifiers, symbol, japanese| {
+            let target = japanese && (key == 53 || (135..=139).contains(&key));
+            let category = if target {
+                usize::from(kind == USBKEYBOARD_RELEASED)
+            } else {
+                2
+            };
+            counts[category] += u16::from(probe_stdin::check(kind, key, modifiers, symbol));
+        };
+        const PRESS: i32 = USBKEYBOARD_PRESSED;
+        const RELEASE: i32 = USBKEYBOARD_RELEASED;
+        for (layout, caps, ctrl) in [(6, 57, 224), (LAYOUT_JP_SWAPCTRLCAPS, 224, 57)] {
+            probe_fifo::reset();
+            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+            for modifiers in [0, MOD_SHIFT_L, MOD_CAPSLOCK, MOD_CONTROL_L] {
+                let held = match modifiers {
+                    MOD_CAPSLOCK => Some((caps, 0xf105, true)),
+                    MOD_CONTROL_L => Some((ctrl, 0xf103, false)),
+                    _ => None,
+                };
+                if let Some((key, symbol, toggle)) = held {
+                    edge(PRESS, key, modifiers, symbol, true);
+                    if toggle {
+                        edge(RELEASE, key, modifiers, symbol, true);
+                    }
+                }
+                for (key, plain, shifted) in keys {
+                    if modifiers == MOD_SHIFT_L {
+                        edge(PRESS, 225, MOD_SHIFT_L, 0xf101, true);
+                        edge(PRESS, key, MOD_SHIFT_L, shifted, true);
+                        edge(RELEASE, 225, 0, 0xf101, true);
+                        edge(RELEASE, key, 0, shifted, true);
+                    } else {
+                        edge(PRESS, key, modifiers, plain, true);
+                        edge(RELEASE, key, modifiers, plain, true);
+                    }
+                }
+                if let Some((key, symbol, toggle)) = held {
+                    if toggle {
+                        edge(PRESS, key, 0, symbol, true);
+                    }
+                    edge(RELEASE, key, 0, symbol, true);
+                }
+            }
+            for (key, symbol) in [
+                (39, 0x0030),
+                (52, 0x003a),
+                (54, 0x002c),
+                (104, 0xf500),
+                (120, 0xf500),
+            ] {
+                edge(PRESS, key, 0, symbol, true);
+                edge(RELEASE, key, 0, symbol, true);
+            }
+        }
+        for (layout, key, plain, shifted) in
+            [(0, 53, 0x0060, 0x007e), (LAYOUT_BR, 136, 0x002f, 0x003f)]
+        {
+            probe_fifo::reset();
+            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+            edge(PRESS, key, 0, plain, false);
+            edge(RELEASE, key, 0, plain, false);
+            edge(PRESS, 225, MOD_SHIFT_L, 0xf101, false);
+            edge(PRESS, key, MOD_SHIFT_L, shifted, false);
+            edge(RELEASE, 225, 0, 0xf101, false);
+            edge(RELEASE, key, 0, shifted, false);
+        }
+        counts
+    })
 }
 
 /// Cold keyboard-open result projection over inert typed USB results.
