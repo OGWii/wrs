@@ -17,12 +17,12 @@ See [audio fixes and parity exceptions](review/libaesnd.md#audio-fixes-and-parit
 for the distinction between an upstream defect, a Rust parity fix, and a
 Rust-only safety change.
 
-The separate [hbc-rs application](https://github.com/WeeToolz/hbc-rs) uses
+The separate [hbc-rs application](https://github.com/OGWii/hbc-rs) uses
 libogc-rs and has recorded Dolphin runs for pointer input, app sorting, network
 settings, and receiver return. These results cover the recorded builds only;
 they do not validate every API or real-Wii behavior. HBC controller input has
 separate limits: an input acknowledgement does not prove that the requested
-screen action completed. See the [HBC input notes](https://github.com/WeeToolz/hbc-rs/blob/ce3ebb1656903ee79b9f956c83b766cf2d7b985c/docs/network-controller-input.md).
+screen action completed. See the [HBC input notes](https://github.com/OGWii/hbc-rs/blob/ce3ebb1656903ee79b9f956c83b766cf2d7b985c/docs/network-controller-input.md).
 
 The [implementation status](implementation-status.md) records open API and
 parity work, including USB FAT persistence evidence and Wii std entropy

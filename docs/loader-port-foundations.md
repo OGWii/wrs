@@ -60,7 +60,7 @@ cargo run -p ogc-game-image --example inspect_gamecube_image -- part-0 part-1
 - See [the Starlet ABI replay probe](../probes/starlet-abi-replay/) for the
   linked ARM check and its toolchain requirements. A replay can check byte
   order and publication calls, not physical cache coherency or in-game
-  latency. The [Nintendont pilot](https://github.com/WeeToolz/Nintendont/tree/starlet-rust-controller-pilot)
+  latency. The [Nintendont pilot](https://github.com/OGWii/Nintendont/tree/starlet-rust-controller-pilot)
   remains separate.
 
 The USB image range tests cover clipping, invalid counts, early EOF

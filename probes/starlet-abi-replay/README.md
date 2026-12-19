@@ -35,7 +35,7 @@ functions. In the fixture the hooks stand in for cache and requeue calls;
 the C/Rust code between them runs as compiled. Keep test-specific memory
 addresses, event assertions and report fixtures outside the helper.
 
-The approach builds on the [Nintendont Starlet pilot at 16dbebd5](https://github.com/WeeToolz/Nintendont/tree/16dbebd5a6d6c92c69d7f6725604913155244b97).
+The approach builds on the [Nintendont Starlet pilot at 16dbebd5](https://github.com/OGWii/Nintendont/tree/16dbebd5a6d6c92c69d7f6725604913155244b97).
 No Nintendont source is incorporated in this probe. The fixture mailbox is
 not a Nintendont or USB Loader GX wire format.
 

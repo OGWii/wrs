@@ -24,7 +24,7 @@ mad-sys,crates/media/mad-sys,media,mp3-decoder,audio,true,reject,pure,audio-prob
 modplay,crates/media/modplay,media,module-player,audio,true,abi-only,protocol,audio-probe
 modplay-capi,crates/abi/modplay-capi,compatibility,module-player-abi,audio,true,abi-only,compatibility-forwarder,audio-probe
 mp3player-sys,crates/media/mp3player-sys,media,mp3-player,audio,true,reject,hardware,audio-probe
-ogc,crates/compatibility/ogc,compatibility,aggregate-wrapper,core,true,reject,compatibility-forwarder,system-probe
+wrs,crates/compatibility/wrs,compatibility,aggregate-wrapper,core,true,reject,compatibility-forwarder,system-probe
 ogc-aes-sys,crates/core/ogc-aes-sys,core,crypto-abi-service,core,true,reject,ios,system-probe
 ogc-aram,crates/hardware/ogc-aram,hardware,aram-driver,audio,true,reject,hardware,audio-probe
 ogc-asix,crates/services/ogc-asix,services,asix-protocol,network,true,abi-only,protocol,ax88772-probe
