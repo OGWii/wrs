@@ -1363,6 +1363,9 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_bind(s: i32, name: *mut Sockaddr, namelen: SockLenT) -> i32 {
+        if gc_raw_socket_service_closed() {
+            return -crate::socket_error::ENOTSOCK;
+        }
         let result = unsafe { lwip::bind(s, name.cast(), namelen) };
         // lwip's IOS transport returns SO_EADDRINUSE (3). No local bind
         // validation returns -3. Expose the PowerPC newlib errno, as C does.
@@ -1399,6 +1402,9 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_accept(s: i32, addr: *mut Sockaddr, addrlen: *mut SockLenT) -> i32 {
+        if gc_raw_socket_service_closed() {
+            return -crate::socket_error::ENOTSOCK;
+        }
         #[cfg(not(gamecube))]
         if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
             return -ENXIO;
@@ -1413,6 +1419,9 @@ mod wii_backend {
     /// and the referenced memory must obey Rust's aliasing requirements.
     /// The pointers must remain valid for the duration of the call.
     pub unsafe fn net_connect(s: i32, addr: *mut Sockaddr, addrlen: SockLenT) -> i32 {
+        if gc_raw_socket_service_closed() {
+            return -crate::socket_error::ENOTSOCK;
+        }
         unsafe { lwip::connect(s, addr.cast(), addrlen) }
     }
 
