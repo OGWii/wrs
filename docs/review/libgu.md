@@ -106,3 +106,15 @@ finite cancellation, signed zero, overflow, and subnormal output under
 the same floating-point mode. Each call restored the initial register
 state. These tests do not change the startup mode, classify non-finite
 inputs, or establish physical hardware equivalence.
+
+## Native vector dot product
+
+On PowerPC, the public vector dot product rounds the y and z products,
+fuses the x product with the rounded y product, then adds the rounded z
+product. The non-PowerPC result and the private dot helper are unchanged.
+
+Private Wii and GameCube Dolphin fixtures used nearest rounding and matched
+the C result with the non-IEEE bit both clear and set. The cases include
+finite cancellation, signed zero, overflow, subnormal values and two
+pointers to the same vector. Each call restored the original register.
+Startup mode, non-finite inputs and physical hardware are outside this check.

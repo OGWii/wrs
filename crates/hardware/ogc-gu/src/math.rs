@@ -411,10 +411,19 @@ pub unsafe fn vec_multiply_sr(mt: *const Mtx, src: *const GuVector, dst: *mut Gu
 }
 
 /// # Safety
-/// The caller must ensure every raw pointer is valid for the required reads and writes.
-/// Any in-place aliasing must only be used where the routine explicitly handles it.
+/// Both pointers must be valid for reading a vector. They may point to the same vector.
 pub unsafe fn vec_dot_product(a: *const GuVector, b: *const GuVector) -> f32 {
-    unsafe { vec_dot(&*a, &*b) }
+    unsafe {
+        let a = &*a;
+        let b = &*b;
+        #[cfg(target_arch = "powerpc")]
+        {
+            // Native C rounds the y and z products before fusing the x product.
+            fma(a.x, b.x, a.y * b.y) + (a.z * b.z)
+        }
+        #[cfg(not(target_arch = "powerpc"))]
+        vec_dot(a, b)
+    }
 }
 
 /// # Safety
