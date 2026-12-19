@@ -72,7 +72,17 @@ pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
     ogc_system::report(format_args!(
         "KEYBOARD_LOCK_DISPATCH_RESULT mask={edges:012x}\n"
     ));
-    i32::from(mask != 0x7f || edges != 0xffff_ffff_ffff || diagnostics != 0xf)
+    let (press, release, controls, clean) =
+        wiikeyboard_sys::dolphin_keyboard_unmapped_usage_probe();
+    ogc_system::report(format_args!(
+        "KEYBOARD_UNMAPPED_RESULT press_nul={press} release_no_byte={release} controls={controls} clean={clean}\n"
+    ));
+    i32::from(
+        mask != 0x7f
+            || edges != 0xffff_ffff_ffff
+            || diagnostics != 0xf
+            || (press, release, controls, clean) != (144, 144, 116, true),
+    )
 }
 
 #[cfg(target_arch = "powerpc")]

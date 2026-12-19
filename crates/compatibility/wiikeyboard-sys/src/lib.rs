@@ -536,6 +536,10 @@ const US_LAYOUT: &[(u8, u16, u16)] = &[
 ];
 
 fn function_key_symbol(key_code: u8, modifiers: u16) -> Option<u16> {
+    // The pinned C keymaps leave extended function usages 104 through 115 unmapped.
+    if (104..=115).contains(&key_code) {
+        return Some(KS_VOID_SYMBOL);
+    }
     if !(58..=69).contains(&key_code) {
         return None;
     }
@@ -3830,6 +3834,146 @@ pub fn dolphin_keyboard_lock_dispatch_probe() -> (u64, u8) {
     .enumerate()
     .fold(0, |bits, (i, pass)| bits | (u8::from(pass) << i));
     (mask, diagnostics)
+}
+
+/// Check ordinary unmapped usages and their real FIFO and stdin projection.
+/// The cold standalone guest uses inert report and read observers, with no USB.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_unmapped_usage_probe() -> (u16, u16, u16, bool) {
+    static BYTE: AtomicU8 = AtomicU8::new(0xa5);
+    static CALLS: AtomicU8 = AtomicU8::new(0);
+    unsafe extern "C" fn capture(byte: c_char) {
+        BYTE.store(byte, Ordering::Release);
+        CALLS.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn check(usb_kind: i32, key: u8, modifiers: u16, symbol: u16) -> bool {
+        BYTE.store(0xa5, Ordering::Release);
+        CALLS.store(0, Ordering::Release);
+        dispatch_usb_event(usb_kind, core::hint::black_box(key), |_, _| 1);
+        let pressed = usb_kind == USBKEYBOARD_PRESSED;
+        let expected = KeyboardEvent {
+            type_: if pressed {
+                KEYBOARD_PRESSED
+            } else {
+                KEYBOARD_RELEASED
+            },
+            modifiers,
+            keycode: key,
+            symbol,
+        };
+        let event_matches =
+            EVENT_QUEUE.with_queue(|q| q.len() == 1 && q.front() == Some(&expected));
+        pump_stdin_event();
+        let buffered = STDIN_KEY_QUEUE.with_queue(|q| q.len());
+        let mut byte = 0xa5u8 as c_char;
+        // A no-byte release must not enter the blocking reader.
+        let count = if buffered == 1 {
+            unsafe {
+                keyboard_stdin_read(core::ptr::null_mut(), core::ptr::null_mut(), &mut byte, 1)
+            }
+        } else {
+            0
+        };
+        let byte_matches = if pressed {
+            buffered == 1
+                && count == 1
+                && byte as u8 == symbol as u8
+                && BYTE.load(Ordering::Acquire) == symbol as u8
+                && CALLS.load(Ordering::Acquire) == 1
+        } else {
+            buffered == 0
+                && count == 0
+                && byte as u8 == 0xa5
+                && BYTE.load(Ordering::Acquire) == 0xa5
+                && CALLS.load(Ordering::Acquire) == 0
+        };
+        let fifo_drained = EVENT_QUEUE.with_queue(|q| q.is_empty());
+        let stdin_drained = STDIN_KEY_QUEUE.with_queue(|q| q.is_empty());
+        if !fifo_drained || !stdin_drained {
+            queue_flush();
+            stdin_key_clear();
+        }
+        event_matches && byte_matches && fifo_drained && stdin_drained
+    }
+
+    if KEYBOARD_INITIALIZED.load(Ordering::Acquire)
+        || USB_INITIALIZED.load(Ordering::Acquire)
+        || USB_CONNECTED.load(Ordering::Acquire)
+        || CALLBACK_PRESENT.load(Ordering::Acquire)
+        || KBD_THREAD_RUNNING.load(Ordering::Acquire)
+        || unsafe { core::ptr::addr_of!(KEYBOARD_CALLBACK).read() }.is_some()
+        || !EVENT_QUEUE.with_queue(|q| q.is_empty())
+        || !STDIN_KEY_QUEUE.with_queue(|q| q.is_empty())
+    {
+        return (0, 0, 0, false);
+    }
+    let original_layout = KEYBOARD_LAYOUT.load(Ordering::Acquire);
+    KEYBOARD_INITIALIZED.store(true, Ordering::Release);
+    unsafe { KEYBOARD_CALLBACK = Some(capture) };
+
+    let mut counts = [0_u16; 3];
+    let mut edge = |kind, key, modifiers, symbol| {
+        let category = if (104..=115).contains(&key) {
+            usize::from(kind == USBKEYBOARD_RELEASED)
+        } else {
+            2
+        };
+        counts[category] += u16::from(check(kind, key, modifiers, symbol));
+    };
+    for (layout, printable) in [(0, 0x61), (LAYOUT_LT, 0x61), (2, 0x71)] {
+        probe_fifo::reset();
+        KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+        for modifiers in [0, MOD_SHIFT_L, MOD_CAPSLOCK, MOD_CONTROL_L] {
+            let held_key = match modifiers {
+                MOD_CAPSLOCK => Some((57, 0xf105, true)),
+                MOD_CONTROL_L => Some((224, 0xf103, false)),
+                _ => None,
+            };
+            if let Some((key, symbol, toggle)) = held_key {
+                edge(USBKEYBOARD_PRESSED, key, modifiers, symbol);
+                if toggle {
+                    edge(USBKEYBOARD_RELEASED, key, modifiers, symbol);
+                }
+            }
+            for key in 104..=115 {
+                let release_modifiers = if modifiers == MOD_SHIFT_L {
+                    edge(USBKEYBOARD_PRESSED, 225, MOD_SHIFT_L, 0xf101);
+                    edge(USBKEYBOARD_PRESSED, key, MOD_SHIFT_L, 0xf500);
+                    edge(USBKEYBOARD_RELEASED, 225, 0, 0xf101);
+                    0
+                } else {
+                    edge(USBKEYBOARD_PRESSED, key, modifiers, 0xf500);
+                    modifiers
+                };
+                edge(USBKEYBOARD_RELEASED, key, release_modifiers, 0xf500);
+            }
+            if let Some((key, symbol, toggle)) = held_key {
+                if toggle {
+                    edge(USBKEYBOARD_PRESSED, key, 0, symbol);
+                }
+                edge(USBKEYBOARD_RELEASED, key, 0, symbol);
+            }
+        }
+        for (key, symbol) in [(69, 0xf30b), (116, 0xf393), (120, 0xf500), (4, printable)] {
+            edge(USBKEYBOARD_PRESSED, key, 0, symbol);
+            edge(USBKEYBOARD_RELEASED, key, 0, symbol);
+        }
+    }
+    probe_fifo::reset();
+    KEYBOARD_LAYOUT.store(LAYOUT_FR_APPLE, Ordering::Release);
+    edge(USBKEYBOARD_PRESSED, 103, 0, 0xf23d);
+    edge(USBKEYBOARD_RELEASED, 103, 0, 0xf23d);
+
+    let clean =
+        EVENT_QUEUE.with_queue(|q| q.is_empty()) && STDIN_KEY_QUEUE.with_queue(|q| q.is_empty());
+    unsafe { KEYBOARD_CALLBACK = None };
+    probe_fifo::reset();
+    stdin_key_clear();
+    KEYBOARD_LAYOUT.store(original_layout, Ordering::Release);
+    KEYBOARD_INITIALIZED.store(false, Ordering::Release);
+    (counts[0], counts[1], counts[2], clean)
 }
 
 /// Cold keyboard-open result projection over inert typed USB results.
