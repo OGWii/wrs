@@ -21,9 +21,11 @@ use ogc_lwp_driver::{TICKS_PER_SECOND, now_ticks};
 
 mod playback_clock;
 mod process_time;
+mod stereo_volume;
 mod voice_queue;
 use playback_clock::{PlaybackClock, SAMPLES_PER_TICK, SND_BUFFERSIZE};
 use process_time::ticks_to_nanoseconds;
+use stereo_volume::{VOICE_VOLUPDATE, set_stereo_volume};
 use voice_queue::{VOICE_SETLOOP, VOICE_UPDATE, VOICE_UPDATEADD, VoiceQueueSlot, voice_active};
 
 pub const ASND_LIB: i32 = 0x100;
@@ -101,7 +103,6 @@ pub type AsndCallback = Option<unsafe extern "C" fn()>;
 const AUDIO_RATE: i32 = 48_000;
 const SYS_BASE_UNCACHED: u32 = 0xC000_0000;
 
-const VOICE_VOLUPDATE: i32 = 1 << 10;
 const VOICE_PAUSE: i32 = 1 << 9;
 
 static ASND_INITED: AtomicBool = AtomicBool::new(false);
@@ -1289,10 +1290,13 @@ pub fn change_volume_voice(voice: i32, volume_l: i32, volume_r: i32) -> i32 {
     let Some(slot) = voice_index(voice) else {
         return SND_INVALID;
     };
-    let flags = VOICE_FLAGS[slot].load(Ordering::Acquire);
-    VOICE_FLAGS[slot].store(flags | VOICE_VOLUPDATE, Ordering::Release);
-    VOICE_VOLUME_L[slot].store(volume_l & 255, Ordering::Release);
-    VOICE_VOLUME_R[slot].store(volume_r & 255, Ordering::Release);
+    set_stereo_volume(
+        &VOICE_FLAGS[slot],
+        &VOICE_VOLUME_L[slot],
+        &VOICE_VOLUME_R[slot],
+        volume_l,
+        volume_r,
+    );
     SND_OK
 }
 
