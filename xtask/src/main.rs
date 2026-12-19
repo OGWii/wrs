@@ -2495,6 +2495,7 @@ mod check_group_tests {
                 .map(|package| package.name.as_str())
                 .collect::<Vec<_>>(),
             [
+                "ansnd-active-count",
                 "easycap-patterns",
                 "hello-wii",
                 "lwbt-name-probe",

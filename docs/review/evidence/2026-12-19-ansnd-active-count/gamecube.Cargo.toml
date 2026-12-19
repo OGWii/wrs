@@ -1,0 +1,15 @@
+[package]
+name = "ansnd-active-gc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[dependencies]
+ansnd = { path = "../../crates/media/ansnd" }
+ogc-sys = { path = "../../crates/abi/ogc-sys" }
+ogc-alloc = { path = "../../crates/core/ogc-alloc" }
+ogc-system = { path = "../../crates/core/ogc-system" }
+ogc-lwp-sys = { path = "../../crates/core/ogc-lwp-sys" }
+ogc-core = { path = "../../crates/core/ogc-core" }
+ogc-cache = { path = "../../crates/core/ogc-cache" }
+ogc-aram = { path = "../../crates/hardware/ogc-aram" }
+[workspace]

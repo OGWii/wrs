@@ -3387,3 +3387,4 @@ wiikeyboard-sys,src/lib.rs,dolphin_keyboard_english_held_identity_probe,4565,pur
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_configured_map_provider_probe,4907,pure,hardware-probe,probes/ogc-system-probe/src/bin/keyboard-configured-map-provider-probe.rs,private_english_map_guest,wiikeyboard_sys::dolphin_keyboard_configured_map_provider_probe,dolphin-partial
 aesnd-sys,src/process_cycle.rs,process_time,76,pure,hardware-probe,probes/ogc-system-probe/src/aesnd_native_probe.rs,probe_process_metrics
 aesnd-sys,src/process_cycle.rs,process_usage,80,pure,hardware-probe,probes/ogc-system-probe/src/aesnd_native_probe.rs,probe_process_metrics
+ansnd,src/dsp/runtime.rs,active_voice_count,675,pure,hardware-probe,probes/ansnd-active-count/src/main.rs,observe

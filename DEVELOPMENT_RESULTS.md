@@ -2841,3 +2841,13 @@ does not keep stale task flags. Wii Dolphin passed 126 checks;
 GameCube Dolphin passed all 14. Matching baseline probes reproduced
 the re-init loss. Both candidates cleared the metric on an eligible,
 unpaused callback with no voices. No physical hardware ran.
+
+## 2026-12-19: ANSND published active voice count
+
+The [ANSND count report](docs/review/evidence/2026-12-19-ansnd-active-count/README.md)
+records 10 Wii and 14 GameCube Dolphin checks for the production API.
+Paused and delayed RUNNING voices counted; stopped voices did not.
+The measured count agrees with the C predicate for synchronized
+voices. Rust's publication, ownership and error rules remain distinct
+from the C getter lifecycle. No runtime code changed, no pending
+mail fault was injected, and no physical hardware ran.
