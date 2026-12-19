@@ -1369,7 +1369,14 @@ mod wii_backend {
         if result == -3 { -112 } else { result }
     }
 
+    fn gc_raw_socket_service_closed() -> bool {
+        cfg!(gamecube) && NET_IP_TOP_FD.load(Ordering::Acquire) < 0
+    }
+
     pub fn net_listen(s: i32, backlog: u32) -> i32 {
+        if gc_raw_socket_service_closed() {
+            return -crate::socket_error::ENOTSOCK;
+        }
         lwip::listen(s, backlog as i32)
     }
 
@@ -1493,6 +1500,9 @@ mod wii_backend {
         optval: *const c_void,
         optlen: *mut SockLenT,
     ) -> i32 {
+        if gc_raw_socket_service_closed() {
+            return -crate::socket_error::ENOTSOCK;
+        }
         #[cfg(not(gamecube))]
         if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
             // Stock Wii raw getsockopt rejects before touching caller output.
@@ -1522,6 +1532,9 @@ mod wii_backend {
         optval: *const c_void,
         optlen: SockLenT,
     ) -> i32 {
+        if gc_raw_socket_service_closed() {
+            return -crate::socket_error::ENOTSOCK;
+        }
         unsafe { lwip::set_socket_option(s, level as i32, optname as i32, optval, optlen) }
     }
 
