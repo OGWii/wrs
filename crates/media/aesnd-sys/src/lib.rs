@@ -173,26 +173,6 @@ unsafe fn ppc_mfmsr() -> u32 {
     value
 }
 
-#[inline(always)]
-unsafe fn ppc_mtmsr(value: u32) {
-    unsafe {
-        core::arch::asm!("mtmsr {0}", in(reg) value, options(nostack));
-    }
-}
-
-#[inline(always)]
-unsafe fn disable_interrupts() -> u32 {
-    let msr = unsafe { ppc_mfmsr() };
-    unsafe { ppc_mtmsr(msr & !MSR_EE) };
-    msr & MSR_EE
-}
-
-#[inline(always)]
-unsafe fn restore_interrupts(state: u32) {
-    let msr = unsafe { ppc_mfmsr() } & !MSR_EE;
-    unsafe { ppc_mtmsr(msr | (state & MSR_EE)) };
-}
-
 /// Single-core critical-section storage for state shared with the audio IRQ.
 ///
 /// This is deliberately not a spinlock: an audio interrupt must never spin on
@@ -216,19 +196,17 @@ impl<T> InterruptLock<T> {
     }
 
     fn lock(&self) -> InterruptGuard<'_, T> {
-        // SAFETY: This target is PowerPC-only. The returned state is restored by
-        // `InterruptGuard::drop`, including when interrupts were already masked.
-        let interrupt_state = unsafe { disable_interrupts() };
+        let interrupt = ogc_sys::InterruptGuard::new();
         InterruptGuard {
             lock: self,
-            interrupt_state,
+            _interrupt: interrupt,
         }
     }
 }
 
 struct InterruptGuard<'a, T> {
     lock: &'a InterruptLock<T>,
-    interrupt_state: u32,
+    _interrupt: ogc_sys::InterruptGuard,
 }
 
 impl<T> core::ops::Deref for InterruptGuard<'_, T> {
@@ -247,14 +225,6 @@ impl<T> core::ops::DerefMut for InterruptGuard<'_, T> {
         // state access because interrupts remain masked and no guard is held
         // across a callback or scheduler operation.
         unsafe { &mut *self.lock.value.get() }
-    }
-}
-
-impl<T> Drop for InterruptGuard<'_, T> {
-    fn drop(&mut self) {
-        // SAFETY: `interrupt_state` came from `disable_interrupts` for this
-        // guard and must be restored exactly once.
-        unsafe { restore_interrupts(self.interrupt_state) };
     }
 }
 

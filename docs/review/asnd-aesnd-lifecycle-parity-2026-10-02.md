@@ -67,3 +67,17 @@ after pending-buffer promotion. The supplemental C fixture stages that
 record without running the DSP path. The exact linked Rust instructions
 confirm that every membership read is inside the guarded region. No
 live interrupt injection, playback, or physical console was tested.
+
+## Shared AESND interrupt guard
+
+The private AESND state lock reuses the SDK interrupt guard. This keeps
+the same lock and restore points and adds the shared synchronization
+instruction after each MSR update. Native reset still reads the current
+interrupt-enable bit at the existing preflight point.
+
+No-audio Wii and GameCube Dolphin runs verified allocation and full-table
+return, free and reuse, delay and callback registration, and restoration
+of an already masked caller. Linked checks confirmed acquire and restore
+on every returning path in the examined lock users. No callbacks were
+invoked; audio, DSP, DMA and physical timing were not tested. This
+consolidation is not evidence of a reproduced runtime timing fault.
