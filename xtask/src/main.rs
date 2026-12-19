@@ -2497,6 +2497,7 @@ mod check_group_tests {
             [
                 "ansnd-active-count",
                 "ansnd-adpcm-addresses",
+                "ansnd-allocate",
                 "easycap-patterns",
                 "hello-wii",
                 "lwbt-name-probe",

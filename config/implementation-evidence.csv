@@ -3389,3 +3389,4 @@ aesnd-sys,src/process_cycle.rs,process_time,76,pure,hardware-probe,probes/ogc-sy
 aesnd-sys,src/process_cycle.rs,process_usage,80,pure,hardware-probe,probes/ogc-system-probe/src/aesnd_native_probe.rs,probe_process_metrics
 ansnd,src/dsp/runtime.rs,active_voice_count,675,pure,hardware-probe,probes/ansnd-active-count/src/main.rs,observe
 ansnd,src/dsp.rs,adpcm_addresses,167,pure,hardware-probe,probes/ansnd-adpcm-addresses/src/main.rs,make_image
+ansnd,src/lib.rs,allocate,210,pure,hardware-probe,probes/ansnd-allocate/src/main.rs,probe_allocate

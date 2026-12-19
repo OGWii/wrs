@@ -2862,3 +2862,13 @@ nibble 15 for a complete 14-sample frame and emitted no PCM sample
 from the next frame in the Wii test. Valid translated loop addresses and predictor histories
 were checked separately. The bounds and runtime implementation were
 not changed. No native C executable or physical hardware ran.
+
+## 2026-12-19: ANSND voice slot allocation
+
+The [allocation evidence](docs/review/evidence/2026-12-19-ansnd-allocation/README.md)
+records all 58 Wii and 112 GameCube Dolphin fields. For an initialized
+pool, the order and exhaustion match pinned C. The Rust pool retains
+retiring slots until completion, and allocates the lowest free slot
+again with clean configuration. The Rust error API and detached
+lifecycle remain distinct. No production behavior or physical
+hardware changed.
