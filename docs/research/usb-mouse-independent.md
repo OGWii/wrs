@@ -53,6 +53,39 @@ host stub (U 3542–3557) cannot establish asynchronous exclusion.
 signal and passes a local event. C allocates the payload separately
 and frees it after join and close. This does not prove Rust safety.
 
+## Interrupt-read handoff: PowerPC source follow-up
+
+Source snapshot: Rust `8b1cb8b2743aaaa50d901b5ed075099908f03bd9`.
+This review classifies local outcomes. It does not establish when the
+controller stops writing or change the public mouse API.
+
+| Observed outcome | Source evidence | Ownership decision |
+|---|---|---|
+| Read submission returns a negative status | V0 and V5 call `FileDescriptor::ioctlv_async_raw`. In this path, validation failure or a failed queue admission returns before publication. `submit_async_request` sends only after successful admission. If rejected after vector preparation, IPC restores the addresses. USB releases any allocated request state without a client callback. | Release the local reservation. Do not wait for a read callback. This result is specific to this submission path, not a negative status delivered later to a callback. |
+| Read submission returns success | `queue_request` accepts the request before `send_next_request` checks mailbox credit. | Keep the destination and callback context. Queue admission is not a service reply. |
+| The original request calls back | V0 invalidates the destination before notifying the client. V5 invalidates the transfer buffer and, if staged, copies the requested length before notifying the client. Both wrappers retire their own message after the client callback. | Track the result of this read separately. For a valid report, check the count against the requested length before parsing. Do not use the copy length as the report count. Keep the callback context and semaphore valid through the last client access. |
+| V5 interrupt-IN cancellation calls back | `cancel_interrupt_in_async` submits a separate device request and has its own callback. Its API requires exclusive ownership of that device's interrupt-IN requests. | Do not consume the original read on cancel acknowledgement. Verify ownership before choosing this cancellation path. There is no equivalent V0 route in this helper. |
+
+The source locations for these decisions are
+[`ioctlv_async_raw`, `queue_request` and `submit_async_request`](../../crates/core/ogc-ipc/src/lib.rs)
+and
+[`usb_v0_data_message_async`, `usb_v0_data_async_cb`, `usb_v5_message`, `finish_usb_v5_message` and `cancel_interrupt_in_async`](../../crates/services/ogc-usb-sys/src/lib.rs).
+The [V5 buffer selection](../../crates/services/ogc-usb-sys/src/v5_layout.rs)
+permits a direct buffer as well as staging. A staged copy is not a
+general assumption for interrupt reads.
+
+The next implementation needs a distinct state for submission in
+progress. Shutdown must stop new admission without treating that state
+as either rejection or an accepted request ready for cancel. A normal
+or error callback from the original request can arrive before the
+submitter updates its state. A wake, a V5 logical close, and an
+independent cancel reply do not substitute for that callback. Check V0
+stop behavior separately before changing it. Verify delayed and inline
+original completions, rejection, both callback orders, and an unresolved
+read that cannot release or reuse its storage. No code change,
+Dolphin result, physical drain guarantee, or parity gain is reported
+by this review.
+
 ## MOUSE-01. Separate corrective work package
 
 Keep this correction independent of Ethernet. Move callback-capable
