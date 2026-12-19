@@ -1,8 +1,8 @@
 # ANSND PCM parity
 
 Run [the native C control](oracle.c) and [the Rust probe](src/main.rs)
-separately in private headless Dolphin profiles. Each plays the same
-1,536-frame signed mono PCM16 input at unity pitch, with left gain
+separately in private headless Dolphin profiles. The single-voice
+fixture plays 1,536 frames of signed mono PCM16 at unity pitch, with left gain
 0.5 and right gain 0.25. Output is nominally 48 kHz. Input defaults
 to 48 kHz; select 24 kHz to exercise resampling. Both start at frame zero without
 a loop or delay. The targets use flushed main memory on Wii and
@@ -78,7 +78,42 @@ bank addresses and different data in at least two banks.
 
 No production Rust code changed and no physical console ran.
 This test does not establish mixer parity with unequal voice
-gains, voice-order effects, looping, ADPCM or physical output.
+gains, looping, ADPCM or physical output.
+
+## Three-voice mix order
+
+Both fixtures start three full-gain mono voices at 48 kHz in
+one DSP cycle. The guests require allocator IDs 0, 1 and 2,
+which map directly to the corresponding DSP parameter blocks.
+Inputs are the clip waveform and its exact inverse. The table
+gives source polarity in ascending DSP slot order and the signed
+values at six plateau centers on **each** output channel.
+
+| Profile | Slots 0, 1, 2 | Signed PCM values |
+| --- | --- | --- |
+| `order-a` | original, original, inverse | 2767, −2769, 4094, −4097, 8767, −8769 |
+| `order-b` | original, inverse, original | 29998, −30001, 4094, −4097, 23998, −24001 |
+
+The pinned DSP walks slots in ascending order and reloads the
+stored PCM after each voice (`src/dspmixer.s:319–366`). The
+oracle floors each voice's Q15 product with gain `0x7FFF` and
+saturates the sum after every add. At input +30000, for example,
+`order-a` clamps the sum of the first two voices to 32767
+before subtracting 30000. `order-b` cancels before reaching
+the rail and instead produces 29998. The small plateaus are
+non-saturating controls and give the same values for both orders.
+
+On Wii and GameCube, both profiles independently matched native C
+byte for byte across three consecutive 960-byte banks, with no
+error at any of the twelve signed samples per comparison.
+
+| Profile | Complete PCM SHA-256 on both consoles |
+| --- | --- |
+| `order-a` | `ae0276e5f61ebb296c5681a579b4d846b5d067e6744f7bd2b1d64e079bec0e50` |
+| `order-b` | `3ff94e98647e115185992b6c139e3935fb8ce1414332339205532c838e0eb4d7` |
+
+This qualifies three particular full-gain voices, not arbitrary
+slot subsets, unequal gains, or physical hardware.
 
 ## Reproduce the native C fixtures
 
@@ -103,8 +138,9 @@ Run [build-reference.sh](build-reference.sh) with the WRS,
 libansnd, libogc2 and scratch paths to build the two native fixtures.
 It uses GCC and elf2dol from the installed devkitPro toolchain.
 Pass the optional rate `24000` for the half-rate fixture, or
-`48000 clip` for clipping. Use a different scratch parent for
-each rate and profile.
+`48000 clip` for clipping. Use `48000 order-a` and
+`48000 order-b` for the two slot orders. Use a different
+scratch parent for each rate and profile.
 
 ## Reproduce the Rust fixtures
 
@@ -117,11 +153,12 @@ cargo xtask build-dol ansnd-pcm-parity --bin ansnd-pcm-parity \
 ```
 
 Use `--probe-features half-rate` for 24 kHz input or
-`--probe-features clip` for the two-voice Wii build.
+`--probe-features clip` for the two-voice Wii build. Select
+`--probe-features order-a` or `--probe-features order-b` for order.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
-Use `--features half-rate` or `--features clip` in the GameCube Cargo build.
+Pass the same feature name with `--features` in the GameCube Cargo build.
 Convert the matching ELF with `cargo xtask elf-to-dol`.
 
 Use [verify.py](verify.py) with the matching ELF and DOL, a new
@@ -129,7 +166,8 @@ run path, and the debugger support at HBC
 `79223e6dc9f9de996d68ba7981c7cd737e11db23`. Select `--backend c`
 with elf2dol, or `--backend rust` with the built xtask executable.
 Pass `--source-rate 24000` for the half-rate run or
-`--profile clip` for the two-voice run. Use
-`compare.py C_RUN RUST_RUN` separately for each console and rate,
-with `--profile clip` for clipping.
+`--profile clip` for the two-voice run. Pass `--profile order-a` or
+`--profile order-b` for the three-voice runs. Use
+`compare.py C_RUN RUST_RUN` separately for each console and rate
+with the same `--profile` used for capture.
 The unity runs must also match the retained unity SHA-256.

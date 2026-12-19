@@ -10,9 +10,12 @@ import sys
 import time
 
 
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3}
+
+
 def capture(args):
-    if args.profile == "clip" and args.source_rate != 48000:
-        raise ValueError("clip profile requires a 48000 Hz source")
+    if args.profile != "single" and args.source_rate != 48000:
+        raise ValueError(f"{args.profile} profile requires a 48000 Hz source")
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -121,7 +124,7 @@ DebugModeEnabled=True
         raise RuntimeError(f"guest result mismatch: {meta!r}")
     if source_rate != args.source_rate:
         raise RuntimeError(f"guest source rate {source_rate} does not match {args.source_rate}")
-    if profile_id != (1 if args.profile == "clip" else 0):
+    if profile_id != PROFILES[args.profile]:
         raise RuntimeError(f"guest profile id {profile_id} does not match {args.profile}")
     if not (first == third and first != second
             and all(0x80000000 <= addr < 0x81800000 and addr % 32 == 0
@@ -150,7 +153,7 @@ if __name__ == "__main__":
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--mode", choices=("Wii", "GameCube"), required=True)
     parser.add_argument("--backend", choices=("c", "rust"), required=True)
-    parser.add_argument("--profile", choices=("single", "clip"), default="single")
+    parser.add_argument("--profile", choices=PROFILES, default="single")
     parser.add_argument("--source-rate", type=int, choices=(24000, 48000), default=48000)
     try:
         capture(parser.parse_args())

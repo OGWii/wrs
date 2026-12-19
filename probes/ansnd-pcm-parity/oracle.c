@@ -18,19 +18,24 @@
 #if ANSND_TEST_SOURCE_RATE != 24000 && ANSND_TEST_SOURCE_RATE != 48000
 #error "ANSND_TEST_SOURCE_RATE must be 24000 or 48000"
 #endif
-#ifndef ANSND_TEST_CLIP
-#define ANSND_TEST_CLIP 0
+#ifndef ANSND_TEST_PROFILE
+#define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_CLIP != 0 && ANSND_TEST_CLIP != 1
-#error "ANSND_TEST_CLIP must be 0 or 1"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 3
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), or 3 (order-b)"
 #endif
-#if ANSND_TEST_CLIP && ANSND_TEST_SOURCE_RATE != 48000
-#error "The clipping profile requires a 48000 Hz source"
+#if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
+#error "The multivoice profiles require a 48000 Hz source"
 #endif
 
 enum {
     FRAME_COUNT = 1536,
-    VOICE_COUNT = 1 + ANSND_TEST_CLIP,
+    SINGLE = 0,
+    CLIP = 1,
+    ORDER_A = 2,
+    ORDER_B = 3,
+    VOICE_COUNT = ANSND_TEST_PROFILE == SINGLE ? 1 : ANSND_TEST_PROFILE == CLIP ? 2 : 3,
+    SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A ? 2 : 1,
     BANK_BYTES = 960,
     BANK_COUNT = 3,
     MARKER = 0x50434d42,
@@ -49,7 +54,7 @@ enum {
 
 _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
 _Alignas(32) volatile uint32_t PCM_META[META_WORDS];
-static _Alignas(32) int16_t samples[FRAME_COUNT];
+static _Alignas(32) int16_t samples[SAMPLE_VARIANTS][FRAME_COUNT];
 
 #if defined(HW_DOL)
 static u32 aram_allocations[1];
@@ -79,7 +84,7 @@ static __attribute__((noreturn)) void finish(uint32_t status)
 {
     PCM_META[META_STATUS] = status;
     PCM_META[META_SOURCE_RATE] = ANSND_TEST_SOURCE_RATE;
-    PCM_META[META_PROFILE] = ANSND_TEST_CLIP;
+    PCM_META[META_PROFILE] = ANSND_TEST_PROFILE;
     PCM_META[META_MARKER] = MARKER;
     DCFlushRange(PCM_BANKS, sizeof PCM_BANKS);
     DCFlushRange((void *)PCM_META, sizeof PCM_META);
@@ -125,16 +130,16 @@ static void capture(void *buffer, u32 length, void *context)
 
 static int start_voices(const s32 voices[VOICE_COUNT])
 {
-#if ANSND_TEST_CLIP
+#if ANSND_TEST_PROFILE != 0
     // Native start saves and restores IRQ state. The outer lock prevents the
-    // DSP request callback from publishing only one of the two running voices.
+    // DSP request callback from publishing an incomplete set of running voices.
     u32 irq = IRQ_Disable();
 #endif
     int result = ANSND_ERROR_OK;
     for (unsigned int i = 0; i < VOICE_COUNT && result == ANSND_ERROR_OK; ++i) {
         result = ansnd_start_voice((u32)voices[i]);
     }
-#if ANSND_TEST_CLIP
+#if ANSND_TEST_PROFILE != 0
     IRQ_Restore(irq);
 #endif
     return result;
@@ -155,11 +160,14 @@ int main(void)
     VIDEO_WaitVSync();
 
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
-#if ANSND_TEST_CLIP
+#if ANSND_TEST_PROFILE != 0
         static const int16_t plateaus[] = {30000, -30000, 4096, -4096, 24000, -24000};
-        samples[i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
+        samples[0][i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
+#if ANSND_TEST_PROFILE >= 2
+        samples[1][i] = (int16_t)-samples[0][i];
+#endif
 #else
-        samples[i] = (int16_t)(((int)((i / 120) % 11) - 5) * 2048);
+        samples[0][i] = (int16_t)(((int)((i / 120) % 11) - 5) * 2048);
 #endif
     }
     DCFlushRange(samples, sizeof samples);
@@ -194,13 +202,13 @@ int main(void)
         finish(failure(4, rc));
     }
 
-    const ansnd_pcm_voice_config_t config = {
+    ansnd_pcm_voice_config_t config = {
         .samplerate = ANSND_TEST_SOURCE_RATE,
         .format = ANSND_VOICE_PCM_FORMAT_SIGNED_16_PCM,
         .channels = 1,
         .pitch = 1.0f,
-        .left_volume = ANSND_TEST_CLIP ? 1.0f : 0.5f,
-        .right_volume = ANSND_TEST_CLIP ? 1.0f : 0.25f,
+        .left_volume = ANSND_TEST_PROFILE != SINGLE ? 1.0f : 0.5f,
+        .right_volume = ANSND_TEST_PROFILE != SINGLE ? 1.0f : 0.25f,
         .frame_data_ptr = sample_address,
         .frame_count = FRAME_COUNT,
     };
@@ -210,6 +218,13 @@ int main(void)
         if (voices[i] < 0) {
             finish(failure(5, voices[i]));
         }
+        // The native configuration places voice id n in DSP parameter block n.
+        if (ANSND_TEST_PROFILE >= ORDER_A && voices[i] != (s32)i) {
+            finish(failure(5, voices[i]));
+        }
+        bool invert = (ANSND_TEST_PROFILE == ORDER_A && voices[i] == 2) ||
+                      (ANSND_TEST_PROFILE == ORDER_B && voices[i] == 1);
+        config.frame_data_ptr = sample_address + (invert ? sizeof samples[0] : 0);
         rc = ansnd_configure_pcm_voice((u32)voices[i], &config);
         if (rc != ANSND_ERROR_OK) {
             finish(failure(6, rc));

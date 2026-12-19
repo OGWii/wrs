@@ -11,6 +11,20 @@ UNITY_SHA256 = "e8d45958ca7e24c92f38ca94a9f47c4f3b412e1b2ee47b9e46da9300af939edf
 ORACLE = ((-2560, -5120), (-2048, -4096), (-1536, -3072),
           (-1024, -2048), (-512, -1024), (0, 0))
 CLIP_LEVELS = (32767, -32768, 8190, -8192, 32767, -32768)
+ORDER_INPUT = (30000, -30000, 4096, -4096, 24000, -24000)
+VOICE_ORDER = {"order-a": (1, 1, -1), "order-b": (1, -1, 1)}
+PROFILES = ("single", "clip", *VOICE_ORDER)
+
+
+def ordered_level(level, signs):
+    # C DSP mix_and_resample walks parameter blocks in ascending slots.
+    # Each mix reloads and stores the signed, saturated sample. A
+    # full-gain voice contributes floor(sample * 0x7fff / 0x8000).
+    mixed = 0
+    for sign in signs:
+        contribution = sign * level * 0x7fff // 0x8000
+        mixed = min(32767, max(-32768, mixed + contribution))
+    return mixed
 
 
 def read_capture(directory, backend):
@@ -22,7 +36,7 @@ def read_capture(directory, backend):
     if type(rate) is not int or rate not in (24000, 48000):
         raise ValueError(f"{backend}: missing or unsupported source rate {rate!r}")
     profile = receipt.get("profile")
-    if profile not in ("single", "clip") or (profile == "clip" and rate != 48000):
+    if profile not in PROFILES or (profile != "single" and rate != 48000):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
     digests = [hashlib.sha256(data[i:i+960]).hexdigest() for i in range(0, len(data), 960)]
     if digests != receipt["bank_sha256"]:
@@ -52,6 +66,10 @@ def main(c_directory, rust_directory, profile="single"):
         # after each mix, so ±4096 contributes +4095 or -4096 per voice.
         checks = ((60 + 120 * i, (level, level), 0)
                   for i, level in enumerate(CLIP_LEVELS))
+    elif profile in VOICE_ORDER:
+        levels = [ordered_level(value, VOICE_ORDER[profile]) for value in ORDER_INPUT]
+        checks = ((60 + 120 * i, (level, level), 0)
+                  for i, level in enumerate(levels))
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")
@@ -86,7 +104,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("c", type=Path)
     parser.add_argument("rust", type=Path)
-    parser.add_argument("--profile", choices=("single", "clip"), default="single")
+    parser.add_argument("--profile", choices=PROFILES, default="single")
     args = parser.parse_args()
     try:
         main(args.c, args.rust, args.profile)

@@ -20,19 +20,19 @@ case "$source_rate" in
 esac
 profile=${6-single}
 case "$profile" in
-    single) clip=0 ;;
-    clip)
-        if [ "$source_rate" != 48000 ]; then
-            echo "The clipping profile requires a 48000 Hz source" >&2
-            exit 2
-        fi
-        clip=1
-        ;;
+    single) profile_code=0 ;;
+    clip) profile_code=1 ;;
+    order-a) profile_code=2 ;;
+    order-b) profile_code=3 ;;
     *)
-        echo "PROFILE must be single or clip" >&2
+        echo "PROFILE must be single, clip, order-a, or order-b" >&2
         exit 2
         ;;
 esac
+if [ "$profile_code" -ne 0 ] && [ "$source_rate" != 48000 ]; then
+    echo "The multivoice profiles require a 48000 Hz source" >&2
+    exit 2
+fi
 : "${DEVKITPRO:?Set DEVKITPRO}"
 : "${DEVKITPPC:?Set DEVKITPPC}"
 test "$(git -C "$reference" rev-parse HEAD)" = 2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7
@@ -71,7 +71,7 @@ for spec in wii:mrvl:HW_RVL cube:mogc:HW_DOL; do
         -fno-math-errno -I"$libogc2/include" -I"$reference/include" -I"$PWD/generated" \
         -c "$reference/src/ansndlib.c" -o "$target-reference.o"
     "$cc" "-$machine" -O2 -mcpu=750 -meabi -mhard-float -DGEKKO "-D$define" \
-        "-DANSND_TEST_SOURCE_RATE=$source_rate" "-DANSND_TEST_CLIP=$clip" \
+        "-DANSND_TEST_SOURCE_RATE=$source_rate" "-DANSND_TEST_PROFILE=$profile_code" \
         -I"$libogc2/include" -I"$reference/include" "$fixture/oracle.c" "$target-reference.o" \
         -L"$libogc2/lib/$target" -Wl,--gc-sections -logc -lm -o "c-$target.elf"
     "$DEVKITPRO/tools/bin/elf2dol" "c-$target.elf" "c-$target.dol"

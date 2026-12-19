@@ -1,8 +1,15 @@
 #![no_std]
 #![no_main]
 
-#[cfg(all(feature = "clip", feature = "half-rate"))]
-compile_error!("clip and half-rate are separate fixtures");
+#[cfg(any(
+    all(
+        feature = "half-rate",
+        any(feature = "clip", feature = "order-a", feature = "order-b")
+    ),
+    all(feature = "clip", any(feature = "order-a", feature = "order-b")),
+    all(feature = "order-a", feature = "order-b")
+))]
+compile_error!("select at most one PCM fixture feature");
 
 use ansnd::dsp::runtime::{self, Fault};
 use ansnd::dsp::{Location, ParameterBlock};
@@ -19,7 +26,34 @@ const FRAMES: usize = 1536;
 const BANK_SIZE: usize = 960;
 const CAPTURED_BANKS: usize = 3;
 const CLIP: bool = cfg!(feature = "clip");
-const VOICE_COUNT: usize = if CLIP { 2 } else { 1 };
+const ORDER_A: bool = cfg!(feature = "order-a");
+const ORDER_B: bool = cfg!(feature = "order-b");
+const ORDER: bool = ORDER_A || ORDER_B;
+const PROFILE: u32 = if ORDER_A {
+    2
+} else if ORDER_B {
+    3
+} else if CLIP {
+    1
+} else {
+    0
+};
+const VOICE_COUNT: usize = if ORDER {
+    3
+} else if CLIP {
+    2
+} else {
+    1
+};
+const NEGATIVE_SLOT: usize = if ORDER_A {
+    2
+} else if ORDER_B {
+    1
+} else {
+    usize::MAX
+};
+const INPUT_COUNT: usize = if ORDER { 2 } else { 1 };
+const INPUT_BYTES: usize = FRAMES * 2;
 const CLIP_PLATEAUS: [i16; 6] = [30_000, -30_000, 4096, -4096, 24_000, -24_000];
 const INPUT_RATE: u32 = if cfg!(feature = "half-rate") {
     24_000
@@ -39,26 +73,35 @@ const TIME_LIMIT: u64 = if cfg!(gamecube) {
 };
 
 #[repr(align(32))]
-struct AlignedInput([u8; FRAMES * 2]);
+struct AlignedInput([u8; INPUT_BYTES]);
 
-const fn make_input() -> AlignedInput {
-    let mut input = [0; FRAMES * 2];
+const fn make_input(invert: bool) -> AlignedInput {
+    let mut input = [0; INPUT_BYTES];
     let mut index = 0;
     while index < FRAMES {
         let plateau = index / 120;
-        let value = if CLIP {
+        let value = if CLIP || ORDER {
             CLIP_PLATEAUS[plateau % CLIP_PLATEAUS.len()]
         } else {
             ((plateau % 11) as i16 - 5) * 2048
         };
-        let [hi, lo] = value.to_be_bytes();
+        let [hi, lo] = if invert { -value } else { value }.to_be_bytes();
         input[2 * index] = hi;
         input[2 * index + 1] = lo;
         index += 1;
     }
     AlignedInput(input)
 }
-static INPUT: AlignedInput = make_input();
+const fn make_inputs() -> [AlignedInput; INPUT_COUNT] {
+    let mut samples = [const { AlignedInput([0; INPUT_BYTES]) }; INPUT_COUNT];
+    let mut variant = 0;
+    while variant < INPUT_COUNT {
+        samples[variant] = make_input(variant != 0);
+        variant += 1;
+    }
+    samples
+}
+static INPUTS: [AlignedInput; INPUT_COUNT] = make_inputs();
 
 struct Engine {
     voices: Voices<'static>,
@@ -84,23 +127,30 @@ static mut PCM_BANKS: [[u8; BANK_SIZE]; CAPTURED_BANKS] = [[0; BANK_SIZE]; CAPTU
 #[unsafe(no_mangle)]
 static mut PCM_META: [u32; 9] = [0; 9];
 
-fn stage(location: Location) -> Result<Engine, Error> {
+fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
     let mut voices = Voices::new(OUTPUT);
-    let samples = Samples::new(&INPUT.0, Format::Mono16Be, FRAMES as u32)?;
     let mut images = [const { (0, None) }; VOICE_COUNT];
-    let config = Config {
-        samples,
-        start: 0,
-        loop_region: None,
-        rate: INPUT_RATE,
-        pitch: 1.0,
-        volume: if CLIP { [1.0, 1.0] } else { [0.5, 0.25] },
-    };
-    for slot in &mut images {
+    let volume = if CLIP || ORDER { [1.0; 2] } else { [0.5, 0.25] };
+    for (index, slot) in images.iter_mut().enumerate() {
         let id = voices.allocate()?;
-        voices.configure(id, config)?;
+        if id != index {
+            return Err(Error::InvalidId);
+        }
+        let input = usize::from(index == NEGATIVE_SLOT);
+        let samples = Samples::new(&INPUTS[input].0, Format::Mono16Be, FRAMES as u32)?;
+        voices.configure(
+            id,
+            Config {
+                samples,
+                start: 0,
+                loop_region: None,
+                rate: INPUT_RATE,
+                pitch: 1.0,
+                volume,
+            },
+        )?;
         voices.start(id, false)?;
-        *slot = (id, Some(voices.pcm_addresses(id, location)?));
+        *slot = (id, Some(voices.pcm_addresses(id, locations[input])?));
     }
     Ok(Engine { voices, images })
 }
@@ -167,19 +217,21 @@ fn wait_runtime(mut operation: impl FnMut() -> Result<(), Fault>) -> bool {
     }) && result
 }
 
-fn input_location() -> Option<Location> {
-    // SAFETY: The source is permanent, 32-byte aligned, and a full number of cache lines.
-    unsafe { ogc_cache::dc_flush_range(INPUT.0.as_ptr().cast(), INPUT.0.len() as u32) };
-    let mram = ogc_core::mem_virtual_to_physical(INPUT.0.as_ptr() as usize);
+fn input_locations() -> Option<[Location; INPUT_COUNT]> {
+    let length = core::mem::size_of_val(&INPUTS) as u32;
+    // SAFETY: The source is permanent and all arrays occupy full cache lines.
+    unsafe { ogc_cache::dc_flush_range(INPUTS.as_ptr().cast(), length) };
+    let mram = ogc_core::mem_virtual_to_physical(INPUTS.as_ptr() as usize);
     #[cfg(not(gamecube))]
     {
-        Some(Location::Wii(mram))
+        Some(core::array::from_fn(|index| {
+            Location::Wii(mram + (index * INPUT_BYTES) as u32)
+        }))
     }
     #[cfg(gamecube)]
     {
         static mut ARAM_LENGTHS: [u32; 2] = [0; 2];
         let base = ogc_aram::init((&raw mut ARAM_LENGTHS).cast(), 2);
-        let length = INPUT.0.len() as u32;
         let limit = ogc_aram::get_internal_size();
         if base == 0
             || base.checked_add(length).is_none_or(|end| end > limit)
@@ -197,10 +249,12 @@ fn input_location() -> Option<Location> {
         // This guest is the only ARAM owner. Keep the allocation and static
         // allocator records through all DSP activity, including error paths.
         ogc_aram::start_dma_write(mram, address, length);
-        wait(|| ogc_aram::get_dma_status() == 0).then_some(Location::GameCube {
-            address,
-            base,
-            limit,
+        wait(|| ogc_aram::get_dma_status() == 0).then(|| {
+            core::array::from_fn(|index| Location::GameCube {
+                address: address + (index * INPUT_BYTES) as u32,
+                base,
+                limit,
+            })
         })
     }
 }
@@ -209,10 +263,10 @@ fn probe() -> u32 {
     if ogc_system::init_checked().is_err() {
         return 2;
     }
-    let Some(location) = input_location() else {
+    let Some(locations) = input_locations() else {
         return 3;
     };
-    let Ok(engine) = stage(location) else {
+    let Ok(engine) = stage(locations) else {
         return 4;
     };
     // SAFETY: The main thread owns the static engine before attachment.
@@ -256,7 +310,7 @@ fn finish(status: u32) -> ! {
         POINTERS[1].load(Ordering::Relaxed),
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
-        u32::from(CLIP),
+        PROFILE,
     ];
     // SAFETY: Only this terminal path writes the report, before the stop symbol.
     unsafe { (&raw mut PCM_META).write_volatile(meta) };

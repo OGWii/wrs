@@ -2956,3 +2956,15 @@ native C. Both signed saturation rails and both unsaturated
 control values matched the independent expected values on each
 channel. The unity and half-rate single-voice regressions passed.
 No production code changed or physical hardware ran.
+
+## 2026-12-19: ANSND three-voice mix order
+
+The [voice-order fixtures](probes/ansnd-pcm-parity/README.md#three-voice-mix-order)
+used two copies of a waveform and one inverted copy, starting
+all three full-gain voices in one cycle. On both Wii and GameCube,
+putting the inverted copy in slot 2 clipped the intermediate sum;
+putting it in slot 1 did not. Rust matched all 2,880 C bytes per
+order per console and the independent signed expectations on both
+channels. Unity, half-rate and two-voice clipping digests stayed
+unchanged. No production code changed or physical hardware ran.
+Mixing with unequal per-voice gains remains open.
