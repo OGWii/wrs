@@ -2935,3 +2935,14 @@ independent right/left sample values. C exposed three silent
 callbacks before the first retained bank; Rust exposed none.
 This fixture does not close general mixer, resampling, or physical
 audio parity. No production implementation changed.
+
+## 2026-12-19: ANSND half-rate resampling
+
+The [24 kHz input probe](probes/ansnd-pcm-parity/README.md#24-khz-input)
+used the same signed PCM input and nominal 48 kHz output as the
+unity fixture. Wii and GameCube Dolphin each matched all 2,880
+retained bytes against the pinned native C driver. The six signed
+sample values checked independently on each console matched their
+expected values. The unity regression reproduced its retained
+digest on both consoles. No production implementation changed.
+Other resampling ratios and physical hardware remain open.

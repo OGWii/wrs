@@ -2,8 +2,9 @@
 
 Run [the native C control](oracle.c) and [the Rust probe](src/main.rs)
 separately in private headless Dolphin profiles. Each plays the same
-1,536-frame signed mono PCM16 input, at 48 kHz and unity pitch, with
-left gain 0.5 and right gain 0.25. Both start at frame zero without
+1,536-frame signed mono PCM16 input at unity pitch, with left gain
+0.5 and right gain 0.25. Output is nominally 48 kHz. Input defaults
+to 48 kHz; select 24 kHz to exercise resampling. Both start at frame zero without
 a loop or delay. The targets use flushed main memory on Wii and
 confirmed ARAM DMA on GameCube.
 
@@ -13,11 +14,13 @@ silence. A guest reports success only after it captures all three.
 The verifier checks alternate bank pointers, matches each DOL
 with its ELF, and requires LLE DSP activity in the emulator capture.
 The [comparison](compare.py) checks every byte and independently
-checks signed right/left values at six fixed interior frames.
+checks signed right/left values at fixed interior frames. Both guests
+report the actual compiled input rate. The verifier rejects a run
+if that rate does not match the requested rate.
 
 ## Result
 
-Dolphin NoGUI 2609b-dirty ran all four normal builds with the LLE
+For the unity fixture, Dolphin NoGUI 2609b-dirty ran all four normal builds with the LLE
 interpreter and no host audio output. Each console matched all
 2,880 retained bytes between C and Rust. The complete PCM SHA-256
 was `e8d45958ca7e24c92f38ca94a9f47c4f3b412e1b2ee47b9e46da9300af939edf`
@@ -26,10 +29,34 @@ the first retained bank. Rust exposed none. The verifier records
 the difference separately; it does not remove silence after the
 first retained bank or qualify callback startup timing.
 
-This is one waveform, rate, gain pair and voice. It does not show
-parity for non-unity resampling, gain limits, clipping, voice
-ordering, looping, ADPCM, or physical output. No production Rust
-implementation changed and no physical console ran.
+## 24 kHz input
+
+The half-rate runs matched all 2,880 retained bytes separately on
+Wii and GameCube. The pinned C frequency calculation
+(`src/ansndlib.c:348–374`) produces relative Q16.16 `0x00008000`
+on Wii and `0x00007FE3` on GameCube. The GameCube clock for this
+mode is 54 MHz divided by 1,124. Both relative rates select the
+DSP's sinc resampler rather than the unity bypass
+(`src/dspmixer.s:394–456,509–527`). The captures on the two
+consoles are not interchangeable.
+
+| Console | Complete PCM SHA-256 |
+| --- | --- |
+| Wii | `9f245d5686730a7ad236bbdf453cbc16465b7f01e9395486acde8166dd7221c7` |
+| GameCube | `f56c5e645d8ee66e0a98f3e65b4367959f41d6acdc3f3d6026994e2cfc0203f0` |
+
+The check compares every retained byte with the C fixture on the
+same console. It separately checks the ideal signed right/left
+gains at output frames 120, 360 and 600. Each 120-input-frame
+plateau spans about 240 output frames at this input rate, so
+these positions distinguish the half-rate fixture from unity.
+The gain check allows at most 16 signed PCM units of error.
+All six values on each console matched the ideal values exactly.
+
+Only one waveform, gain pair and voice were used. Other
+resampling ratios, clipping, voice ordering, looping, ADPCM and
+physical output remain open. No production Rust implementation
+changed and no physical console ran.
 
 ## Reproduce the native C fixtures
 
@@ -53,6 +80,8 @@ second independent assembler implementation.
 Run [build-reference.sh](build-reference.sh) with the WRS,
 libansnd, libogc2 and scratch paths to build the two native fixtures.
 It uses GCC and elf2dol from the installed devkitPro toolchain.
+Pass the optional final argument `24000` for the half-rate fixture.
+Use a different scratch parent for each rate.
 
 ## Reproduce the Rust fixtures
 
@@ -64,12 +93,17 @@ cargo xtask build-dol ansnd-pcm-parity --bin ansnd-pcm-parity \
   --output "$WORK/rust-wii.dol"
 ```
 
+For the 24 kHz input use `--probe-features half-rate` with the Wii build.
+
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
+Use `--features half-rate` in the GameCube Cargo build for 24 kHz input.
 Convert the matching ELF with `cargo xtask elf-to-dol`.
 
 Use [verify.py](verify.py) with the matching ELF and DOL, a new
 run path, and the debugger support at HBC
 `79223e6dc9f9de996d68ba7981c7cd737e11db23`. Select `--backend c`
 with elf2dol, or `--backend rust` with the built xtask executable.
-Use `compare.py C_RUN RUST_RUN` once for each console.
+Pass `--source-rate 24000` for the half-rate run. Use
+`compare.py C_RUN RUST_RUN` separately for each console and rate.
+The unity runs must also match the retained unity SHA-256.

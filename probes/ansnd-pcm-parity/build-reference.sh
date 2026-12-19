@@ -1,15 +1,23 @@
 #!/bin/sh
 # Build the read-only pinned native reference with the prebuilt libogc2 base archives.
 set -eu
-if [ "$#" -ne 4 ]; then
-    echo "Usage: $0 WRS LIBANSND LIBOGC2 WORK" >&2
+if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+    echo "Usage: $0 WRS LIBANSND LIBOGC2 WORK [SOURCE_RATE]" >&2
     exit 2
 fi
 sdk=$(cd "$1" && pwd)
 reference=$(cd "$2" && pwd)
 libogc2=$(cd "$3" && pwd)
 work=$(cd "$4" && pwd)
-fixture=$(cd "$(dirname "$0")" && pwd)
+fixture="$sdk/probes/ansnd-pcm-parity"
+source_rate=${5-48000}
+case "$source_rate" in
+    24000|48000) ;;
+    *)
+        echo "SOURCE_RATE must be 24000 or 48000" >&2
+        exit 2
+        ;;
+esac
 : "${DEVKITPRO:?Set DEVKITPRO}"
 : "${DEVKITPPC:?Set DEVKITPPC}"
 test "$(git -C "$reference" rev-parse HEAD)" = 2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7
@@ -48,6 +56,7 @@ for spec in wii:mrvl:HW_RVL cube:mogc:HW_DOL; do
         -fno-math-errno -I"$libogc2/include" -I"$reference/include" -I"$PWD/generated" \
         -c "$reference/src/ansndlib.c" -o "$target-reference.o"
     "$cc" "-$machine" -O2 -mcpu=750 -meabi -mhard-float -DGEKKO "-D$define" \
+        "-DANSND_TEST_SOURCE_RATE=$source_rate" \
         -I"$libogc2/include" -I"$reference/include" "$fixture/oracle.c" "$target-reference.o" \
         -L"$libogc2/lib/$target" -Wl,--gc-sections -logc -lm -o "c-$target.elf"
     "$DEVKITPRO/tools/bin/elf2dol" "c-$target.elf" "c-$target.dol"

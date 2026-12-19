@@ -15,6 +15,11 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 const FRAMES: usize = 1536;
 const BANK_SIZE: usize = 960;
 const CAPTURED_BANKS: usize = 3;
+const INPUT_RATE: u32 = if cfg!(feature = "half-rate") {
+    24_000
+} else {
+    48_000
+};
 const MARKER: u32 = 0x5043_4d42;
 const OUTPUT: Output = if cfg!(gamecube) {
     Output::GameCube48
@@ -79,7 +84,7 @@ fn stage(location: Location) -> Result<Engine, Error> {
             samples,
             start: 0,
             loop_region: None,
-            rate: 48_000,
+            rate: INPUT_RATE,
             pitch: 1.0,
             volume: [0.5, 0.25],
         },
@@ -241,7 +246,7 @@ fn finish(status: u32) -> ! {
         POINTERS[0].load(Ordering::Relaxed),
         POINTERS[1].load(Ordering::Relaxed),
         POINTERS[2].load(Ordering::Relaxed),
-        0,
+        INPUT_RATE,
     ];
     // SAFETY: Only this terminal path writes the report, before the stop symbol.
     unsafe { (&raw mut PCM_META).write_volatile(meta) };

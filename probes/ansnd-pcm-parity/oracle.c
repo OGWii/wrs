@@ -11,6 +11,13 @@
 #include <unistd.h>
 #include "ansndlib.h"
 
+#ifndef ANSND_TEST_SOURCE_RATE
+#define ANSND_TEST_SOURCE_RATE 48000
+#endif
+#if ANSND_TEST_SOURCE_RATE != 24000 && ANSND_TEST_SOURCE_RATE != 48000
+#error "ANSND_TEST_SOURCE_RATE must be 24000 or 48000"
+#endif
+
 enum {
     FRAME_COUNT = 1536,
     BANK_BYTES = 960,
@@ -24,7 +31,7 @@ enum {
     META_LEADING_ZERO,
     META_CAPTURED,
     META_FIRST_POINTER,
-    META_RESERVED = 7,
+    META_SOURCE_RATE = 7,
 };
 
 _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
@@ -58,6 +65,7 @@ void pcm_complete(void)
 static __attribute__((noreturn)) void finish(uint32_t status)
 {
     PCM_META[META_STATUS] = status;
+    PCM_META[META_SOURCE_RATE] = ANSND_TEST_SOURCE_RATE;
     PCM_META[META_MARKER] = MARKER;
     DCFlushRange(PCM_BANKS, sizeof PCM_BANKS);
     DCFlushRange((void *)PCM_META, sizeof PCM_META);
@@ -155,7 +163,7 @@ int main(void)
         finish(failure(5, voice));
     }
     const ansnd_pcm_voice_config_t config = {
-        .samplerate = 48000,
+        .samplerate = ANSND_TEST_SOURCE_RATE,
         .format = ANSND_VOICE_PCM_FORMAT_SIGNED_16_PCM,
         .channels = 1,
         .pitch = 1.0f,
