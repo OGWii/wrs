@@ -2872,3 +2872,13 @@ retiring slots until completion, and allocates the lowest free slot
 again with clean configuration. The Rust error API and detached
 lifecycle remain distinct. No production behavior or physical
 hardware changed.
+
+## 2026-12-19: ANSND audio attachment
+
+The [attach report](docs/review/evidence/2026-12-19-ansnd-attach/README.md)
+records 19 Wii and 27 GameCube private Dolphin LLE checks.
+Cold attach left DMA off. A valid duplicate returned Busy
+without replacing the callbacks or rate, and both consoles
+accepted a new attachment after retirement. The Rust split
+startup model remains distinct from the C lifecycle. No
+production implementation changed and no physical hardware ran.

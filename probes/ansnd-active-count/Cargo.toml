@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }
+ogc-audio = { path = "../../crates/hardware/ogc-audio" }
 ogc-alloc = { path = "../../crates/core/ogc-alloc" }
 ogc-cache = { path = "../../crates/core/ogc-cache" }
 ogc-core = { path = "../../crates/core/ogc-core" }

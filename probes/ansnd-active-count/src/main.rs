@@ -14,6 +14,7 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 const OUTPUT: Output = Output::Wii48;
 const TICKS_PER_SECOND: u64 = 60_750_000;
 const TIMEOUT: u64 = 2 * TICKS_PER_SECOND;
+const RESULT_WORDS: usize = 19;
 
 #[repr(align(32))]
 struct Pcm([u8; 960]);
@@ -50,10 +51,12 @@ static DESIRED: AtomicU32 = AtomicU32::new(0);
 static LOADED: AtomicU32 = AtomicU32::new(0);
 static PUBLISHED: AtomicU32 = AtomicU32::new(u32::MAX);
 static MIXED_PCM: AtomicBool = AtomicBool::new(false);
+static ALTERNATE_VOICES: AtomicBool = AtomicBool::new(false);
+static ALTERNATE_AUDIO: AtomicBool = AtomicBool::new(false);
 
 #[used]
 #[unsafe(no_mangle)]
-static mut ANSND_COUNT_RESULT: [u32; 10] = [0; 10];
+static mut ANSND_COUNT_RESULT: [u32; RESULT_WORDS] = [0; RESULT_WORDS];
 
 fn make_stage(location: Location, running: usize) -> Result<Stage, Error> {
     let mut pool = Voices::new(OUTPUT);
@@ -138,9 +141,103 @@ fn observe(stage: u32) -> u32 {
     }
 }
 
+fn alternate_voices(_: &mut [ParameterBlock; 48]) {
+    ALTERNATE_VOICES.store(true, Ordering::Release);
+}
+
+fn alternate_audio(_: &mut [u8; 960]) {
+    ALTERNATE_AUDIO.store(true, Ordering::Release);
+}
+
+fn dma_profile() -> (u32, bool, u32) {
+    let audio = ogc_audio::snapshot();
+    (
+        u32::from(audio.dsp_sample_rate),
+        audio.dma_callback_registered,
+        ogc_audio::get_dma_enable_flag(),
+    )
+}
+
+fn probe_attach(result: &mut [u32; RESULT_WORDS]) {
+    let original = dma_profile();
+    // SAFETY: Main is the exclusive AI/DSP owner. Both sets of callbacks are
+    // nonblocking. The published sample mapping stays live through retirement.
+    unsafe {
+        result[1] = matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady)).into();
+        result[10] = (matches!(
+            runtime::attach(Output::GameCube96, alternate_voices, Some(alternate_audio)),
+            Err(runtime::Fault::UnsupportedRate)
+        ) && dma_profile() == original
+            && matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady)))
+        .into();
+
+        result[2] = runtime::attach(OUTPUT, set_voices, Some(audio))
+            .is_ok()
+            .into();
+        if result[2] == 0 {
+            return;
+        }
+        let cold = (ogc_audio::AI_SAMPLERATE_48KHZ, false, 0);
+        result[11] = (dma_profile() == cold).into();
+        result[12] = (matches!(
+            runtime::attach(Output::Wii32, alternate_voices, Some(alternate_audio)),
+            Err(runtime::Fault::Busy)
+        ) && dma_profile() == cold)
+            .into();
+
+        if !wait(|| runtime::start_dma().is_ok()) {
+            return;
+        }
+        result[3] = observe(0);
+        result[4] = observe(1);
+        let running = dma_profile();
+        result[13] = (matches!(
+            runtime::attach(Output::Wii32, alternate_voices, Some(alternate_audio)),
+            Err(runtime::Fault::Busy)
+        ) && running.0 == ogc_audio::AI_SAMPLERATE_48KHZ
+            && running.1
+            && running.2 != 0
+            && dma_profile() == running)
+            .into();
+
+        for stage in 2..=4 {
+            result[3 + stage as usize] = observe(stage);
+        }
+        result[8] = MIXED_PCM.load(Ordering::Acquire).into();
+        result[14] = (!ALTERNATE_VOICES.load(Ordering::Acquire)
+            && !ALTERNATE_AUDIO.load(Ordering::Acquire))
+        .into();
+        result[9] = (wait(|| runtime::retire().is_ok())
+            && matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady)))
+        .into();
+        let retired = dma_profile();
+        result[15] = (!retired.1 && retired.2 == 0).into();
+        if result[9] == 0 {
+            return;
+        }
+
+        result[16] = (runtime::attach(Output::Wii32, alternate_voices, Some(alternate_audio))
+            .is_ok()
+            && dma_profile() == (ogc_audio::AI_SAMPLERATE_32KHZ, false, 0))
+            .into();
+        if !wait(|| runtime::start_dma().is_ok()) {
+            return;
+        }
+        result[17] = wait(|| {
+            ALTERNATE_VOICES.load(Ordering::Acquire) && ALTERNATE_AUDIO.load(Ordering::Acquire)
+        })
+        .into();
+        result[18] = (wait(|| runtime::retire().is_ok())
+            && !ogc_audio::snapshot().dma_callback_registered
+            && ogc_audio::get_dma_enable_flag() == 0
+            && matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady)))
+        .into();
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
-    let mut result = [0; 10];
+    let mut result = [0; RESULT_WORDS];
     if ogc_system::init_checked().is_err() {
         result[0] = 0x494e_4954;
         finish(result);
@@ -152,26 +249,11 @@ extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
         // SAFETY: Before attach there are no callbacks or other access to IMAGES.
         unsafe { (*IMAGES.0.get())[index] = Some(block) };
     }
-    // SAFETY: This probe is the exclusive AI/DSP owner. Input and callback state stay live.
-    unsafe {
-        result[1] = matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady)).into();
-        result[2] = runtime::attach(OUTPUT, set_voices, Some(audio))
-            .is_ok()
-            .into();
-        if result[2] != 0 && wait(|| runtime::start_dma().is_ok()) {
-            for stage in 0..=4 {
-                result[3 + stage as usize] = observe(stage);
-            }
-            result[8] = MIXED_PCM.load(Ordering::Acquire).into();
-            result[9] = (wait(|| runtime::retire().is_ok())
-                && matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady)))
-            .into();
-        }
-    }
+    probe_attach(&mut result);
     finish(result)
 }
 
-fn finish(words: [u32; 10]) -> ! {
+fn finish(words: [u32; RESULT_WORDS]) -> ! {
     // SAFETY: Only main writes the report memory. The host reads it after the completion breakpoint.
     unsafe { core::ptr::write_volatile(&raw mut ANSND_COUNT_RESULT, words) };
     ansnd_count_complete()
@@ -187,5 +269,7 @@ extern "C" fn ansnd_count_complete() -> ! {
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    finish([0x50414e49, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let mut result = [0; RESULT_WORDS];
+    result[0] = 0x50414e49;
+    finish(result)
 }

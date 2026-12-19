@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the exact production ANSND publication count probe from private Wii Dolphin."""
+"""Read the exact production ANSND publication count and attachment probe from private Wii Dolphin."""
 import argparse
 import hashlib
 import json
@@ -13,6 +13,9 @@ import time
 FIELDS = (
     "marker", "pre_attach", "attach_success", "idle", "normal", "normal_paused",
     "normal_paused_delayed", "all_stopped", "mixed_pcm", "retired",
+    "unsupported_unchanged", "cold_dma_stopped", "duplicate_cold_unchanged",
+    "duplicate_running_unchanged", "rejected_callbacks_unused", "retired_dma_stopped",
+    "reattach_32khz_cold", "replacement_callbacks", "second_safe_retire",
 )
 
 def run(args):
@@ -97,6 +100,7 @@ DebugModeEnabled=True
     actual = dict(zip(FIELDS, struct.unpack(f">{len(FIELDS)}I", data), strict=True))
     expected = dict(zip(FIELDS, (
         0x414e5343, 1, 1, 0, 1, 2, 3, 0, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1,
     ), strict=True))
     differences = {name: {"expected": expected[name], "actual": actual[name]}
                    for name in expected if actual[name] != expected[name]}
