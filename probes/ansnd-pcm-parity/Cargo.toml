@@ -9,6 +9,7 @@ half-rate = []
 clip = []
 order-a = []
 order-b = []
+gains = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

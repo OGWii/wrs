@@ -2968,3 +2968,15 @@ order per console and the independent signed expectations on both
 channels. Unity, half-rate and two-voice clipping digests stayed
 unchanged. No production code changed or physical hardware ran.
 Mixing with unequal per-voice gains remains open.
+
+## 2026-12-19: ANSND unequal voice and channel gains
+
+The [unequal-gain fixture](probes/ansnd-pcm-parity/README.md#unequal-voice-and-channel-gains)
+starts two distinct 48 kHz waveforms with different per-voice
+and per-channel gains in one cycle. Rust matched all 2,880 native
+C bytes on Wii and GameCube. The left channel clipped where
+expected without clipping the right; the right alone cancelled
+on two plateaus. Six pairs of signed sample values matched exactly.
+Earlier unity, half-rate, two-voice clip and three-voice order
+digests stayed unchanged. No production code changed or physical
+hardware ran. Looping playback remains open.

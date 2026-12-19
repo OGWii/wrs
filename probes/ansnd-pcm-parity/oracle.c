@@ -21,8 +21,8 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 3
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), or 3 (order-b)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 4
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), or 4 (gains)"
 #endif
 #if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
 #error "The multivoice profiles require a 48000 Hz source"
@@ -34,7 +34,9 @@ enum {
     CLIP = 1,
     ORDER_A = 2,
     ORDER_B = 3,
-    VOICE_COUNT = ANSND_TEST_PROFILE == SINGLE ? 1 : ANSND_TEST_PROFILE == CLIP ? 2 : 3,
+    GAINS = 4,
+    VOICE_COUNT = ANSND_TEST_PROFILE == SINGLE ? 1 : ANSND_TEST_PROFILE == CLIP ||
+                  ANSND_TEST_PROFILE == GAINS ? 2 : 3,
     SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A ? 2 : 1,
     BANK_BYTES = 960,
     BANK_COUNT = 3,
@@ -163,7 +165,10 @@ int main(void)
 #if ANSND_TEST_PROFILE != 0
         static const int16_t plateaus[] = {30000, -30000, 4096, -4096, 24000, -24000};
         samples[0][i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
-#if ANSND_TEST_PROFILE >= 2
+#if ANSND_TEST_PROFILE == 4
+        static const int16_t slot1[] = {28000, -28000, -2048, 2048, 15000, -15000};
+        samples[1][i] = slot1[(i / 120) % (sizeof slot1 / sizeof slot1[0])];
+#elif ANSND_TEST_PROFILE >= 2
         samples[1][i] = (int16_t)-samples[0][i];
 #endif
 #else
@@ -222,9 +227,14 @@ int main(void)
         if (ANSND_TEST_PROFILE >= ORDER_A && voices[i] != (s32)i) {
             finish(failure(5, voices[i]));
         }
-        bool invert = (ANSND_TEST_PROFILE == ORDER_A && voices[i] == 2) ||
-                      (ANSND_TEST_PROFILE == ORDER_B && voices[i] == 1);
-        config.frame_data_ptr = sample_address + (invert ? sizeof samples[0] : 0);
+        bool use_second_waveform = (ANSND_TEST_PROFILE == ORDER_A && voices[i] == 2) ||
+                                   ((ANSND_TEST_PROFILE == ORDER_B || ANSND_TEST_PROFILE == GAINS) &&
+                                    voices[i] == 1);
+        config.frame_data_ptr = sample_address + (use_second_waveform ? sizeof samples[0] : 0);
+        if (ANSND_TEST_PROFILE == GAINS) {
+            config.left_volume = use_second_waveform ? 0.875f : 0.75f;
+            config.right_volume = use_second_waveform ? 0.5f : 0.25f;
+        }
         rc = ansnd_configure_pcm_voice((u32)voices[i], &config);
         if (rc != ANSND_ERROR_OK) {
             finish(failure(6, rc));

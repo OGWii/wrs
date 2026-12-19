@@ -77,8 +77,8 @@ The verifier still requires three captured banks, alternating
 bank addresses and different data in at least two banks.
 
 No production Rust code changed and no physical console ran.
-This test does not establish mixer parity with unequal voice
-gains, looping, ADPCM or physical output.
+This test does not establish mixer parity for looping, ADPCM
+or physical output.
 
 ## Three-voice mix order
 
@@ -113,7 +113,42 @@ error at any of the twelve signed samples per comparison.
 | `order-b` | `3ff94e98647e115185992b6c139e3935fb8ce1414332339205532c838e0eb4d7` |
 
 This qualifies three particular full-gain voices, not arbitrary
-slot subsets, unequal gains, or physical hardware.
+slot subsets or physical hardware.
+
+## Unequal voice and channel gains
+
+The `gains` profile starts two signed mono PCM16 voices at 48 kHz
+in the same DSP cycle. Both waveforms use 120-frame plateaus.
+Slot 0 uses the clip waveform and left/right gains 0.75/0.25.
+Slot 1 uses +28000, −28000, −2048, +2048, +15000 and −15000
+with left/right gains 0.875/0.5.
+
+The pinned C driver rounds each gain multiplied by `0x7FFF`
+(`src/ansndlib.c:445–446,554–555`). The checker floors each
+signed Q15 product and saturates each addition independently
+for each channel. Both consoles gave these exact values at
+the six plateau centers:
+
+| Right | Left |
+| ---: | ---: |
+| 21500 | 32767 |
+| −21500 | −32768 |
+| 0 | 1279 |
+| 0 | −1281 |
+| 13500 | 31123 |
+| −13500 | −31125 |
+
+The left channel alone clips on the first two plateaus. The right
+channel alone cancels on the middle two. The last two are
+non-clipping controls for both channels. A channel swap or a gain
+pair applied to the wrong waveform changes the expected PCM.
+Reordering both waveform-and-gain pairs together does not change
+this two-voice mix; the three-voice profiles test ordering.
+
+Rust and pinned C matched every byte of three completed banks on
+Wii and GameCube Dolphin LLE. The 2,880-byte PCM SHA-256 was
+`ff60a7b168cfd28323003172d599c7789d7c985fbeed1bfe79e6367f326871cd`
+on both. No physical hardware ran.
 
 ## Reproduce the native C fixtures
 
@@ -140,7 +175,8 @@ It uses GCC and elf2dol from the installed devkitPro toolchain.
 Pass the optional rate `24000` for the half-rate fixture, or
 `48000 clip` for clipping. Use `48000 order-a` and
 `48000 order-b` for the two slot orders. Use a different
-scratch parent for each rate and profile.
+scratch parent for each rate and profile. Use
+`48000 gains` for the unequal-gain profile.
 
 ## Reproduce the Rust fixtures
 
@@ -154,7 +190,8 @@ cargo xtask build-dol ansnd-pcm-parity --bin ansnd-pcm-parity \
 
 Use `--probe-features half-rate` for 24 kHz input or
 `--probe-features clip` for the two-voice Wii build. Select
-`--probe-features order-a` or `--probe-features order-b` for order.
+`--probe-features order-a` or `--probe-features order-b` for order,
+or `--probe-features gains` for unequal gains.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -167,7 +204,8 @@ run path, and the debugger support at HBC
 with elf2dol, or `--backend rust` with the built xtask executable.
 Pass `--source-rate 24000` for the half-rate run or
 `--profile clip` for the two-voice run. Pass `--profile order-a` or
-`--profile order-b` for the three-voice runs. Use
+`--profile order-b` for the three-voice runs, or `--profile gains`
+for unequal gains. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture.
 The unity runs must also match the retained unity SHA-256.

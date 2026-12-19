@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4}
 
 
 def capture(args):

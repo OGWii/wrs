@@ -13,23 +13,38 @@ ORACLE = ((-2560, -5120), (-2048, -4096), (-1536, -3072),
 CLIP_LEVELS = (32767, -32768, 8190, -8192, 32767, -32768)
 ORDER_INPUT = (30000, -30000, 4096, -4096, 24000, -24000)
 VOICE_ORDER = {"order-a": (1, 1, -1), "order-b": (1, -1, 1)}
-PROFILES = ("single", "clip", *VOICE_ORDER)
+GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
+# C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
+# Q15 coefficients in DMA order, right then left, indexed by voice slot.
+GAIN_Q15 = ((8192, 16384), (24575, 28671))
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains")
+
+
+def mix_level(samples_and_gains):
+    # C DSP mix_and_resample walks parameter blocks in ascending slots.
+    # Each mix reloads and stores the signed, saturated sample. The
+    # high word of the fractional product rounds each contribution down.
+    mixed = 0
+    for sample, gain in samples_and_gains:
+        contribution = sample * gain // 0x8000
+        mixed = min(32767, max(-32768, mixed + contribution))
+    return mixed
 
 
 def ordered_level(level, signs):
-    # C DSP mix_and_resample walks parameter blocks in ascending slots.
-    # Each mix reloads and stores the signed, saturated sample. A
-    # full-gain voice contributes floor(sample * 0x7fff / 0x8000).
-    mixed = 0
-    for sign in signs:
-        contribution = sign * level * 0x7fff // 0x8000
-        mixed = min(32767, max(-32768, mixed + contribution))
-    return mixed
+    return mix_level((sign * level, 0x7fff) for sign in signs)
+
+
+def gain_levels():
+    for samples in zip(*GAIN_INPUT):
+        yield tuple(mix_level(zip(samples, gains)) for gains in GAIN_Q15)
 
 
 def read_capture(directory, backend):
     receipt = json.loads((directory / "receipt.json").read_text())
     data = (directory / "banks.pcm").read_bytes()
+    if not isinstance(receipt, dict):
+        raise ValueError(f"{backend}: expected a receipt object")
     if receipt["backend"] != backend or receipt["dsp"] != "LLE interpreter" or len(data) != 2880:
         raise ValueError(f"{backend}: wrong capture backend, DSP mode, or bank size")
     rate = receipt.get("source_rate")
@@ -38,6 +53,9 @@ def read_capture(directory, backend):
     profile = receipt.get("profile")
     if profile not in PROFILES or (profile != "single" and rate != 48000):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
+    leading = receipt.get("leading_silent_callbacks")
+    if type(leading) is not int or leading < 0:
+        raise ValueError(f"{backend}: invalid leading silence count {leading!r}")
     digests = [hashlib.sha256(data[i:i+960]).hexdigest() for i in range(0, len(data), 960)]
     if digests != receipt["bank_sha256"]:
         raise ValueError(f"{backend}: capture bytes do not match the receipt")
@@ -70,6 +88,9 @@ def main(c_directory, rust_directory, profile="single"):
         levels = [ordered_level(value, VOICE_ORDER[profile]) for value in ORDER_INPUT]
         checks = ((60 + 120 * i, (level, level), 0)
                   for i, level in enumerate(levels))
+    elif profile == "gains":
+        checks = ((60 + 120 * i, pair, 0)
+                  for i, pair in enumerate(gain_levels()))
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")

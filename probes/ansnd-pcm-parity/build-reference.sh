@@ -24,8 +24,9 @@ case "$profile" in
     clip) profile_code=1 ;;
     order-a) profile_code=2 ;;
     order-b) profile_code=3 ;;
+    gains) profile_code=4 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, or order-b" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, or gains" >&2
         exit 2
         ;;
 esac

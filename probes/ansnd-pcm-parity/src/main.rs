@@ -4,10 +4,19 @@
 #[cfg(any(
     all(
         feature = "half-rate",
-        any(feature = "clip", feature = "order-a", feature = "order-b")
+        any(
+            feature = "clip",
+            feature = "order-a",
+            feature = "order-b",
+            feature = "gains"
+        )
     ),
-    all(feature = "clip", any(feature = "order-a", feature = "order-b")),
-    all(feature = "order-a", feature = "order-b")
+    all(
+        feature = "clip",
+        any(feature = "order-a", feature = "order-b", feature = "gains")
+    ),
+    all(feature = "order-a", any(feature = "order-b", feature = "gains")),
+    all(feature = "order-b", feature = "gains")
 ))]
 compile_error!("select at most one PCM fixture feature");
 
@@ -29,7 +38,10 @@ const CLIP: bool = cfg!(feature = "clip");
 const ORDER_A: bool = cfg!(feature = "order-a");
 const ORDER_B: bool = cfg!(feature = "order-b");
 const ORDER: bool = ORDER_A || ORDER_B;
-const PROFILE: u32 = if ORDER_A {
+const GAINS: bool = cfg!(feature = "gains");
+const PROFILE: u32 = if GAINS {
+    4
+} else if ORDER_A {
     2
 } else if ORDER_B {
     3
@@ -40,7 +52,7 @@ const PROFILE: u32 = if ORDER_A {
 };
 const VOICE_COUNT: usize = if ORDER {
     3
-} else if CLIP {
+} else if CLIP || GAINS {
     2
 } else {
     1
@@ -52,9 +64,10 @@ const NEGATIVE_SLOT: usize = if ORDER_A {
 } else {
     usize::MAX
 };
-const INPUT_COUNT: usize = if ORDER { 2 } else { 1 };
+const INPUT_COUNT: usize = if ORDER || GAINS { 2 } else { 1 };
 const INPUT_BYTES: usize = FRAMES * 2;
 const CLIP_PLATEAUS: [i16; 6] = [30_000, -30_000, 4096, -4096, 24_000, -24_000];
+const GAINS_OTHER_PLATEAUS: [i16; 6] = [28_000, -28_000, -2048, 2048, 15_000, -15_000];
 const INPUT_RATE: u32 = if cfg!(feature = "half-rate") {
     24_000
 } else {
@@ -75,17 +88,19 @@ const TIME_LIMIT: u64 = if cfg!(gamecube) {
 #[repr(align(32))]
 struct AlignedInput([u8; INPUT_BYTES]);
 
-const fn make_input(invert: bool) -> AlignedInput {
+const fn make_input(variant: usize) -> AlignedInput {
     let mut input = [0; INPUT_BYTES];
     let mut index = 0;
     while index < FRAMES {
         let plateau = index / 120;
-        let value = if CLIP || ORDER {
+        let value = if GAINS && variant == 1 {
+            GAINS_OTHER_PLATEAUS[plateau % GAINS_OTHER_PLATEAUS.len()]
+        } else if CLIP || ORDER || GAINS {
             CLIP_PLATEAUS[plateau % CLIP_PLATEAUS.len()]
         } else {
             ((plateau % 11) as i16 - 5) * 2048
         };
-        let [hi, lo] = if invert { -value } else { value }.to_be_bytes();
+        let [hi, lo] = if ORDER && variant == 1 { -value } else { value }.to_be_bytes();
         input[2 * index] = hi;
         input[2 * index + 1] = lo;
         index += 1;
@@ -96,7 +111,7 @@ const fn make_inputs() -> [AlignedInput; INPUT_COUNT] {
     let mut samples = [const { AlignedInput([0; INPUT_BYTES]) }; INPUT_COUNT];
     let mut variant = 0;
     while variant < INPUT_COUNT {
-        samples[variant] = make_input(variant != 0);
+        samples[variant] = make_input(variant);
         variant += 1;
     }
     samples
@@ -130,13 +145,18 @@ static mut PCM_META: [u32; 9] = [0; 9];
 fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
     let mut voices = Voices::new(OUTPUT);
     let mut images = [const { (0, None) }; VOICE_COUNT];
-    let volume = if CLIP || ORDER { [1.0; 2] } else { [0.5, 0.25] };
     for (index, slot) in images.iter_mut().enumerate() {
         let id = voices.allocate()?;
         if id != index {
             return Err(Error::InvalidId);
         }
-        let input = usize::from(index == NEGATIVE_SLOT);
+        let (input, volume) = if GAINS {
+            (index, [[0.75, 0.25], [0.875, 0.5]][index])
+        } else if CLIP || ORDER {
+            (usize::from(index == NEGATIVE_SLOT), [1.0; 2])
+        } else {
+            (0, [0.5, 0.25])
+        };
         let samples = Samples::new(&INPUTS[input].0, Format::Mono16Be, FRAMES as u32)?;
         voices.configure(
             id,
