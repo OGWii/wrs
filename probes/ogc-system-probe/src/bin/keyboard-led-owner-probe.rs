@@ -107,6 +107,11 @@ pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
     ogc_system::report(format_args!(
         "KEYBOARD_ENGLISH_SCAN_VOID_RESULT press_byte={scan_press} release_no_byte={scan_release} controls={scan_controls} compose={scan_compose} clean={scan_clean}\n"
     ));
+    let (held_reports, held_press, held_release, held_clean) =
+        wiikeyboard_sys::dolphin_keyboard_english_held_identity_probe();
+    ogc_system::report(format_args!(
+        "KEYBOARD_ENGLISH_HELD_IDENTITY_RESULT reports={held_reports} press={held_press} release={held_release} clean={held_clean}\n"
+    ));
     i32::from(
         mask != 0x7f
             || edges != 0xffff_ffff_ffff
@@ -124,7 +129,8 @@ pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
                 scan_controls,
                 scan_compose,
                 scan_clean,
-            ) != (826, 826, 1662, 336, true),
+            ) != (826, 826, 1662, 336, true)
+            || (held_reports, held_press, held_release, held_clean) != (231, 343, 343, true),
     )
 }
 

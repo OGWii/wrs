@@ -4542,6 +4542,58 @@ fn probe_english_scan_void_compose(key: u8, shift_first: bool) -> u16 {
     score
 }
 
+/// Verify English press identity through well-formed boot-report transitions.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_english_held_identity_probe() -> (u16, u16, u16, bool) {
+    probe_stdin::run(|| {
+        let mut counts = [0; 3];
+        for &(layout, scenarios) in english_held_identity_probe_data::HELD_IDENTITY_CASES {
+            for &frames in scenarios {
+                probe_fifo::reset();
+                KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+                let mut previous = ScanSnapshot::default();
+                for &(modifiers, keycodes, expected) in frames {
+                    if expected.is_empty() {
+                        // The shared mask adapter encodes zero events and a
+                        // failed scan as zero. Check shape explicitly here.
+                        let next = ScanSnapshot {
+                            modifiers,
+                            keycodes,
+                        };
+                        let mut unexpected = false;
+                        if emit_scan_transitions(previous, next, |_, _| unexpected = true)
+                            && !unexpected
+                        {
+                            previous = next;
+                            counts[0] += 1;
+                        }
+                        continue;
+                    }
+                    let checked =
+                        probe_scan_projection_mask(&mut previous, modifiers, keycodes, expected);
+                    for (index, (edge, _, _, _)) in expected.iter().enumerate() {
+                        if checked & (1 << index) != 0 {
+                            let bucket = if *edge == USBKEYBOARD_PRESSED { 1 } else { 2 };
+                            counts[bucket] += 1;
+                        }
+                    }
+                    if checked.count_ones() as usize == expected.len() {
+                        counts[0] += 1;
+                    }
+                }
+            }
+        }
+        counts
+    })
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+type HeldIdentityFrame = (u16, [u8; 6], &'static [EnglishScanEdge]);
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+mod english_held_identity_probe_data;
+
 /// Cold keyboard-open result projection over inert typed USB results.
 #[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
 #[doc(hidden)]

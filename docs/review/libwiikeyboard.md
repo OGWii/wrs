@@ -447,3 +447,18 @@ fixture used the production transition emitter and checked every
 code/layout pair, retained keys moving slots, modifier order and
 Compose recovery. It does not run the actual input provider or
 establish that a physical boot keyboard emits these values.
+
+## English held-key identity exception
+
+Pinned C can exhaust its eight held-symbol entries before processing
+releases when replacing keys between two valid six-key reports.
+If Shift changes before the uncached key is released, C can report a
+different release symbol. Rust keeps the symbol from the original
+press. Preserve that behavior; do not reproduce the C limit.
+
+Host comparison found 21 such release-symbol differences across
+35 cases and seven English layouts. Both implementations delivered
+the same 343 press bytes and no release bytes. The private Wii probe
+verified 231 reports and all 343 press and 343 release events through
+the Rust scanner and stdin projection. Earlier controls remained
+green. No live transport, hardware, or full English parity claim.
