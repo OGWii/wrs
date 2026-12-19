@@ -682,12 +682,9 @@ fn layout_symbol(layout: u8, key: u8, shifted: bool) -> Option<u16> {
         (1, 39) => (b'0' as u16, b'=' as u16),
         (1, 45) => (0x00df, b'?' as u16),
         (1, 46) => (0, 0),
-        (1, 47) => (0x00fc, 0x00dc),
         (1, 48) => (b'+' as u16, b'*' as u16),
         (1, 49) => (b'#' as u16, b'\'' as u16),
         (1, 50) => (b'#' as u16, b'\'' as u16),
-        (1, 51) => (0x00f6, 0x00d6),
-        (1, 52) => (0x00e4, 0x00c4),
         (1, 53) => (0, 0),
         (1, 54) => (b',' as u16, b';' as u16),
         (1, 55) => (b'.' as u16, b':' as u16),
@@ -4075,6 +4072,88 @@ pub fn dolphin_keyboard_japanese_symbols_probe() -> (u16, u16, u16, bool) {
         }
         counts
     })
+}
+
+/// Check German Caps projection through the cold event FIFO and stdin reader.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_german_caps_probe() -> (u16, u16, u16, bool) {
+    probe_stdin::run(|| {
+        let mut counts = [0; 3];
+        for layout in [1, LAYOUT_DE_NODEAD] {
+            probe_fifo::reset();
+            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+            for (key, lower, upper) in [
+                (47, 0x00fc, 0x00dc),
+                (51, 0x00f6, 0x00d6),
+                (52, 0x00e4, 0x00c4),
+            ] {
+                for caps in [false, true] {
+                    for shift in [false, true] {
+                        let symbol = if caps || shift { upper } else { lower };
+                        for mode in [0, MOD_MODESHIFT, MOD_MODESHIFT | MOD_CONTROL_L] {
+                            probe_german_caps_case(&mut counts, key, symbol, caps, shift, mode);
+                        }
+                    }
+                }
+            }
+            for (key, symbol) in [
+                (4, 0x0041),
+                (45, 0x00df),
+                (49, 0x0023),
+                (50, 0x0023),
+                (54, 0x002c),
+                (58, 0xf340),
+                (100, 0x003c),
+                (104, 0xf500),
+                (120, 0xf500),
+            ] {
+                probe_german_caps_case(&mut counts, key, symbol, true, false, 0);
+            }
+        }
+        counts
+    })
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+fn probe_german_caps_case(
+    counts: &mut [u16; 3],
+    key: u8,
+    symbol: u16,
+    caps: bool,
+    shift: bool,
+    mode: u16,
+) {
+    const P: i32 = USBKEYBOARD_PRESSED;
+    const R: i32 = USBKEYBOARD_RELEASED;
+    let start = [
+        (caps, 57, MOD_CAPSLOCK, 0xf105),
+        (mode & MOD_CONTROL_L != 0, 224, MOD_CONTROL_L, 0xf103),
+        (mode & MOD_MODESHIFT != 0, 230, MOD_MODESHIFT, 0xf10a),
+        (shift, 225, MOD_SHIFT_L, 0xf101),
+    ];
+    let mut active = 0;
+    for (enabled, modifier, flags, code) in start {
+        if enabled {
+            active |= flags;
+            counts[2] += u16::from(probe_stdin::check(P, modifier, active, code));
+            if modifier == 57 {
+                counts[2] += u16::from(probe_stdin::check(R, modifier, active, code));
+            }
+        }
+    }
+    let tested = matches!(key, 47 | 51 | 52);
+    counts[if tested { 0 } else { 2 }] += u16::from(probe_stdin::check(P, key, active, symbol));
+    for (enabled, modifier, flags, code) in start.into_iter().rev() {
+        if enabled {
+            active &= !flags;
+            if modifier == 57 {
+                counts[2] += u16::from(probe_stdin::check(P, modifier, active, code));
+            }
+            counts[2] += u16::from(probe_stdin::check(R, modifier, active, code));
+        }
+    }
+    counts[if tested { 1 } else { 2 }] += u16::from(probe_stdin::check(R, key, active, symbol));
 }
 
 /// Cold keyboard-open result projection over inert typed USB results.

@@ -82,12 +82,18 @@ pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
     ogc_system::report(format_args!(
         "KEYBOARD_JAPANESE_RESULT press_byte={jp_press} release_no_byte={jp_release} controls={jp_controls} clean={jp_clean}\n"
     ));
+    let (de_press, de_release, de_controls, de_clean) =
+        wiikeyboard_sys::dolphin_keyboard_german_caps_probe();
+    ogc_system::report(format_args!(
+        "KEYBOARD_GERMAN_CAPS_RESULT press_byte={de_press} release_no_byte={de_release} controls={de_controls} clean={de_clean}\n"
+    ));
     i32::from(
         mask != 0x7f
             || edges != 0xffff_ffff_ffff
             || diagnostics != 0xf
             || (press, release, controls, clean) != (144, 144, 116, true)
-            || (jp_press, jp_release, jp_controls, jp_clean) != (48, 48, 68, true),
+            || (jp_press, jp_release, jp_controls, jp_clean) != (48, 48, 68, true)
+            || (de_press, de_release, de_controls, de_clean) != (72, 72, 468, true),
     )
 }
 

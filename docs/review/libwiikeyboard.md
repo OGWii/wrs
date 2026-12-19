@@ -381,3 +381,16 @@ commands or any system action. Older fixtures that explicitly expected
 f10e/f10f describe previous Rust behavior. Right Alt/Compose, GUI,
 usage 120, general modifier overflow, stdin lifecycle and physical
 devices are not closed by this correction.
+
+## German Caps Lock symbols
+
+German layouts `de` and `de-nodead` use the C upper-case values for
+HID usages 47, 51 and 52 when Caps Lock is set. Their AltGr groups are
+unchanged. A release retains the symbol from the matching press.
+
+Pinned source host checks corrected 36 ordinary event rows. The private
+Wii Dolphin run checked the press symbol and stdin byte, the release with
+no byte, and modifier and neighboring-key controls. The same fixture also
+checked existing LED, lock, Japanese and unmapped usage behavior. The host
+comparison found no new public Compose or dead-key differences. This is
+not live USB, Compose-wide or physical hardware evidence.
