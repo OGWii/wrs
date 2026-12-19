@@ -641,18 +641,19 @@ fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
         return symbol;
     }
 
-    // Pinned English descriptors leave these usages absent. Emit Void
-    // so the reader receives the pinned NUL byte, not a filtered event.
-    if matches!(key_code, 102 | 103)
-        && matches!(
-            layout,
-            0 | LAYOUT_US_SWAPCTRLCAPS
-                | LAYOUT_US_DVORAK
-                | LAYOUT_US_DVORAK_SWAPCTRLCAPS
-                | LAYOUT_US_IOPENER
-                | LAYOUT_US_IOPENER_SWAPCTRLCAPS
-                | LAYOUT_UK
-        )
+    // Pinned US-family descriptors leave ISO usage 100 absent; UK maps it.
+    let us_family = matches!(
+        layout,
+        0 | LAYOUT_US_SWAPCTRLCAPS
+            | LAYOUT_US_DVORAK
+            | LAYOUT_US_DVORAK_SWAPCTRLCAPS
+            | LAYOUT_US_IOPENER
+            | LAYOUT_US_IOPENER_SWAPCTRLCAPS
+    );
+    // Pinned English descriptors leave 102/103 absent. Emit an explicit
+    // Void so the reader receives one NUL, not a filtered event.
+    if (key_code == 100 && us_family)
+        || (matches!(key_code, 102 | 103) && (us_family || layout == LAYOUT_UK))
     {
         return KS_VOID_SYMBOL;
     }
@@ -4316,6 +4317,40 @@ fn probe_english_void_compose(key: u8, shift_first: bool) -> u16 {
         score += u16::from(probe_stdin::check(edge, usage, 0, symbol));
     }
     score
+}
+
+/// Check the English US-family ISO usage when its pinned row is absent.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_us_iso_void_probe() -> (u16, u16, u16, u16, bool) {
+    const P: i32 = USBKEYBOARD_PRESSED;
+    const R: i32 = USBKEYBOARD_RELEASED;
+    let mut compose = 0;
+    let (press, release, controls, clean) = probe_stdin::run(|| {
+        let mut counts = [0; 3];
+        for layout in [
+            0,
+            LAYOUT_US_SWAPCTRLCAPS,
+            LAYOUT_US_DVORAK,
+            LAYOUT_US_DVORAK_SWAPCTRLCAPS,
+            LAYOUT_US_IOPENER,
+            LAYOUT_US_IOPENER_SWAPCTRLCAPS,
+        ] {
+            probe_fifo::reset();
+            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+            counts[0] += u16::from(probe_stdin::check(P, 100, 0, KS_VOID_SYMBOL));
+            counts[1] += u16::from(probe_stdin::check(R, 100, 0, KS_VOID_SYMBOL));
+            counts[2] += u16::from(probe_stdin::check(P, 225, MOD_SHIFT_L, KS_SHIFT_L));
+            counts[0] += u16::from(probe_stdin::check(P, 100, MOD_SHIFT_L, KS_VOID_SYMBOL));
+            counts[2] += u16::from(probe_stdin::check(R, 225, 0, KS_SHIFT_L));
+            counts[1] += u16::from(probe_stdin::check(R, 100, 0, KS_VOID_SYMBOL));
+            for shift_first in [false, true] {
+                compose += probe_english_void_compose(100, shift_first);
+            }
+        }
+        counts
+    });
+    (press, release, controls, compose, clean)
 }
 
 /// Cold keyboard-open result projection over inert typed USB results.

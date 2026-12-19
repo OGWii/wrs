@@ -97,6 +97,11 @@ pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
     ogc_system::report(format_args!(
         "KEYBOARD_ENGLISH_VOID_RESULT press_byte={en_press} release_no_byte={en_release} controls={en_controls} compose={en_compose} clean={en_clean}\n"
     ));
+    let (iso_press, iso_release, iso_controls, iso_compose, iso_clean) =
+        wiikeyboard_sys::dolphin_keyboard_us_iso_void_probe();
+    ogc_system::report(format_args!(
+        "KEYBOARD_US_ISO_VOID_RESULT press_byte={iso_press} release_no_byte={iso_release} controls={iso_controls} compose={iso_compose} clean={iso_clean}\n"
+    ));
     i32::from(
         mask != 0x7f
             || edges != 0xffff_ffff_ffff
@@ -105,7 +110,9 @@ pub extern "C" fn keyboard_led_owner_main(_: i32, _: *mut *mut u8) -> i32 {
             || (jp_press, jp_release, jp_controls, jp_clean) != (48, 48, 68, true)
             || (de_press, de_release, de_controls, de_clean) != (72, 72, 468, true)
             || (it_press, it_release, it_controls, it_clean) != (36, 36, 684, true)
-            || (en_press, en_release, en_controls, en_compose, en_clean) != (28, 28, 41, 336, true),
+            || (en_press, en_release, en_controls, en_compose, en_clean) != (28, 28, 41, 336, true)
+            || (iso_press, iso_release, iso_controls, iso_compose, iso_clean)
+                != (12, 12, 12, 144, true),
     )
 }
 

@@ -258,3 +258,4 @@ wiikeyboard-sys,src/lib.rs,dolphin_keyboard_japanese_symbols_probe,pure,system-p
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_german_caps_probe,pure,system-probe,Opt-in German Caps Lock symbols and stdin witness with inert observer; no physical USB or broader Compose claim
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_italian_caps_probe,pure,system-probe,Opt-in Italian Caps Lock symbols and stdin witness with inert observer; no physical USB or broader Compose claim
 wiikeyboard-sys,src/lib.rs,dolphin_keyboard_english_void_probe,pure,system-probe,Opt-in English unmapped key symbols and stdin witness with inert observer; no physical USB or broader Compose claim
+wiikeyboard-sys,src/lib.rs,dolphin_keyboard_us_iso_void_probe,pure,system-probe,Opt-in US-family unmapped ISO usage and stdin witness with inert observer; no physical USB or broader Compose claim

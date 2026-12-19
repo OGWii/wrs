@@ -421,3 +421,15 @@ presses and releases, and real Compose entry and recovery. The private
 Wii probe checks direct output and both modifier release orders while
 preserving the existing consumed-release policy. This does not establish
 broader Compose, keyboard transport or all-English parity.
+
+## US-family ISO usage 100
+
+The six pinned US-family descriptors have no entry for ISO usage 100.
+Match the C Void event and emit one NUL on press with no byte on release.
+The UK layout still maps this usage to backslash/bar. Other locales
+and their ISO mapping are outside this change.
+
+The English fixture checks both ordinary and shifted held/release
+paths as well as Compose recovery after each modifier-release order.
+The 102/103 controls still run across all seven English layouts.
+No full Compose, physical keyboard, or native USB claim.
