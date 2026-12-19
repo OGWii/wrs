@@ -1,0 +1,16 @@
+[package]
+name = "aesnd-retention-gc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ogc-sys = { path = "../../crates/abi/ogc-sys" }
+ogc-alloc = { path = "../../crates/core/ogc-alloc" }
+ogc-system = { path = "../../crates/core/ogc-system" }
+ogc-lwp = { path = "../../crates/core/ogc-lwp" }
+ogc-irq-sys = { path = "../../crates/core/ogc-irq-sys" }
+ogc-audio = { path = "../../crates/hardware/ogc-audio" }
+aesnd-sys = { path = "../../crates/media/aesnd-sys" }
+
+[workspace]

@@ -104,10 +104,18 @@ fn frames(count: u32) {
     }
 }
 
+fn dsp_metrics() -> (u32, u32) {
+    (
+        snd::get_dsp_process_time(),
+        snd::get_dsp_process_usage().to_bits(),
+    )
+}
+
 pub fn run(logger: &mut ProbeLogger) {
     logger.section("NATIVE AESND DSP PROBE");
     probe_process_cycle(logger);
     probe_process_metrics(logger);
+    let mut previous_metrics = None;
     for pass in 0..2 {
         OUTPUT_EVIDENCE.reset();
         AUDIO_CALLS.store(0, Ordering::Release);
@@ -118,10 +126,44 @@ pub fn run(logger: &mut ProbeLogger) {
         RUNNING_AFTER_MEASURED_AUDIO.store(0, Ordering::Release);
         INVALID_BUFFER.store(0, Ordering::Release);
         logger.report_step(&alloc::format!("AESND native pass {pass}: initialize DSP"));
-        snd::init();
+        if let Some(expected) = previous_metrics {
+            // Sample before the first eligible DMA callback can clear the
+            // interval. Restore delivery before waiting for DSP or DMA IRQs.
+            let irq = ogc_irq::irq_disable();
+            snd::init();
+            snd::pause(1);
+            let actual = dsp_metrics();
+            ogc_irq::irq_restore(irq);
+            logger.record_with_detail(
+                "reinit preserves completed DSP metrics before DMA",
+                actual == expected,
+                &alloc::format!("actual={actual:?} expected={expected:?}"),
+            );
+        } else {
+            snd::init();
+        }
         let previous =
             unsafe { snd::register_audio_callback_with_arg(Some(audio), core::ptr::null_mut()) };
         logger.record("fresh native AESND audio callback slot", previous.is_none());
+        if let Some(expected) = previous_metrics {
+            frames(4);
+            let callbacks = AUDIO_CALLS.load(Ordering::Acquire);
+            let observed = AUDIO_CALLBACK_DSP_TIME.load(Ordering::Acquire);
+            let paused = dsp_metrics();
+            logger.record_with_detail(
+                "paused DMA observes and preserves the retained DSP metrics",
+                callbacks > 0 && observed == expected.0 && paused == expected,
+                &alloc::format!("callbacks={callbacks} observed={observed} actual={paused:?} expected={expected:?}"),
+            );
+            snd::pause(0);
+            frames(4);
+            let idle = dsp_metrics();
+            logger.record_with_detail(
+                "unpaused DMA with no voices clears the retained DSP metrics",
+                AUDIO_CALLS.load(Ordering::Acquire) > callbacks && idle == (0, 0),
+                &alloc::format!("actual={idle:?}"),
+            );
+        }
         let pb = unsafe { snd::allocate_voice_with_arg(Some(voice), core::ptr::null_mut()) };
         logger.record("voice allocation", !pb.is_null());
         if pb.is_null() {
@@ -168,7 +210,8 @@ pub fn run(logger: &mut ProbeLogger) {
         logger.report_step("AESND native: pause and check callback completion");
         snd::pause(1);
         frames(4); // Allow the already-dispatched DSP pass to complete.
-        let time = snd::get_dsp_process_time();
+        let completed = dsp_metrics();
+        let time = completed.0;
         let before = RUNNING_CALLS.load(Ordering::Acquire);
         frames(4);
         logger.record(
@@ -197,6 +240,13 @@ pub fn run(logger: &mut ProbeLogger) {
         let reset_complete = AUDIO_CALLS.load(Ordering::Acquire) == callbacks
             && ogc_audio::get_dma_enable_flag() == 0;
         logger.record("reset stops DMA callbacks", reset_complete);
+        let retained = dsp_metrics();
+        logger.record_with_detail(
+            "reset preserves the completed DSP metrics",
+            completed.0 > 0 && completed.1 != 0 && retained == completed,
+            &alloc::format!("actual={retained:?} expected={completed:?}"),
+        );
+        previous_metrics = Some(completed);
         if !reset_complete {
             logger.note("UNTESTED remaining AESND cases: reset did not stop DMA callbacks");
             return;

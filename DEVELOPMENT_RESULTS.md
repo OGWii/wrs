@@ -2831,3 +2831,13 @@ The independent review confirmed the patch leaves initialization and
 callback order unchanged. Physical hardware did not run. The separate
 question of preserving the previous measurement across reset and
 re-init remains open.
+
+## 2026-12-19: AESND retains elapsed time across re-init
+
+The [reset and re-init report](docs/review/evidence/2026-12-19-aesnd-retention/README.md)
+records the pinned C lifetime of the last completed measurement.
+WRS preserves raw elapsed ticks under the existing state lock but
+does not keep stale task flags. Wii Dolphin passed 126 checks;
+GameCube Dolphin passed all 14. Matching baseline probes reproduced
+the re-init loss. Both candidates cleared the metric on an eligible,
+unpaused callback with no voices. No physical hardware ran.

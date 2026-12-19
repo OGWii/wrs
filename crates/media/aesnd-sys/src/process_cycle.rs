@@ -146,10 +146,29 @@ mod tests {
         cycle.request_output();
         assert!(cycle.complete(113));
         assert_eq!(cycle.process_time(), if cfg!(gamecube) { 3 } else { 2 });
+        let usage = cycle.process_usage().to_bits();
         cycle.task_done();
         assert!(!cycle.is_ready());
         assert_eq!(cycle.process_time(), if cfg!(gamecube) { 3 } else { 2 });
+        assert_eq!(cycle.process_usage().to_bits(), usage);
         cycle.idle();
         assert_eq!(cycle.process_time(), 0);
+    }
+
+    #[test]
+    fn task_shutdown_discards_active_request_before_next_task() {
+        let mut cycle = ProcessCycle::new();
+        cycle.task_ready();
+        assert!(cycle.begin(100));
+        cycle.request_output();
+        cycle.task_done();
+        assert!(!cycle.is_ready());
+        assert!(!cycle.is_active());
+        assert!(!cycle.output_requested());
+        assert!(!cycle.complete(200));
+        assert_eq!(cycle.process_time(), 0);
+        cycle.task_ready();
+        assert!(cycle.begin(300));
+        assert!(!cycle.complete(400));
     }
 }

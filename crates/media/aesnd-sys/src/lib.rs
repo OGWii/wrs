@@ -353,8 +353,13 @@ static AESND_STATE: InterruptLock<AesndState> = InterruptLock::new(AesndState::n
 
 fn replace_state(state: &mut AesndState, initialized: bool) {
     let next_session = state.session.wrapping_add(1);
+    // Keep the last DSP interval across sessions, as libogc does. The
+    // previous task's readiness, in-flight work and pending output end here.
+    let mut process = state.process;
+    process.task_done();
     *state = AesndState::new();
     state.session = next_session;
+    state.process = process;
     state.initialized = initialized;
 }
 
