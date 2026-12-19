@@ -4,6 +4,22 @@ Date: 2026-10-01
 
 Scope: read-only source comparison of `aesnd`, `aesnd-sys`, and `asnd-sys` with the checked-in libogc C implementation. This note does not claim real-hardware verification.
 
+## Audio fixes and parity exceptions
+
+Do not reproduce a confirmed C defect. Record the original result, the defect
+or hazard, the intended Rust behavior, the regression, and the verification
+limits. A fix to a Rust mismatch is not a fix to a C defect.
+
+| Classification | Result | Evidence limit |
+| --- | --- | --- |
+| Rust-only safety fix, outside the C parity count | AESND safe Rust could create two owning handles for one slot. The raw constructor is now unsafe `VoiceHandle::from_raw`. Safe allocation returns a unique owner. The raw C-compatible API is unchanged. | The [raw voice ownership record](#2026-11-26-safety-fix--raw-voice-ownership) has a scoped Dolphin result, not physical evidence. |
+| Upstream fixes already in the pinned C baseline | devkitPro fixed ASND swapped stereo ([#170](https://github.com/devkitPro/libogc/pull/170)), AESND full-pool allocation ([#135](https://github.com/devkitPro/libogc/pull/135)), and AESND reset and DSP unsigned comparison ([#143](https://github.com/devkitPro/libogc/pull/143)). | Rust has regression code for pool exhaustion and slot reuse. This does not prove physical stereo output, reset, DSP comparison, or buffer retirement. |
+| Rust parity fixes, not exceptions | ASND now rejects definite invalid voice additions before cache work, uses the target clock for process nanoseconds, and retains the sample counter across reinitialization. AESND uses the target clock for process time and usage. | Scoped results do not prove live DSP timing, DMA ownership, or physical playback. |
+
+ASND stereo volume update ordering and AESND callback and buffer retirement
+remain separate verification items. Do not classify them as exceptions without
+evidence of a named defect or hazard.
+
 ## Scope and source coverage
 
 The review enumerated every public item in these Rust crate roots and compared its shape or behavior with the corresponding C declarations and implementations:

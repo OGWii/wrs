@@ -13,6 +13,10 @@ check before making a claim about a later change.
 | [Dolphin results](../DEVELOPMENT_RESULTS.md) | Target execution for the checks in each probe | Check the recorded build, probe source, and report. Physical Wii acceptance needs a separate run. |
 | [Wii std checklist](wii-std-checklist.md) | Work and evidence for the standard library backend | Service and hardware acceptance remain incomplete. |
 
+See [audio fixes and parity exceptions](review/libaesnd.md#audio-fixes-and-parity-exceptions)
+for the distinction between an upstream defect, a Rust parity fix, and a
+Rust-only safety change.
+
 The separate [hbc-rs application](https://github.com/WeeToolz/hbc-rs) uses
 libogc-rs and has recorded Dolphin runs for pointer input, app sorting, network
 settings, and receiver return. These results cover the recorded builds only;
