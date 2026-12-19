@@ -616,6 +616,7 @@ pub mod mouse {
     struct MouseStack([u8; MOUSE_THREAD_STACKSIZE]);
 
     struct MouseState {
+        discovery: super::mouse_shutdown::DiscoveryWake,
         inited: bool,
         shutting_down: bool,
         thread_running: bool,
@@ -684,6 +685,7 @@ pub mod mouse {
     impl MouseState {
         const fn new() -> Self {
             Self {
+                discovery: super::mouse_shutdown::DiscoveryWake::new(),
                 inited: false,
                 shutting_down: false,
                 thread_running: false,
@@ -729,6 +731,7 @@ pub mod mouse {
     }
 
     fn finish_deinit(state: &mut MouseState) -> i32 {
+        state.discovery.retire();
         state.inited = false;
         state.shutting_down = false;
         state.thread_quit = false;
@@ -879,9 +882,41 @@ pub mod mouse {
         1
     }
 
-    unsafe extern "C" fn device_change_cb(_result: i32, _userdata: *mut c_void) -> i32 {
-        post_sem_if_init();
+    unsafe extern "C" fn device_change_cb(_result: i32, userdata: *mut c_void) -> i32 {
+        let Some(ticket) = core::num::NonZeroUsize::new(userdata.addr()) else {
+            return 1;
+        };
+        let sem = with_state(|state| {
+            let live = state.inited
+                && !state.shutting_down
+                && !state.thread_quit
+                && state.sem != lwp::LWP_SEM_NULL;
+            state
+                .discovery
+                .begin_post(ticket, live)
+                .then_some(state.sem)
+        });
+        if let Some(sem) = sem {
+            let _ = lwp::sem_post(sem);
+            with_state(|state| state.discovery.finish_post());
+        }
         1
+    }
+
+    fn arm_device_change() {
+        let ticket = with_state(|state| {
+            if !state.inited || state.shutting_down || state.thread_quit {
+                return None;
+            }
+            state.discovery.ticket()
+        });
+        let Some(ticket) = ticket else {
+            return;
+        };
+        // The callback treats userdata as a numeric identity, never as storage.
+        let userdata = core::ptr::without_provenance_mut(ticket.get());
+        let _ =
+            unsafe { device_change_notify_async(USB_CLASS_HID, Some(device_change_cb), userdata) };
     }
 
     unsafe fn mouse_open(state: &mut MouseState) -> i32 {
@@ -1030,11 +1065,7 @@ pub mod mouse {
                         mouse_close(state);
                     });
                     if with_state(|state| mouse_open(state)) < 0 {
-                        let _ = device_change_notify_async(
-                            USB_CLASS_HID,
-                            Some(device_change_cb),
-                            core::ptr::null_mut(),
-                        );
+                        arm_device_change();
                         let sem = with_state(|state| state.sem);
                         if sem != lwp::LWP_SEM_NULL {
                             let _ = lwp::sem_wait(sem);
@@ -1157,7 +1188,7 @@ pub mod mouse {
 
     pub fn deinit() -> i32 {
         let deinit = match with_state(|state| {
-            if state.shutting_down {
+            if state.shutting_down || state.discovery.post_in_progress() {
                 Err(-16)
             } else {
                 Ok(begin_mouse_deinit(state))
