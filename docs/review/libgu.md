@@ -93,3 +93,16 @@ status and control register after each operation. The ordinary C and Rust
 guest startups used different denormal modes; this patch does not change
 either default. Non-finite payloads, floating-point exception effects,
 and physical results remain open.
+
+## Native quaternion multiplication
+
+On PowerPC, quaternion multiply uses the pinned native paired-single
+product groups and final signs. On other targets, Rust keeps the
+portable scalar calculation. Both paths still allow output to alias
+either input.
+
+Private Wii and GameCube Dolphin checks matched the native result for
+finite cancellation, signed zero, overflow, and subnormal output under
+the same floating-point mode. Each call restored the initial register
+state. These tests do not change the startup mode, classify non-finite
+inputs, or establish physical hardware equivalence.

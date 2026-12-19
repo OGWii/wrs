@@ -456,12 +456,25 @@ pub unsafe fn quat_multiply(a: *const GuQuaternion, b: *const GuQuaternion, ab: 
     unsafe {
         let a = *a;
         let b = *b;
-        *ab = GuQuaternion {
-            w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
-            x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
-            y: a.w * b.y + a.y * b.w + a.z * b.x - a.x * b.z,
-            z: a.w * b.z + a.z * b.w + a.x * b.y - a.y * b.x,
-        };
+        #[cfg(target_arch = "powerpc")]
+        {
+            // Preserve the native paired multiply/add groups and final lane signs.
+            *ab = GuQuaternion {
+                x: fma(a.y, b.z, a.w * b.x) + fma(a.x, b.w, -a.z * b.y),
+                y: fma(-a.x, b.z, a.z * b.x) + fma(a.y, b.w, a.w * b.y),
+                z: fma(a.w, b.z, -a.y * b.x) - fma(-a.z, b.w, -a.x * b.y),
+                w: fma(-a.z, b.z, -a.x * b.x) - fma(-a.w, b.w, a.y * b.y),
+            };
+        }
+        #[cfg(not(target_arch = "powerpc"))]
+        {
+            *ab = GuQuaternion {
+                w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+                x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                y: a.w * b.y + a.y * b.w + a.z * b.x - a.x * b.z,
+                z: a.w * b.z + a.z * b.w + a.x * b.y - a.y * b.x,
+            };
+        }
     }
 }
 
