@@ -260,12 +260,11 @@ pub unsafe fn look_at(
         };
         vec_normalize(&mut v_look);
 
-        let mut v_right = GuVector::default();
-        vec_cross(cam_up, &v_look, &mut v_right);
+        // Keep the portable camera basis until native normalization is available here.
+        let mut v_right = vec_cross_inner(*cam_up, v_look);
         vec_normalize(&mut v_right);
 
-        let mut v_up = GuVector::default();
-        vec_cross(&v_look, &v_right, &mut v_up);
+        let v_up = vec_cross_inner(v_look, v_right);
 
         mt[0][0] = v_right.x;
         mt[0][1] = v_right.y;
@@ -391,7 +390,16 @@ pub unsafe fn vec_cross(a: *const GuVector, b: *const GuVector, axb: *mut GuVect
     unsafe {
         let a = *a;
         let b = *b;
-        *axb = vec_cross_inner(a, b);
+        #[cfg(target_arch = "powerpc")]
+        let result = GuVector {
+            // Native C rounds the first products and negates y and z after the fused subtraction.
+            x: fma(a.y, b.z, -(b.y * a.z)),
+            y: -fma(a.x, b.z, -(b.x * a.z)),
+            z: -fma(a.y, b.x, -(b.y * a.x)),
+        };
+        #[cfg(not(target_arch = "powerpc"))]
+        let result = vec_cross_inner(a, b);
+        *axb = result;
     }
 }
 

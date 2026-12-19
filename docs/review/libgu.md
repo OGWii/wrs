@@ -118,3 +118,21 @@ the C result with the non-IEEE bit both clear and set. The cases include
 finite cancellation, signed zero, overflow, subnormal values and two
 pointers to the same vector. Each call restored the original register.
 Startup mode, non-finite inputs and physical hardware are outside this check.
+
+## Standalone native vector cross
+
+The public vector cross product now uses the pinned native product
+rounding, fused subtraction and final y and z signs on PowerPC. The
+portable path and the input copies before the store stay unchanged.
+
+In private Wii and GameCube Dolphin, standalone calls matched native C
+with both non-IEEE settings and nearest rounding. The cases include
+component cancellation, signed zero, finite overflow, subnormals and
+output aliasing. Each call restored the original register.
+
+The compound `look_at` still calls the original scalar cross helper at
+both sites. The test returns exactly the previous bits in all 20 tested
+matrices. Native C normalization changes the oblique camera basis;
+a trial that also changed `look_at` cross rounding made one matrix
+element farther from the reference. Native `look_at` remains open.
+No startup mode or physical hardware result is claimed.
