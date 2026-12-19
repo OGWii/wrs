@@ -857,12 +857,9 @@ fn mix_output_buffer(output: *mut u8) -> u32 {
     // callbacks are prepared before that voice is submitted, and every voice
     // addition saturates the 16-bit output before the next voice is mixed.
     for slot in 0..MAX_SND_VOICES {
-        let flags = VOICE_FLAGS[slot].load(Ordering::Acquire);
-        if !voice_active(flags) {
+        if clear_pending_voice_flags(&VOICE_FLAGS[slot], &VOICE_OWNER[slot]).is_none() {
             continue;
         }
-
-        clear_pending_voice_flags(&VOICE_FLAGS[slot], flags);
         let mut callback_invoked = false;
         if claim_voice_callback(
             &mut callback_invoked,
@@ -1435,7 +1432,7 @@ mod tests {
         let buffer = OwnedVoiceBuffer::copy_from_slice(&[1; 32]).unwrap();
         let voice = set_infinite_voice_owned(config, buffer).unwrap();
         assert_eq!(voice.pause(true), SND_OK);
-        clear_pending_voice_flags(1, VOICE_FLAGS[1].load(Ordering::Acquire));
+        assert!(clear_pending_voice_flags(&VOICE_FLAGS[1], &VOICE_OWNER[1]).is_some());
         assert_eq!(voice.status(), SND_WAITING);
         assert_eq!(voice.pause(false), SND_OK);
         assert_eq!(voice.status(), SND_WORKING);

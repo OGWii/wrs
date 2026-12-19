@@ -42,8 +42,11 @@ a safety improvement, not a new claim of C parity.
 
 Pinned C clears the pause bit with the other update bits when it services
 a newly set voice. The ordinary volume-only update does not clear pause.
-Rust now uses the same masks. This preserves pause on an already active
-voice that has no new voice update, and does not change the pause setter.
+The Rust raw API uses the same masks. The Rust-only owned voice keeps
+an explicit pause when it first receives service. The mixer checks
+activity and matches the mask to the current owner with interrupts
+disabled, then restores the interrupt state before any callback.
+This does not change the pause setter or volume-only updates.
 
 The C first and later admission masks matched the Rust helper in the
 inert host comparison. A private Dolphin fixture passed ten named cases
