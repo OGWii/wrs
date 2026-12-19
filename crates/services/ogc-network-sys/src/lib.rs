@@ -1373,6 +1373,17 @@ mod wii_backend {
         cfg!(gamecube) && NET_IP_TOP_FD.load(Ordering::Acquire) < 0
     }
 
+    fn gc_cold_payload_error(payload: *const c_void, len: i32) -> Option<i32> {
+        if !gc_raw_socket_service_closed() {
+            return None;
+        }
+        Some(if payload.is_null() || len <= 0 {
+            -ogc_sysbase::error::EINVAL
+        } else {
+            -crate::socket_error::ENOTSOCK
+        })
+    }
+
     pub fn net_listen(s: i32, backlog: u32) -> i32 {
         if gc_raw_socket_service_closed() {
             return -crate::socket_error::ENOTSOCK;
@@ -1444,6 +1455,9 @@ mod wii_backend {
         if NET_IP_TOP_FD.load(Ordering::Acquire) < 0 {
             return -ENXIO;
         }
+        if let Some(error) = gc_cold_payload_error(data, len) {
+            return error;
+        }
         unsafe { lwip::send_to(s, data, len, flags, to.cast(), tolen) }
     }
 
@@ -1482,12 +1496,8 @@ mod wii_backend {
         from: *mut Sockaddr,
         fromlen: *mut SockLenT,
     ) -> i32 {
-        if gc_raw_socket_service_closed() {
-            return if mem.is_null() || len <= 0 {
-                -ogc_sysbase::error::EINVAL
-            } else {
-                -crate::socket_error::ENOTSOCK
-            };
+        if let Some(error) = gc_cold_payload_error(mem.cast_const(), len) {
+            return error;
         }
         unsafe { lwip::receive_from(s, mem, len, flags, from.cast(), fromlen) }
     }
