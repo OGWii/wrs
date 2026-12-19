@@ -14,7 +14,7 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 const OUTPUT: Output = Output::Wii48;
 const TICKS_PER_SECOND: u64 = 60_750_000;
 const TIMEOUT: u64 = 2 * TICKS_PER_SECOND;
-const RESULT_WORDS: usize = 25;
+const RESULT_WORDS: usize = 35;
 
 #[repr(align(32))]
 struct Pcm([u8; 960]);
@@ -288,6 +288,80 @@ fn probe_attach_default(result: &mut [u32; RESULT_WORDS]) {
     }
 }
 
+fn probe_attach_registered(result: &mut [u32; RESULT_WORDS]) {
+    // The previous 48 kHz attachment must have retired before this probe.
+    result[25] =
+        (result[24] == 1 && dma_profile() == (ogc_audio::AI_SAMPLERATE_48KHZ, false, 0)).into();
+    if result[25] == 0 {
+        return;
+    }
+    let callbacks = [
+        (
+            default_audio as runtime::AudioCallback,
+            &DEFAULT_AUDIO,
+            &ALTERNATE_AUDIO,
+        ),
+        (
+            alternate_audio as runtime::AudioCallback,
+            &ALTERNATE_AUDIO,
+            &DEFAULT_AUDIO,
+        ),
+    ];
+    let mut previous_registration = None;
+    for (index, (callback, seen, other)) in callbacks.into_iter().enumerate() {
+        let field = 26 + 4 * index;
+        seen.store(false, Ordering::Release);
+        other.store(false, Ordering::Release);
+        ALTERNATE_VOICES.store(false, Ordering::Release);
+
+        // SAFETY: Main owns AI/DSP. The previous attachment has retired.
+        // The static callbacks are nonblocking and use the cold zeroed voice blocks.
+        unsafe {
+            let previous = runtime::register_audio_callback(Some(callback));
+            result[field] = match (previous, previous_registration) {
+                (None, None) => 1,
+                (Some(actual), Some(expected)) => core::ptr::fn_addr_eq(actual, expected).into(),
+                _ => 0,
+            };
+            let attached = runtime::attach_registered(Output::Wii32, alternate_voices).is_ok();
+            result[field + 1] = (attached
+                && dma_profile() == (ogc_audio::AI_SAMPLERATE_32KHZ, false, 0)
+                && !seen.load(Ordering::Acquire)
+                && !other.load(Ordering::Acquire))
+            .into();
+            if !attached {
+                runtime::register_audio_callback(None);
+                return;
+            }
+            result[field + 2] = (wait(|| runtime::start_dma().is_ok())
+                && wait(|| {
+                    ALTERNATE_VOICES.load(Ordering::Acquire) && seen.load(Ordering::Acquire)
+                })
+                && !other.load(Ordering::Acquire)
+                && ogc_audio::get_dsp_sample_rate() == ogc_audio::AI_SAMPLERATE_32KHZ
+                && ogc_audio::get_dma_enable_flag() != 0)
+                .into();
+            result[field + 3] = (wait(|| runtime::retire().is_ok())
+                && dma_profile() == (ogc_audio::AI_SAMPLERATE_32KHZ, false, 0)
+                && matches!(runtime::active_voice_count(), Err(runtime::Fault::NotReady)))
+            .into();
+        }
+        if result[field + 3] == 0 {
+            return;
+        }
+        previous_registration = Some(callback);
+    }
+
+    // SAFETY: The second attachment has retired. No callback can observe
+    // this cleanup; its return identifies the registration that was removed.
+    let previous = unsafe { runtime::register_audio_callback(None) };
+    result[34] = previous
+        .is_some_and(|callback| {
+            core::ptr::fn_addr_eq(callback, alternate_audio as runtime::AudioCallback)
+        })
+        .into();
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
     let mut result = [0; RESULT_WORDS];
@@ -304,6 +378,7 @@ extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
     }
     probe_attach(&mut result);
     probe_attach_default(&mut result);
+    probe_attach_registered(&mut result);
     finish(result)
 }
 

@@ -18,6 +18,10 @@ FIELDS = (
     "reattach_32khz_cold", "replacement_callbacks", "second_safe_retire",
     "default_starts_from_32khz", "registered_from_empty", "default_cold_48khz",
     "default_explicit_start", "default_registered_callback", "default_safe_retire",
+    "registered_starts_from_48khz", "registered_first_registration", "registered_first_cold_32khz",
+    "registered_first_postmix", "registered_first_safe_retire", "registered_detached_replacement",
+    "registered_second_cold_32khz", "registered_second_postmix", "registered_second_safe_retire",
+    "registered_cleanup",
 )
 
 def run(args):
@@ -104,6 +108,7 @@ DebugModeEnabled=True
         0x414e5343, 1, 1, 0, 1, 2, 3, 0, 1, 1,
         1, 1, 1, 1, 1, 1, 1, 1, 1,
         1, 1, 1, 1, 1, 1,
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     ), strict=True))
     differences = {name: {"expected": expected[name], "actual": actual[name]}
                    for name in expected if actual[name] != expected[name]}

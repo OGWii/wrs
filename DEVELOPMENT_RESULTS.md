@@ -2892,3 +2892,14 @@ started, and used the registered postmix callback rather than
 the earlier explicit callback. Retirement stopped DMA and kept
 the callback registered until cleared. No runtime implementation
 changed, and no physical hardware was used.
+
+## 2026-12-19: ANSND registered attachment
+
+The [registered attachment report](docs/review/evidence/2026-12-19-ansnd-attach-registered/README.md)
+records 35 Wii and 28 GameCube private Dolphin LLE checks.
+`attach_registered` applies the caller-selected rate, leaves DMA
+off until explicit startup, and uses the callback registered before
+that attachment. Replacing registration after retirement changed the
+next callback. On GameCube the empty registration kept both previous
+callbacks quiet while voice callbacks continued. No runtime
+implementation changed, and no physical hardware was used.
