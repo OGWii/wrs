@@ -1145,8 +1145,8 @@ pub mod mouse {
                 }
                 lwp::LWP_SUCCESSFUL
             });
-            let usb_rc = deinitialize();
-            if destroy_rc != lwp::LWP_SUCCESSFUL || usb_rc != USB_OK {
+            // Failed worker creation acquired no ownership of the shared USB service.
+            if destroy_rc != lwp::LWP_SUCCESSFUL {
                 return -2;
             }
             return -6;
