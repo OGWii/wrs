@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the three complete C and Rust banks and check fixed PCM values."""
+"""Compare complete C and Rust banks and check fixed PCM values."""
 import argparse
 import hashlib
 import json
@@ -17,11 +17,16 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
 LOOP_CAPTURE_FRAMES = 720
+EXIT_SOURCE_FRAMES = 458
+EXIT_BANKS = 5
+EXIT_FIRST_TAIL = 728
+EXIT_FIRST_SILENT = 960
+EXIT_SHA256 = "0f25947fbbd642b2a464892535d7912bf0fafb8808450b8cd277da07f243fefb"
 
 
 def mix_level(samples_and_gains):
@@ -44,17 +49,44 @@ def gain_levels():
         yield tuple(mix_level(zip(samples, gains)) for gains in GAIN_Q15)
 
 
-def loop_levels():
-    # The C PCM configuration encodes an inclusive accelerator end as
-    # base + LOOP_END - 1. Overflow reloads the loop start. Compare the
-    # timeline from the first captured frame, without trimming or shifting.
+def ramp_pair(index):
+    sample = 16 * (index - 300)
+    # Exact Q15 quarter and half gain. The bank stores right then left.
+    return sample // 4, sample // 2
+
+
+def loop_index(frame):
     intro = LOOP_END - PLAY_START
     period = LOOP_END - LOOP_START
-    for frame in range(LOOP_CAPTURE_FRAMES):
-        index = PLAY_START + frame if frame < intro else LOOP_START + (frame - intro) % period
-        sample = 16 * (index - 300)
-        # Exact Q15 quarter and half gain. The bank stores right then left.
-        yield sample // 4, sample // 2
+    return PLAY_START + frame if frame < intro else LOOP_START + (frame - intro) % period
+
+
+def loop_levels():
+    # The C PCM configuration encodes an inclusive accelerator end as
+    # base + LOOP_END - 1. Overflow reloads the loop start.
+    return (ramp_pair(loop_index(frame)) for frame in range(LOOP_CAPTURE_FRAMES))
+
+
+def exit_landmarks(data):
+    frames = tuple(struct.iter_unpack(">hh", data))
+    try:
+        first_tail = frames.index(ramp_pair(LOOP_END))
+    except ValueError as error:
+        raise ValueError("missing first frame past the old loop end") from error
+    if first_tail != EXIT_FIRST_TAIL:
+        raise ValueError(f"first tail frame {first_tail} does not match native frame {EXIT_FIRST_TAIL}")
+    if loop_index(first_tail) != LOOP_START:
+        raise ValueError(f"tail did not start at a loop boundary: frame {first_tail}")
+    first_zero = first_tail + EXIT_SOURCE_FRAMES - LOOP_END
+    if first_zero != EXIT_FIRST_SILENT or first_zero > len(frames) - 240:
+        raise ValueError("missing complete terminal silent bank")
+    levels = (ramp_pair(loop_index(i)) if i < first_tail else
+              ramp_pair(LOOP_END + i - first_tail) if i < first_zero else (0, 0)
+              for i in range(len(frames)))
+    evidence = dict(play_start=[0, *frames[0]], tail_start=[first_tail, *frames[first_tail]],
+                    final_sample=[first_zero - 1, *frames[first_zero - 1]],
+                    terminal_silence_start=first_zero)
+    return levels, evidence
 
 
 def read_capture(directory, backend):
@@ -62,14 +94,21 @@ def read_capture(directory, backend):
     data = (directory / "banks.pcm").read_bytes()
     if not isinstance(receipt, dict):
         raise ValueError(f"{backend}: expected a receipt object")
-    if receipt["backend"] != backend or receipt["dsp"] != "LLE interpreter" or len(data) != 2880:
-        raise ValueError(f"{backend}: wrong capture backend, DSP mode, or bank size")
+    if receipt["backend"] != backend or receipt["dsp"] != "LLE interpreter":
+        raise ValueError(f"{backend}: wrong capture backend or DSP mode")
     rate = receipt.get("source_rate")
     if type(rate) is not int or rate not in (24000, 48000):
         raise ValueError(f"{backend}: missing or unsupported source rate {rate!r}")
     profile = receipt.get("profile")
     if profile not in PROFILES or (profile != "single" and rate != 48000):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
+    count = EXIT_BANKS if profile == "loop-exit" else 3
+    if len(data) != count * 960:
+        raise ValueError(f"{backend}: wrong capture bank count")
+    if profile == "loop-exit":
+        event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
+        if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
+            raise ValueError(f"{backend}: invalid exit event metadata {event!r}")
     leading = receipt.get("leading_silent_callbacks")
     if type(leading) is not int or leading < 0:
         raise ValueError(f"{backend}: invalid leading silence count {leading!r}")
@@ -96,6 +135,7 @@ def main(c_directory, rust_directory, profile="single"):
                      if c_byte != rust_byte)
         raise ValueError(f"PCM differs at byte {index}: C={expected[index]:02x}, Rust={actual[index]:02x}")
     digest = hashlib.sha256(actual).hexdigest()
+    landmarks = {}
     if profile == "clip":
         # Full gain is Q15 0x7fff. The DSP stores the signed high word
         # after each mix, so ±4096 contributes +4095 or -4096 per voice.
@@ -110,6 +150,10 @@ def main(c_directory, rust_directory, profile="single"):
                   for i, pair in enumerate(gain_levels()))
     elif profile == "loop":
         checks = ((frame, pair, 0) for frame, pair in enumerate(loop_levels()))
+    elif profile == "loop-exit":
+        levels, landmarks = exit_landmarks(actual)
+        landmarks["raw_trigger_ordinals"] = {r["backend"]: r["trigger_ordinal"] for r in (c, rust)}
+        checks = ((frame, pair, 0) for frame, pair in enumerate(levels))
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")
@@ -132,12 +176,14 @@ def main(c_directory, rust_directory, profile="single"):
                 f"independent right/left PCM check failed at frame {frame}: "
                 f"error {error} exceeds {tolerance}"
             )
+    if profile == "loop-exit" and digest != EXIT_SHA256:
+        raise ValueError("loop-exit PCM did not reproduce the retained native SHA-256")
     print(json.dumps(dict(mode=c["mode"], source_rate=source_rate, profile=profile,
                           matched_bytes=len(actual), oracle_frames=checked,
                           oracle_max_error=max_error,
                           leading_silent_callbacks=dict(c=c["leading_silent_callbacks"],
                                                        rust=rust["leading_silent_callbacks"]),
-                          pcm_sha256=digest), indent=2))
+                          pcm_sha256=digest, **landmarks), indent=2))
 
 
 if __name__ == "__main__":

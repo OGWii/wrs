@@ -21,12 +21,12 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 5
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), or 5 (loop)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 6
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), or 6 (loop-exit)"
 #endif
 #if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
-#if ANSND_TEST_PROFILE == 5
-#error "The loop profile requires a 48000 Hz source"
+#if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
+#error "The loop profiles require a 48000 Hz source"
 #else
 #error "The multivoice profiles require a 48000 Hz source"
 #endif
@@ -40,12 +40,16 @@ enum {
     ORDER_B = 3,
     GAINS = 4,
     LOOP = 5,
+    LOOP_EXIT = 6,
+    LOOPING = ANSND_TEST_PROFILE == LOOP || ANSND_TEST_PROFILE == LOOP_EXIT,
+    LOGICAL_FRAMES = ANSND_TEST_PROFILE == LOOP_EXIT ? 458 : FRAME_COUNT,
     MULTIVOICE = ANSND_TEST_PROFILE >= CLIP && ANSND_TEST_PROFILE <= GAINS,
     VOICE_COUNT = !MULTIVOICE ? 1 :
                   ANSND_TEST_PROFILE == ORDER_A || ANSND_TEST_PROFILE == ORDER_B ? 3 : 2,
     SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
     BANK_BYTES = 960,
-    BANK_COUNT = 3,
+    BANK_COUNT = ANSND_TEST_PROFILE == LOOP_EXIT ? 5 : 3,
+    BANK_POINTER_COUNT = 3,
     MARKER = 0x50434d42,
     WAIT_MS = 2000,
 };
@@ -57,7 +61,12 @@ enum {
     META_FIRST_POINTER,
     META_SOURCE_RATE = 7,
     META_PROFILE,
-    META_WORDS,
+    META_EXIT_COMMANDS,
+    META_FINISHED_EVENTS,
+    META_EXIT_BANK,
+    META_EXIT_POINTER_4,
+    META_EXIT_POINTER_5,
+    META_WORDS = ANSND_TEST_PROFILE == LOOP_EXIT ? META_EXIT_POINTER_5 + 1 : META_PROFILE + 1,
 };
 
 _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
@@ -109,6 +118,16 @@ static int timed_out(u64 start)
     return ticks_to_millisecs(gettime() - start) >= WAIT_MS;
 }
 
+#if ANSND_TEST_PROFILE == 6
+static void record_voice_state(void *context, s32 state)
+{
+    (void)context;
+    if (state == ANSND_VOICE_STATE_FINISHED) {
+        ++PCM_META[META_FINISHED_EVENTS];
+    }
+}
+#endif
+
 static void capture(void *buffer, u32 length, void *context)
 {
     unsigned int count = PCM_META[META_CAPTURED];
@@ -129,16 +148,35 @@ static void capture(void *buffer, u32 length, void *context)
             ++PCM_META[META_LEADING_ZERO];
             return;
         }
+#if ANSND_TEST_PROFILE == 6
+        // Native postmix runs after the current request has sent PREPARE.
+        // This command will update the live parameters on the next request.
+        int rc = ansnd_stop_looping(0);
+        if (rc != ANSND_ERROR_OK) {
+            PCM_META[META_STATUS] = failure(10, rc);
+            return;
+        }
+        PCM_META[META_EXIT_BANK] = count;
+        ++PCM_META[META_EXIT_COMMANDS];
+#endif
     }
+    uint32_t pointer = (uint32_t)(uintptr_t)buffer;
+    if (count < BANK_POINTER_COUNT) {
+        PCM_META[META_FIRST_POINTER + count] = pointer;
+    }
+#if ANSND_TEST_PROFILE == 6
+    else {
+        PCM_META[META_EXIT_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
+    }
+#endif
     memcpy(PCM_BANKS[count], bytes, BANK_BYTES);
-    PCM_META[META_FIRST_POINTER + count] = (uint32_t)(uintptr_t)buffer;
     __asm__ volatile ("" ::: "memory");
     PCM_META[META_CAPTURED] = count + 1;
 }
 
 static int start_voices(const s32 voices[VOICE_COUNT])
 {
-#if ANSND_TEST_PROFILE != 0 && ANSND_TEST_PROFILE != 5
+#if ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 5
     // Native start saves and restores IRQ state. The outer lock prevents the
     // DSP request callback from publishing an incomplete set of running voices.
     u32 irq = IRQ_Disable();
@@ -147,7 +185,7 @@ static int start_voices(const s32 voices[VOICE_COUNT])
     for (unsigned int i = 0; i < VOICE_COUNT && result == ANSND_ERROR_OK; ++i) {
         result = ansnd_start_voice((u32)voices[i]);
     }
-#if ANSND_TEST_PROFILE != 0 && ANSND_TEST_PROFILE != 5
+#if ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 5
     IRQ_Restore(irq);
 #endif
     return result;
@@ -168,7 +206,7 @@ int main(void)
     VIDEO_WaitVSync();
 
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
-#if ANSND_TEST_PROFILE == 5
+#if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
         samples[0][i] = (int16_t)(16 * ((int)i - 300));
 #elif ANSND_TEST_PROFILE != 0
         static const int16_t plateaus[] = {30000, -30000, 4096, -4096, 24000, -24000};
@@ -223,10 +261,13 @@ int main(void)
         .left_volume = MULTIVOICE ? 1.0f : 0.5f,
         .right_volume = MULTIVOICE ? 1.0f : 0.25f,
         .frame_data_ptr = sample_address,
-        .frame_count = FRAME_COUNT,
-        .start_offset = ANSND_TEST_PROFILE == LOOP ? 17 : 0,
-        .loop_start_offset = ANSND_TEST_PROFILE == LOOP ? 53 : 0,
-        .loop_end_offset = ANSND_TEST_PROFILE == LOOP ? 226 : 0,
+        .frame_count = LOGICAL_FRAMES,
+        .start_offset = LOOPING ? 17 : 0,
+        .loop_start_offset = LOOPING ? 53 : 0,
+        .loop_end_offset = LOOPING ? 226 : 0,
+#if ANSND_TEST_PROFILE == 6
+        .voice_callback = record_voice_state,
+#endif
     };
     s32 voices[VOICE_COUNT];
     for (unsigned int i = 0; i < VOICE_COUNT; ++i) {
@@ -272,6 +313,11 @@ int main(void)
         }
         if (PCM_META[META_CAPTURED] == BANK_COUNT) {
             ansnd_uninitialize();
+#if ANSND_TEST_PROFILE == 6
+            if (PCM_META[META_EXIT_COMMANDS] != 1 || PCM_META[META_FINISHED_EVENTS] != 1) {
+                finish(failure(11, (int)PCM_META[META_FINISHED_EVENTS]));
+            }
+#endif
             finish(1);
         }
         if (timed_out(start)) {

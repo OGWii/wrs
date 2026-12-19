@@ -26,14 +26,17 @@ case "$profile" in
     order-b) profile_code=3 ;;
     gains) profile_code=4 ;;
     loop) profile_code=5 ;;
+    loop-exit) profile_code=6 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, gains, or loop" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, or loop-exit" >&2
         exit 2
         ;;
 esac
 if [ "$profile_code" -ne 0 ] && [ "$source_rate" != 48000 ]; then
     if [ "$profile" = loop ]; then
         echo "The loop profile requires a 48000 Hz source" >&2
+    elif [ "$profile" = loop-exit ]; then
+        echo "The loop-exit profile requires a 48000 Hz source" >&2
     else
         echo "The multivoice profiles require a 48000 Hz source" >&2
     fi

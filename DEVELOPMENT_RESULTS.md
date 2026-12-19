@@ -2991,3 +2991,16 @@ all 720 right/left sample pairs without a phase adjustment.
 Earlier retained PCM digests stayed unchanged. No production
 code changed or physical hardware ran. Explicit stop-looping
 and ADPCM looping remain open.
+
+## 2026-12-19: ANSND stop-looping and tail completion
+
+The [loop-exit fixture](probes/ansnd-pcm-parity/README.md#stop-looping-and-play-the-tail)
+compared native C and Rust at the same live DSP cursor with no
+PCM shifting. On Wii and GameCube Dolphin LLE, each matched all
+1,200 stereo frames, continued through source frame 457, reported
+one finished event, and retained the following silent bank.
+The native command was queued from retained postmix ordinal 0;
+Rust submitted before preparing the same cursor after retaining
+two banks. An earlier Rust trigger exited a loop sooner, so
+callback timing is not qualified. No production code changed
+and no physical hardware ran.

@@ -174,6 +174,45 @@ This fixture verifies loop boundaries and continued playback, not
 when an explicit stop-looping request reaches the DSP, ADPCM
 looping, or physical output.
 
+## Stop looping and play the tail
+
+The `loop-exit` fixture uses the same ramp, start frame 17 and
+loop `[53, 226)`, with a logical length of 458 source frames.
+Both guests capture five consecutive 240-frame banks after the
+first nonzero bank, including a full silent bank after playback.
+Each guest requires one successful stop-looping command and one
+finished event before reporting success.
+
+The native C guest queues the command from the first retained
+postmix callback (ordinal 0). The Rust guest submits it before
+preparing the live DSP image, after retaining two banks (ordinal
+2), and asserts that the DSP cursor is at source frame 218.
+The native DSP trace places its published update at the same
+cursor, changing the inclusive end from 225 to 457 without
+resetting playback. The initial Rust prototype triggered at
+ordinal 1 and exited one 173-frame loop earlier: its first
+tail sample was output frame 555 instead of 728 on both
+consoles. Matching the DSP cursor tests command behavior at
+the same playback phase; it does not establish parity for when
+each public callback can submit the command.
+
+With that phase held constant, Wii and GameCube Dolphin LLE
+matched all 1,200 stereo frames byte for byte, with no trimming
+or shifting. The oracle checks every frame, including:
+
+| Output frame | Source frame | Signed right/left |
+| ---: | ---: | --- |
+| 720 | 218 | (−328, −656) |
+| 727 | 225 | (−300, −600) |
+| 728 | 226 | (−296, −592) |
+| 959 | 457 | (628, 1256) |
+| 960–1199 | after completion | (0, 0) |
+
+The complete 4,800-byte PCM SHA-256 was
+`0f25947fbbd642b2a464892535d7912bf0fafb8808450b8cd277da07f243fefb`
+on both consoles. ADPCM, concurrent commands, and physical output
+remain outside this fixture.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -200,7 +239,8 @@ Pass the optional rate `24000` for the half-rate fixture, or
 `48000 clip` for clipping. Use `48000 order-a` and
 `48000 order-b` for the two slot orders. Use a different
 scratch parent for each rate and profile. Use
-`48000 gains` for unequal gains or `48000 loop` for looping.
+`48000 gains` for unequal gains, `48000 loop` for looping, or
+`48000 loop-exit` to stop looping.
 
 ## Reproduce the Rust fixtures
 
@@ -215,8 +255,8 @@ cargo xtask build-dol ansnd-pcm-parity --bin ansnd-pcm-parity \
 Use `--probe-features half-rate` for 24 kHz input or
 `--probe-features clip` for the two-voice Wii build. Select
 `--probe-features order-a` or `--probe-features order-b` for order,
-`--probe-features gains` for unequal gains, or
-`--probe-features loop` for looping.
+`--probe-features gains` for unequal gains, `--probe-features loop`
+for looping, or `--probe-features loop-exit` to stop looping.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -230,7 +270,8 @@ with elf2dol, or `--backend rust` with the built xtask executable.
 Pass `--source-rate 24000` for the half-rate run or
 `--profile clip` for the two-voice run. Pass `--profile order-a` or
 `--profile order-b` for the three-voice runs, or `--profile gains`
-for unequal gains. For looping, use `--profile loop`. Use
+for unequal gains. For looping, use `--profile loop`; to stop
+looping, use `--profile loop-exit`. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture.
 The unity runs must also match the retained unity SHA-256.

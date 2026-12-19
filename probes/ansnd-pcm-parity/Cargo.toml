@@ -11,6 +11,7 @@ order-a = []
 order-b = []
 gains = []
 loop = []
+loop-exit = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

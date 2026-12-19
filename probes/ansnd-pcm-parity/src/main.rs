@@ -26,6 +26,17 @@
             feature = "order-b",
             feature = "gains"
         )
+    ),
+    all(
+        feature = "loop-exit",
+        any(
+            feature = "half-rate",
+            feature = "clip",
+            feature = "order-a",
+            feature = "order-b",
+            feature = "gains",
+            feature = "loop"
+        )
     )
 ))]
 compile_error!("select at most one PCM fixture feature");
@@ -43,7 +54,10 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
 const FRAMES: usize = 1536;
 const BANK_SIZE: usize = 960;
-const CAPTURED_BANKS: usize = 3;
+const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
+const CAPTURED_BANKS: usize = if LOOP_EXIT { 5 } else { 3 };
+const META_WORDS: usize = if LOOP_EXIT { 14 } else { 9 };
+const LOGICAL_FRAMES: u32 = if LOOP_EXIT { 458 } else { FRAMES as u32 };
 const CLIP: bool = cfg!(feature = "clip");
 const ORDER_A: bool = cfg!(feature = "order-a");
 const ORDER_B: bool = cfg!(feature = "order-b");
@@ -52,7 +66,9 @@ const GAINS: bool = cfg!(feature = "gains");
 const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if LOOP {
+const PROFILE: u32 = if LOOP_EXIT {
+    6
+} else if LOOP {
     5
 } else if GAINS {
     4
@@ -108,7 +124,7 @@ const fn make_input(variant: usize) -> AlignedInput {
     let mut index = 0;
     while index < FRAMES {
         let plateau = index / 120;
-        let value = if LOOP {
+        let value = if LOOP || LOOP_EXIT {
             16 * (index as i16 - 300)
         } else if GAINS && variant == 1 {
             GAINS_OTHER_PLATEAUS[plateau % GAINS_OTHER_PLATEAUS.len()]
@@ -157,7 +173,14 @@ static mut PCM_BANKS: [[u8; BANK_SIZE]; CAPTURED_BANKS] = [[0; BANK_SIZE]; CAPTU
 
 #[used]
 #[unsafe(no_mangle)]
-static mut PCM_META: [u32; 9] = [0; 9];
+static mut PCM_META: [u32; META_WORDS] = [0; META_WORDS];
+
+#[cfg(feature = "loop-exit")]
+static COMMAND_COUNT: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "loop-exit")]
+static FINISHED_COUNT: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "loop-exit")]
+static TRIGGER_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 
 fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
     let mut voices = Voices::new(OUTPUT);
@@ -174,13 +197,17 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         } else {
             (0, [0.5, 0.25])
         };
-        let samples = Samples::new(&INPUTS[input].0, Format::Mono16Be, FRAMES as u32)?;
+        let samples = Samples::new(&INPUTS[input].0, Format::Mono16Be, LOGICAL_FRAMES)?;
         voices.configure(
             id,
             Config {
                 samples,
-                start: if LOOP { LOOP_START_FRAME } else { 0 },
-                loop_region: LOOP.then_some(LOOP_REGION),
+                start: if LOOP || LOOP_EXIT {
+                    LOOP_START_FRAME
+                } else {
+                    0
+                },
+                loop_region: (LOOP || LOOP_EXIT).then_some(LOOP_REGION),
                 rate: INPUT_RATE,
                 pitch: 1.0,
                 volume,
@@ -204,10 +231,60 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
         if let Some(initial) = initial_image.take() {
             *block = initial;
         }
-        if engine.voices.prepare_cycle(*id, block).is_err() {
+        #[cfg(feature = "loop-exit")]
+        if !queue_loop_exit(&mut engine.voices, *id, block) {
             CALLBACK_FAILED.store(true, Ordering::Release);
+            return;
+        }
+        match engine.voices.prepare_cycle(*id, block) {
+            #[cfg(feature = "loop-exit")]
+            Ok(true) => {
+                if FINISHED_COUNT.fetch_add(1, Ordering::Release) != 0 {
+                    CALLBACK_FAILED.store(true, Ordering::Release);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => CALLBACK_FAILED.store(true, Ordering::Release),
         }
     }
+}
+
+#[cfg(feature = "loop-exit")]
+fn queue_loop_exit(voices: &mut Voices<'_>, id: usize, block: &ParameterBlock) -> bool {
+    let ordinal = COUNT.load(Ordering::Acquire);
+    if ordinal != 2 || COMMAND_COUNT.load(Ordering::Relaxed) != 0 {
+        return true;
+    }
+    TRIGGER_ORDINAL.store(ordinal, Ordering::Relaxed);
+    // Rust applies the stop before preparing the released image. The C
+    // postmix callback queues it earlier; compare the actual DSP cursor.
+    let bytes = block.bytes();
+    let address = |word: usize| {
+        let offset = 2 * word;
+        u32::from_be_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    };
+    if address(0x31).checked_sub(address(0x2d)) != Some(218) {
+        return false;
+    }
+    if voices.stop_looping(id).is_err() {
+        return false;
+    }
+    COMMAND_COUNT.store(1, Ordering::Release);
+    true
+}
+
+fn capture_complete() -> bool {
+    let complete = COUNT.load(Ordering::Acquire) == CAPTURED_BANKS as u32;
+    #[cfg(feature = "loop-exit")]
+    let complete = complete
+        && COMMAND_COUNT.load(Ordering::Acquire) == 1
+        && FINISHED_COUNT.load(Ordering::Acquire) == 1;
+    complete
 }
 
 fn postmix(bank: &mut [u8; BANK_SIZE]) {
@@ -315,21 +392,15 @@ fn probe() -> u32 {
             return 5;
         }
         let started = wait_runtime(|| runtime::start_dma());
-        let captured = started
-            && wait(|| {
-                COUNT.load(Ordering::Acquire) == CAPTURED_BANKS as u32
-                    || CALLBACK_FAILED.load(Ordering::Acquire)
-            });
+        let captured =
+            started && wait(|| capture_complete() || CALLBACK_FAILED.load(Ordering::Acquire));
         if !wait_runtime(|| runtime::retire()) {
             return 8;
         }
         if !started {
             return 6;
         }
-        if !captured
-            || CALLBACK_FAILED.load(Ordering::Acquire)
-            || COUNT.load(Ordering::Acquire) != CAPTURED_BANKS as u32
-        {
+        if !captured || CALLBACK_FAILED.load(Ordering::Acquire) || !capture_complete() {
             return 7;
         }
     }
@@ -348,6 +419,16 @@ fn finish(status: u32) -> ! {
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
         PROFILE,
+        #[cfg(feature = "loop-exit")]
+        COMMAND_COUNT.load(Ordering::Relaxed),
+        #[cfg(feature = "loop-exit")]
+        FINISHED_COUNT.load(Ordering::Relaxed),
+        #[cfg(feature = "loop-exit")]
+        TRIGGER_ORDINAL.load(Ordering::Relaxed),
+        #[cfg(feature = "loop-exit")]
+        POINTERS[3].load(Ordering::Relaxed),
+        #[cfg(feature = "loop-exit")]
+        POINTERS[4].load(Ordering::Relaxed),
     ];
     // SAFETY: Only this terminal path writes the report, before the stop symbol.
     unsafe { (&raw mut PCM_META).write_volatile(meta) };
