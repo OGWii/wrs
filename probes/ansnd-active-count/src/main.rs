@@ -14,7 +14,7 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 const OUTPUT: Output = Output::Wii48;
 const TICKS_PER_SECOND: u64 = 60_750_000;
 const TIMEOUT: u64 = 2 * TICKS_PER_SECOND;
-const RESULT_WORDS: usize = 35;
+const RESULT_WORDS: usize = 38;
 
 #[repr(align(32))]
 struct Pcm([u8; 960]);
@@ -55,6 +55,10 @@ static ALTERNATE_VOICES: AtomicBool = AtomicBool::new(false);
 static ALTERNATE_AUDIO: AtomicBool = AtomicBool::new(false);
 static DEFAULT_AUDIO: AtomicBool = AtomicBool::new(false);
 
+static DSP_WORK: AtomicU32 = AtomicU32::new(0);
+static DSP_BANK0: AtomicU32 = AtomicU32::new(0);
+static DSP_BANK1: AtomicU32 = AtomicU32::new(0);
+
 #[used]
 #[unsafe(no_mangle)]
 static mut ANSND_COUNT_RESULT: [u32; RESULT_WORDS] = [0; RESULT_WORDS];
@@ -91,6 +95,7 @@ fn make_stage(location: Location, running: usize) -> Result<Stage, Error> {
 }
 
 fn set_voices(blocks: &mut [ParameterBlock; 48]) {
+    DSP_WORK.store(blocks.as_ptr() as u32, Ordering::Relaxed);
     let stage = DESIRED.load(Ordering::Acquire);
     if stage == LOADED.load(Ordering::Relaxed) {
         return;
@@ -106,6 +111,13 @@ fn set_voices(blocks: &mut [ParameterBlock; 48]) {
 }
 
 fn audio(bank: &mut [u8; 960]) {
+    let address = bank.as_ptr() as u32;
+    let first = DSP_BANK0.load(Ordering::Relaxed);
+    if first == 0 {
+        DSP_BANK0.store(address, Ordering::Relaxed);
+    } else if first != address {
+        DSP_BANK1.store(address, Ordering::Relaxed);
+    }
     if bank.iter().any(|&byte| byte != 0) {
         MIXED_PCM.store(true, Ordering::Relaxed);
     }
@@ -379,6 +391,11 @@ extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
     probe_attach(&mut result);
     probe_attach_default(&mut result);
     probe_attach_registered(&mut result);
+    result[RESULT_WORDS - 3..].copy_from_slice(&[
+        DSP_WORK.load(Ordering::Relaxed),
+        DSP_BANK0.load(Ordering::Relaxed),
+        DSP_BANK1.load(Ordering::Relaxed),
+    ]);
     finish(result)
 }
 

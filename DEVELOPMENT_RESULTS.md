@@ -2913,3 +2913,14 @@ recorded upstream digest on both consoles. The probes verified
 address mapping, range limits and overlap rejection without
 attaching a DSP task. No production implementation changed and no
 physical hardware was used.
+
+## 2026-12-19: ANSND DSP cold startup
+
+The [DSP startup report](docs/review/evidence/2026-12-19-ansnd-dsp-startup/README.md)
+records five Wii and three GameCube LLE Dolphin handshakes that match
+the pinned C startup protocol. The DSP consumed all five ordered
+mailbox words and issued the restart request. Production callbacks
+independently identified the work area and both output banks.
+The normal probes also passed 35 Wii and 28 GameCube guest fields.
+No production code changed. Native C playback comparison, emulator
+timeout injection and physical hardware verification stay open.

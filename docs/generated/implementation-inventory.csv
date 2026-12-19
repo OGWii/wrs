@@ -87,7 +87,7 @@ ansnd,dma,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,283,
 ansnd,error_message,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,46,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,format,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,105,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,image,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,101,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,initialize,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,121,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,initialize,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,121,pure,pure,host-test:crates/media/ansnd/src/dsp/task.rs::initialization_orders_banks_and_waits_for_every_ack calls initialize through `layout.initialize`,audio-probe,See crate contract for voice-control role and hardware validation status
 ansnd,install,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,125,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,link,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,295,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,mixer_program,rust-function,crates/media/ansnd/src/dsp/task.rs,16,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence

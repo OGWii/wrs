@@ -9,6 +9,10 @@ import subprocess
 import sys
 import time
 
+# Use the shared trace decoder from the SDK checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "probes/ansnd-active-count"))
+from dsp_startup_trace import verify_dsp_startup
+
 FIELDS = (
     "marker", "registration_initially_empty", "first_attach_32", "rate_32",
     "first_dma_off_before_start", "callback_a_prestart", "first_start",
@@ -46,6 +50,8 @@ def run(args):
         raise RuntimeError("missing completion or RAM result symbol")
     config = run_dir / "Config"
     config.mkdir()
+    trace_dir = run_dir / "Dump" / "DSP"
+    trace_dir.mkdir(parents=True)
     write_dolphin_config(config, """
 [Core]
 CPUThread=False
@@ -63,7 +69,7 @@ DebugModeEnabled=True
     command = [str(args.dolphin.resolve()), "-p", "headless", "-u", str(run_dir),
                "-e", str(args.dol.resolve()), "-v", "Null", "-C", endpoint.config,
                "-C", "Dolphin.Core.SerialPort1=0", "-C", "Dolphin.Core.DSPHLE=False",
-               "-C", "Dolphin.DSP.EnableJIT=False", "-C", "Dolphin.DSP.Backend=No Audio Output"]
+               "-C", "Dolphin.DSP.EnableJIT=False", "-C", "Dolphin.DSP.CaptureLog=True", "-C", "Dolphin.DSP.Backend=No Audio Output"]
 
     with (run_dir / "stdout.log").open("wb") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
@@ -83,7 +89,7 @@ DebugModeEnabled=True
                 debugger.breakpoint(names["startup_probe_complete"])
                 debugger.send("c")
                 stopped = debugger.stopped_at(names["startup_probe_complete"], 8)
-                data = debugger.memory(names["STARTUP_RESULT"], 4 * len(FIELDS))
+                data = debugger.memory(names["STARTUP_RESULT"], 4 * (len(FIELDS) + 3))
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -101,7 +107,15 @@ DebugModeEnabled=True
         raise RuntimeError("missing LLE DSP configuration evidence")
     if process.returncode != 0:
         raise RuntimeError(f"Dolphin did not shut down cleanly: {process.returncode}")
-    actual = dict(zip(FIELDS, struct.unpack(f">{len(FIELDS)}I", data), strict=True))
+    words = struct.unpack(f">{len(FIELDS) + 3}I", data)
+    actual = dict(zip(FIELDS, words[:-3], strict=True))
+    work, bank0, bank1 = words[-3:]
+    if not all(0x80000000 <= address < 0x81800000 for address in (work, bank0, bank1)):
+        raise RuntimeError("missing cached MEM1 callback addresses")
+    dsp_startup = verify_dsp_startup(
+        trace_dir / "dsp.pcap", work=work & 0x1fffffff,
+        banks=(bank0 & 0x1fffffff, bank1 & 0x1fffffff), attachments=3,
+    )
     expected = dict(zip(FIELDS, (
         0x41524547, 1, 1, 1,
         1, 0, 1,
@@ -114,8 +128,9 @@ DebugModeEnabled=True
     ), strict=True))
     differences = {name: {"expected": expected[name], "actual": actual[name]}
                    for name in FIELDS if actual[name] != expected[name]}
-    receipt = dict(dol_sha256=hashlib.sha256(dol_data).hexdigest(), command=command,
-                   symbols=names, stop=stopped, exit_code=process.returncode, raw_ram=data.hex(), actual=actual,
+    receipt = dict(dsp_startup=dsp_startup, dol_sha256=hashlib.sha256(dol_data).hexdigest(), command=command,
+                   elf_sha256=hashlib.sha256(args.elf.read_bytes()).hexdigest(),
+                   mode="GameCube", dsp="LLE interpreter", symbols=names, stop=stopped, exit_code=process.returncode, raw_ram=data.hex(), actual=actual,
                    differences=differences, passed=not differences)
     (run_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

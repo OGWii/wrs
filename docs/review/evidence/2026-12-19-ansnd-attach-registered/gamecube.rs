@@ -11,18 +11,32 @@ extern crate ogc_sys;
 #[global_allocator]
 static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
+const RESULT_WORDS: usize = 31;
+
 static VOICES: AtomicU32 = AtomicU32::new(0);
 static AUDIO_A: AtomicU32 = AtomicU32::new(0);
 static AUDIO_B: AtomicU32 = AtomicU32::new(0);
 
+static DSP_WORK: AtomicU32 = AtomicU32::new(0);
+static DSP_BANK0: AtomicU32 = AtomicU32::new(0);
+static DSP_BANK1: AtomicU32 = AtomicU32::new(0);
+
 #[used]
 #[unsafe(no_mangle)]
-static mut STARTUP_RESULT: [u32; 28] = [0; 28];
+static mut STARTUP_RESULT: [u32; RESULT_WORDS] = [0; RESULT_WORDS];
 
-fn voices(_: &mut [ParameterBlock; 48]) {
+fn voices(blocks: &mut [ParameterBlock; 48]) {
+    DSP_WORK.store(blocks.as_ptr() as u32, Ordering::Relaxed);
     VOICES.fetch_add(1, Ordering::Release);
 }
-fn audio_a(_: &mut [u8; 960]) {
+fn audio_a(bank: &mut [u8; 960]) {
+    let address = bank.as_ptr() as u32;
+    let first = DSP_BANK0.load(Ordering::Relaxed);
+    if first == 0 {
+        DSP_BANK0.store(address, Ordering::Relaxed);
+    } else if first != address {
+        DSP_BANK1.store(address, Ordering::Relaxed);
+    }
     AUDIO_A.fetch_add(1, Ordering::Release);
 }
 fn audio_b(_: &mut [u8; 960]) {
@@ -63,8 +77,8 @@ fn dma_off() -> u32 {
     u32::from(ogc_audio::get_dma_enable_flag() == 0)
 }
 
-fn probe_registered() -> [u32; 28] {
-    let mut report = [0; 28];
+fn probe_registered() -> [u32; RESULT_WORDS] {
+    let mut report = [0; RESULT_WORDS];
     if !cfg!(gamecube) || ogc_system::init_checked().is_err() {
         return report;
     }
@@ -150,10 +164,16 @@ fn probe_registered() -> [u32; 28] {
 
 #[unsafe(no_mangle)]
 extern "C" fn main(_: i32, _: *mut *mut u8) -> i32 {
-    finish(probe_registered())
+    let mut result = probe_registered();
+    result[RESULT_WORDS - 3..].copy_from_slice(&[
+        DSP_WORK.load(Ordering::Relaxed),
+        DSP_BANK0.load(Ordering::Relaxed),
+        DSP_BANK1.load(Ordering::Relaxed),
+    ]);
+    finish(result)
 }
 
-fn finish(report: [u32; 28]) -> ! {
+fn finish(report: [u32; RESULT_WORDS]) -> ! {
     // SAFETY: Main is the only writer; the debugger reads at the completion stop.
     unsafe { core::ptr::write_volatile(&raw mut STARTUP_RESULT, report) };
     startup_probe_complete()
@@ -169,7 +189,7 @@ extern "C" fn startup_probe_complete() -> ! {
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    let mut failed = [0; 28];
+    let mut failed = [0; RESULT_WORDS];
     failed[0] = 0x5041_4e49;
     finish(failed)
 }

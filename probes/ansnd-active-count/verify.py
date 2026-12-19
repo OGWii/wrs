@@ -10,6 +10,8 @@ import sys
 import os
 import time
 
+from dsp_startup_trace import verify_dsp_startup
+
 FIELDS = (
     "marker", "pre_attach", "attach_success", "idle", "normal", "normal_paused",
     "normal_paused_delayed", "all_stopped", "mixed_pcm", "retired",
@@ -49,6 +51,8 @@ def run(args):
         raise RuntimeError("missing completion or RAM result symbol")
     config = run_dir / "Config"
     config.mkdir()
+    trace_dir = run_dir / "Dump" / "DSP"
+    trace_dir.mkdir(parents=True)
     write_dolphin_config(config, """
 [Core]
 CPUThread=False
@@ -65,7 +69,7 @@ DebugModeEnabled=True
     endpoint.require_unused()
     command = [str(args.dolphin.resolve()), "-p", "headless", "-u", str(run_dir),
                "-e", str(args.dol.resolve()), "-v", "Null", "-C", endpoint.config,
-               "-C", "Dolphin.Core.SerialPort1=0", "-C", "Dolphin.Core.DSPHLE=False", "-C", "Dolphin.DSP.EnableJIT=False", "-C", "Dolphin.DSP.Backend=No Audio Output"]
+               "-C", "Dolphin.Core.SerialPort1=0", "-C", "Dolphin.Core.DSPHLE=False", "-C", "Dolphin.DSP.EnableJIT=False", "-C", "Dolphin.DSP.CaptureLog=True", "-C", "Dolphin.DSP.Backend=No Audio Output"]
 
     forced = False
     with (run_dir / "stdout.log").open("wb") as log:
@@ -86,7 +90,7 @@ DebugModeEnabled=True
                 debugger.breakpoint(names["ansnd_count_complete"])
                 debugger.send("c")
                 stopped = debugger.stopped_at(names["ansnd_count_complete"], 30)
-                data = debugger.memory(names["ANSND_COUNT_RESULT"], 4 * len(FIELDS))
+                data = debugger.memory(names["ANSND_COUNT_RESULT"], 4 * (len(FIELDS) + 3))
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -101,9 +105,19 @@ DebugModeEnabled=True
     raw = (run_dir / "stdout.log").read_text(errors="replace")
     if raw.count("Starting core = Wii mode") != 1:
         raise RuntimeError("missing/duplicate Wii boot")
+    if "| LLE" not in raw:
+        raise RuntimeError("missing LLE DSP configuration evidence")
     if forced or process.returncode != 0:
         raise RuntimeError(f"Dolphin did not shut down cleanly: {process.returncode}")
-    actual = dict(zip(FIELDS, struct.unpack(f">{len(FIELDS)}I", data), strict=True))
+    words = struct.unpack(f">{len(FIELDS) + 3}I", data)
+    actual = dict(zip(FIELDS, words[:-3], strict=True))
+    work, bank0, bank1 = words[-3:]
+    if not all(0x80000000 <= address < 0x81800000 for address in (work, bank0, bank1)):
+        raise RuntimeError("missing cached MEM1 callback addresses")
+    dsp_startup = verify_dsp_startup(
+        trace_dir / "dsp.pcap", work=work & 0x1fffffff,
+        banks=(bank0 & 0x1fffffff, bank1 & 0x1fffffff), attachments=5,
+    )
     expected = dict(zip(FIELDS, (
         0x414e5343, 1, 1, 0, 1, 2, 3, 0, 1, 1,
         1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -112,7 +126,7 @@ DebugModeEnabled=True
     ), strict=True))
     differences = {name: {"expected": expected[name], "actual": actual[name]}
                    for name in expected if actual[name] != expected[name]}
-    receipt = dict(dol_sha256=hashlib.sha256(dol_data).hexdigest(), command=command,
+    receipt = dict(dsp_startup=dsp_startup, dol_sha256=hashlib.sha256(dol_data).hexdigest(), command=command,
                    elf_sha256=hashlib.sha256(args.elf.read_bytes()).hexdigest(),
                    mode="Wii", dsp="LLE interpreter", exit_code=process.returncode,
                    symbols=names, stop=stopped, raw_ram=data.hex(), actual=actual,
