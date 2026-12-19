@@ -19,3 +19,21 @@ C `AESND_Reset` unregisters the DMA callback with `NULL`; it does not restore wh
 ## Remaining architectural difference
 
 Both Rust audio implementations still use CPU-side mixing where C uses DSP tasks. Current source covers the previously identified sample-format, frequency-phase, playback, and metric gaps, but exact DSP scheduling, callback deadlines, and bit-exact output require target hardware validation.
+
+## ASND pause flag safety difference
+
+Pinned C `ASND_PauseVoice` in `libasnd/asndlib.c` uses a separate read and
+write to change the pause bit. The former Rust setter used the same pattern.
+If the native DMA callback completes a voice between those two operations,
+the old write can restore active bits for a slot that no longer owns audio.
+
+The Rust setter now changes only the pause bit in one atomic operation.
+It keeps the C return values and valid index range. A paused empty voice
+still reports waiting and remains available.
+
+An instrumented host check placed completion after the old read and
+reproduced stale active bits for set and clear. An inert production-shared
+target probe passed 11 named checks on Wii and 11 on GameCube in Dolphin.
+The tests did not start audio or DSP, run the native callback, or inject a
+live interrupt. Physical behavior and timing remain unverified. This is
+a safety improvement, not a new claim of C parity.

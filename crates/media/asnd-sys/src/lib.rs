@@ -22,10 +22,12 @@ use ogc_lwp_driver::{TICKS_PER_SECOND, now_ticks};
 mod playback_clock;
 mod process_time;
 mod stereo_volume;
+mod voice_pause;
 mod voice_queue;
 use playback_clock::{PlaybackClock, SAMPLES_PER_TICK, SND_BUFFERSIZE};
 use process_time::ticks_to_nanoseconds;
 use stereo_volume::{VOICE_VOLUPDATE, set_stereo_volume};
+use voice_pause::{VOICE_PAUSE, set_voice_paused};
 use voice_queue::{VOICE_SETLOOP, VOICE_UPDATE, VOICE_UPDATEADD, VoiceQueueSlot, voice_active};
 
 pub const ASND_LIB: i32 = 0x100;
@@ -102,8 +104,6 @@ pub type AsndCallback = Option<unsafe extern "C" fn()>;
 
 const AUDIO_RATE: i32 = 48_000;
 const SYS_BASE_UNCACHED: u32 = 0xC000_0000;
-
-const VOICE_PAUSE: i32 = 1 << 9;
 
 static ASND_INITED: AtomicBool = AtomicBool::new(false);
 static ASND_CLOCK: PlaybackClock = PlaybackClock::new();
@@ -1241,13 +1241,7 @@ pub fn pause_voice(voice: i32, pause: i32) -> i32 {
     let Some(slot) = voice_index(voice) else {
         return SND_INVALID;
     };
-    let flags = VOICE_FLAGS[slot].load(Ordering::Acquire);
-    let next = if pause != 0 {
-        flags | VOICE_PAUSE
-    } else {
-        flags & !VOICE_PAUSE
-    };
-    VOICE_FLAGS[slot].store(next, Ordering::Release);
+    set_voice_paused(&VOICE_FLAGS[slot], pause);
     SND_OK
 }
 
