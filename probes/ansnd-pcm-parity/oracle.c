@@ -21,12 +21,14 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 6
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), or 6 (loop-exit)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 7
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), or 7 (adpcm)"
 #endif
 #if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
 #if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
 #error "The loop profiles require a 48000 Hz source"
+#elif ANSND_TEST_PROFILE == 7
+#error "The ADPCM profile requires a 48000 Hz source"
 #else
 #error "The multivoice profiles require a 48000 Hz source"
 #endif
@@ -34,6 +36,10 @@
 
 enum {
     FRAME_COUNT = 1536,
+    ADPCM_BLOCK_BYTES = 8,
+    ADPCM_BLOCK_SAMPLES = 14,
+    ADPCM_BLOCKS = 96,
+    ADPCM_GUARD_BLOCKS = 4,
     SINGLE = 0,
     CLIP = 1,
     ORDER_A = 2,
@@ -71,7 +77,11 @@ enum {
 
 _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
 _Alignas(32) volatile uint32_t PCM_META[META_WORDS];
+#if ANSND_TEST_PROFILE == 7
+static _Alignas(32) uint8_t samples[ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS][ADPCM_BLOCK_BYTES];
+#else
 static _Alignas(32) int16_t samples[SAMPLE_VARIANTS][FRAME_COUNT];
+#endif
 
 #if defined(HW_DOL)
 static u32 aram_allocations[1];
@@ -205,6 +215,16 @@ int main(void)
     VIDEO_Flush();
     VIDEO_WaitVSync();
 
+#if ANSND_TEST_PROFILE == 7
+    for (unsigned int b = 0; b < ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS; ++b) {
+        samples[b][0] = 4 + b % 4;
+        for (unsigned int j = 0; j < ADPCM_BLOCK_SAMPLES; j += 2) {
+            unsigned int high = (5 * j + 3 * b + 1) & 15;
+            unsigned int low = (5 * (j + 1) + 3 * b + 1) & 15;
+            samples[b][1 + j / 2] = (uint8_t)((high << 4) | low);
+        }
+    }
+#else
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
 #if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
         samples[0][i] = (int16_t)(16 * ((int)i - 300));
@@ -221,6 +241,7 @@ int main(void)
         samples[0][i] = (int16_t)(((int)((i / 120) % 11) - 5) * 2048);
 #endif
     }
+#endif
     DCFlushRange(samples, sizeof samples);
     u32 sample_address = MEM_VIRTUAL_TO_PHYSICAL(samples);
 
@@ -253,6 +274,17 @@ int main(void)
         finish(failure(4, rc));
     }
 
+#if ANSND_TEST_PROFILE == 7
+    const ansnd_adpcm_voice_config_t config = {
+        .samplerate = ANSND_TEST_SOURCE_RATE,
+        .pitch = 1.0f,
+        .left_volume = 0.5f,
+        .right_volume = 0.25f,
+        .data_ptr = sample_address,
+        .sample_count = ADPCM_BLOCKS * ADPCM_BLOCK_SAMPLES,
+        .initial_predictor_scale = 0x04,
+    };
+#else
     ansnd_pcm_voice_config_t config = {
         .samplerate = ANSND_TEST_SOURCE_RATE,
         .format = ANSND_VOICE_PCM_FORMAT_SIGNED_16_PCM,
@@ -269,6 +301,7 @@ int main(void)
         .voice_callback = record_voice_state,
 #endif
     };
+#endif
     s32 voices[VOICE_COUNT];
     for (unsigned int i = 0; i < VOICE_COUNT; ++i) {
         voices[i] = ansnd_allocate_voice();
@@ -279,6 +312,9 @@ int main(void)
         if (ANSND_TEST_PROFILE >= ORDER_A && voices[i] != (s32)i) {
             finish(failure(5, voices[i]));
         }
+#if ANSND_TEST_PROFILE == 7
+        rc = ansnd_configure_adpcm_voice((u32)voices[i], &config);
+#else
         bool use_second_waveform = (ANSND_TEST_PROFILE == ORDER_A && voices[i] == 2) ||
                                    ((ANSND_TEST_PROFILE == ORDER_B || ANSND_TEST_PROFILE == GAINS) &&
                                     voices[i] == 1);
@@ -288,6 +324,7 @@ int main(void)
             config.right_volume = use_second_waveform ? 0.5f : 0.25f;
         }
         rc = ansnd_configure_pcm_voice((u32)voices[i], &config);
+#endif
         if (rc != ANSND_ERROR_OK) {
             finish(failure(6, rc));
         }

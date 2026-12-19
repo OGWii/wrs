@@ -213,6 +213,34 @@ The complete 4,800-byte PCM SHA-256 was
 on both consoles. ADPCM, concurrent commands, and physical output
 remain outside this fixture.
 
+## Decoded mono ADPCM
+
+The `adpcm` profile plays a synthetic mono DSP ADPCM stream
+at 48 kHz and unity pitch, starting at decoded frame zero.
+It uses predictor 0, zero coefficients and history, initial
+predictor/scale `0x04`, and left/right gains 0.5/0.25.
+Each 8-byte codec block has 14 samples. Block `b` has scale
+`4 + (b % 4)`, and sample `j` in the block has nibble
+`(5*j + 3*b + 1) & 15`, with the high nibble first.
+The integer oracle sign-extends each nibble, multiplies by
+two to the block scale, and applies the two gains.
+
+The logical input is 96 blocks (1,344 decoded frames);
+four extra initialized blocks guard the physical input span.
+The test captures three consecutive banks and compares all
+720 decoded stereo frames exactly, including codec-block and
+240-frame output-bank boundaries. Both Wii and GameCube Dolphin
+LLE matched pinned C across all 2,880 bytes. The PCM SHA-256 was
+`9c1eacd33c4809f5a065b8666a933011bb01ff7476752262251903dfc8db5f44`
+on both consoles.
+
+Native C programs the nibble at `sample_count` as the end
+(`src/ansndlib.c:1088–1146`), whereas WRS uses the last sample
+at `sample_count - 1`. The guard and early capture keep that
+difference outside this playback comparison. This test does
+not qualify nonzero predictor/history, natural end, streaming,
+ADPCM looping or physical output.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -240,7 +268,7 @@ Pass the optional rate `24000` for the half-rate fixture, or
 `48000 order-b` for the two slot orders. Use a different
 scratch parent for each rate and profile. Use
 `48000 gains` for unequal gains, `48000 loop` for looping, or
-`48000 loop-exit` to stop looping.
+`48000 loop-exit` to stop looping. Use `48000 adpcm` for ADPCM.
 
 ## Reproduce the Rust fixtures
 
@@ -256,7 +284,8 @@ Use `--probe-features half-rate` for 24 kHz input or
 `--probe-features clip` for the two-voice Wii build. Select
 `--probe-features order-a` or `--probe-features order-b` for order,
 `--probe-features gains` for unequal gains, `--probe-features loop`
-for looping, or `--probe-features loop-exit` to stop looping.
+for looping, `--probe-features loop-exit` to stop looping, or
+`--probe-features adpcm` for ADPCM.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -271,7 +300,8 @@ Pass `--source-rate 24000` for the half-rate run or
 `--profile clip` for the two-voice run. Pass `--profile order-a` or
 `--profile order-b` for the three-voice runs, or `--profile gains`
 for unequal gains. For looping, use `--profile loop`; to stop
-looping, use `--profile loop-exit`. Use
+looping, use `--profile loop-exit`. Use `--profile adpcm`
+for ADPCM. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture.
 The unity runs must also match the retained unity SHA-256.

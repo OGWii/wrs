@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -65,6 +65,18 @@ def loop_levels():
     # The C PCM configuration encodes an inclusive accelerator end as
     # base + LOOP_END - 1. Overflow reloads the loop start.
     return (ramp_pair(loop_index(frame)) for frame in range(LOOP_CAPTURE_FRAMES))
+
+
+def adpcm_levels():
+    # Each eight-byte block has one predictor/scale header and 14
+    # signed sample nibbles. Predictor zero has both coefficients zero
+    # in this fixture, so only the signed nibble and scale contribute.
+    # Derive the samples from their indices, independently of packing.
+    for frame in range(720):
+        block, index = divmod(frame, 14)
+        code = (5 * index + 3 * block + 1) % 16
+        sample = (code - 16 if code >= 8 else code) << (4 + block % 4)
+        yield sample // 4, sample // 2
 
 
 def exit_landmarks(data):
@@ -150,6 +162,8 @@ def main(c_directory, rust_directory, profile="single"):
                   for i, pair in enumerate(gain_levels()))
     elif profile == "loop":
         checks = ((frame, pair, 0) for frame, pair in enumerate(loop_levels()))
+    elif profile == "adpcm":
+        checks = ((frame, pair, 0) for frame, pair in enumerate(adpcm_levels()))
     elif profile == "loop-exit":
         levels, landmarks = exit_landmarks(actual)
         landmarks["raw_trigger_ordinals"] = {r["backend"]: r["trigger_ordinal"] for r in (c, rust)}

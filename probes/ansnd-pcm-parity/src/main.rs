@@ -37,12 +37,24 @@
             feature = "gains",
             feature = "loop"
         )
+    ),
+    all(
+        feature = "adpcm",
+        any(
+            feature = "half-rate",
+            feature = "clip",
+            feature = "order-a",
+            feature = "order-b",
+            feature = "gains",
+            feature = "loop",
+            feature = "loop-exit"
+        )
     )
 ))]
 compile_error!("select at most one PCM fixture feature");
 
 use ansnd::dsp::runtime::{self, Fault};
-use ansnd::dsp::{Location, ParameterBlock};
+use ansnd::dsp::{Adpcm, History, Location, ParameterBlock};
 use ansnd::{Config, Error, Format, Output, Samples, Voices};
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
@@ -53,11 +65,21 @@ extern crate ogc_sys;
 static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
 const FRAMES: usize = 1536;
+const ADPCM: bool = cfg!(feature = "adpcm");
+const ADPCM_BLOCKS: usize = 96;
+const ADPCM_STORED_BLOCKS: usize = ADPCM_BLOCKS + 4;
+const ADPCM_INITIAL_SCALE: u16 = 0x04;
 const BANK_SIZE: usize = 960;
 const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
 const CAPTURED_BANKS: usize = if LOOP_EXIT { 5 } else { 3 };
 const META_WORDS: usize = if LOOP_EXIT { 14 } else { 9 };
-const LOGICAL_FRAMES: u32 = if LOOP_EXIT { 458 } else { FRAMES as u32 };
+const LOGICAL_FRAMES: u32 = if ADPCM {
+    (ADPCM_BLOCKS * 14) as u32
+} else if LOOP_EXIT {
+    458
+} else {
+    FRAMES as u32
+};
 const CLIP: bool = cfg!(feature = "clip");
 const ORDER_A: bool = cfg!(feature = "order-a");
 const ORDER_B: bool = cfg!(feature = "order-b");
@@ -66,7 +88,9 @@ const GAINS: bool = cfg!(feature = "gains");
 const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if LOOP_EXIT {
+const PROFILE: u32 = if ADPCM {
+    7
+} else if LOOP_EXIT {
     6
 } else if LOOP {
     5
@@ -96,7 +120,11 @@ const NEGATIVE_SLOT: usize = if ORDER_A {
     usize::MAX
 };
 const INPUT_COUNT: usize = if ORDER || GAINS { 2 } else { 1 };
-const INPUT_BYTES: usize = FRAMES * 2;
+const INPUT_BYTES: usize = if ADPCM {
+    ADPCM_STORED_BLOCKS * 8
+} else {
+    FRAMES * 2
+};
 const CLIP_PLATEAUS: [i16; 6] = [30_000, -30_000, 4096, -4096, 24_000, -24_000];
 const GAINS_OTHER_PLATEAUS: [i16; 6] = [28_000, -28_000, -2048, 2048, 15_000, -15_000];
 const INPUT_RATE: u32 = if cfg!(feature = "half-rate") {
@@ -121,6 +149,22 @@ struct AlignedInput([u8; INPUT_BYTES]);
 
 const fn make_input(variant: usize) -> AlignedInput {
     let mut input = [0; INPUT_BYTES];
+    if ADPCM {
+        let mut block = 0;
+        while block < ADPCM_STORED_BLOCKS {
+            let base = block * 8;
+            input[base] = ADPCM_INITIAL_SCALE as u8 + (block % 4) as u8;
+            let mut sample = 0;
+            while sample < 14 {
+                let code = ((5 * sample + 3 * block + 1) & 15) as u8;
+                let byte = base + 1 + sample / 2;
+                input[byte] |= code << if sample.is_multiple_of(2) { 4 } else { 0 };
+                sample += 1;
+            }
+            block += 1;
+        }
+        return AlignedInput(input);
+    }
     let mut index = 0;
     while index < FRAMES {
         let plateau = index / 120;
@@ -197,7 +241,12 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         } else {
             (0, [0.5, 0.25])
         };
-        let samples = Samples::new(&INPUTS[input].0, Format::Mono16Be, LOGICAL_FRAMES)?;
+        let format = if ADPCM {
+            Format::Adpcm
+        } else {
+            Format::Mono16Be
+        };
+        let samples = Samples::new(&INPUTS[input].0, format, LOGICAL_FRAMES)?;
         voices.configure(
             id,
             Config {
@@ -214,7 +263,24 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
             },
         )?;
         voices.start(id, false)?;
-        *slot = (id, Some(voices.pcm_addresses(id, locations[input])?));
+        let image = if ADPCM {
+            voices.adpcm_addresses(
+                id,
+                locations[input],
+                &Adpcm {
+                    coefficients: [0; 16],
+                    initial: History {
+                        predictor_scale: ADPCM_INITIAL_SCALE,
+                        previous: [0; 2],
+                    },
+                    loop_history: None,
+                    gain: 0,
+                },
+            )?
+        } else {
+            voices.pcm_addresses(id, locations[input])?
+        };
+        *slot = (id, Some(image));
     }
     Ok(Engine { voices, images })
 }

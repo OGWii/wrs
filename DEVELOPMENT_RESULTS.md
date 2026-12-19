@@ -3004,3 +3004,14 @@ Rust submitted before preparing the same cursor after retaining
 two banks. An earlier Rust trigger exited a loop sooner, so
 callback timing is not qualified. No production code changed
 and no physical hardware ran.
+
+## 2026-12-19: ANSND decoded mono ADPCM
+
+The [ADPCM fixture](probes/ansnd-pcm-parity/README.md#decoded-mono-adpcm)
+used signed nibbles, four block scales, predictor 0, and zero
+history. Wii and GameCube Dolphin LLE matched pinned C on all
+2,880 output bytes, including all 720 stereo frames checked
+independently against the integer decoder. C and Rust program
+different logical end addresses; the mapped guard and capture
+before the end leave natural completion unverified. No production
+code changed and no physical hardware ran.
