@@ -1,5 +1,10 @@
 //! DSP request completion state shared by the production callbacks and tests.
 
+// Reduce 1_000_000 / the platform timebase frequency before multiplication,
+// as libogc PPCMulDiv does. The reduction determines where a u64 wraps.
+const TICK_SCALE: u64 = if cfg!(gamecube) { 2 } else { 4 };
+const TICK_DIVISOR: u64 = ogc_lwp_driver::NOMINAL_TIMEBASE_HZ / (1_000_000 / TICK_SCALE);
+
 #[derive(Clone, Copy)]
 pub(super) struct ProcessCycle {
     ready: bool,
@@ -69,22 +74,45 @@ impl ProcessCycle {
     }
 
     pub fn process_time(&self) -> u32 {
-        self.microseconds(ogc_lwp_driver::NOMINAL_TIMEBASE_HZ)
+        self.microseconds() as u32
     }
 
     pub fn process_usage(&self) -> f32 {
-        self.process_time() as f32 * 100.0 / 2000.0
+        // AESND_GetDSPProcessUsage uses the full u64 result and multiplies
+        // before converting to f32. Do not reuse the narrowed time getter.
+        self.microseconds().wrapping_mul(100) as f32 / 2000.0
     }
 
-    pub fn microseconds(&self, ticks_per_second: u64) -> u32 {
-        ((u128::from(self.elapsed) * 1_000_000 / u128::from(ticks_per_second))
-            .min(u128::from(u32::MAX))) as u32
+    fn microseconds(&self) -> u64 {
+        self.elapsed.wrapping_mul(TICK_SCALE) / TICK_DIVISOR
     }
 }
 
 #[cfg(test)]
+#[path = "process_cycle_vectors.rs"]
+mod vectors;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metrics_match_pinned_libogc() {
+        for vector in vectors::METRICS {
+            let mut cycle = ProcessCycle::new();
+            cycle.task_ready();
+            assert!(cycle.begin(0));
+            cycle.request_output();
+            assert!(cycle.complete(vector.ticks));
+            assert_eq!(cycle.process_time(), vector.time, "ticks={}", vector.ticks);
+            assert_eq!(
+                cycle.process_usage().to_bits(),
+                vector.usage_bits,
+                "ticks={}",
+                vector.ticks
+            );
+        }
+    }
     #[test]
     fn completion_reports_dsp_interval_only_after_the_output_response() {
         let mut cycle = ProcessCycle::new();
@@ -93,16 +121,22 @@ mod tests {
         assert!(cycle.begin(100));
         assert!(!cycle.begin(200));
         assert!(!cycle.complete(300));
-        assert_eq!(cycle.microseconds(60_750_000), 0);
+        assert_eq!(cycle.process_time(), 0);
         cycle.request_output();
         assert!(cycle.output_requested());
         assert!(cycle.complete(60_850));
         assert!(!cycle.output_requested());
         assert!(cycle.is_ready());
         assert!(!cycle.is_active());
-        assert_eq!(cycle.microseconds(60_750_000), 1_000);
+        assert_eq!(
+            cycle.process_time(),
+            if cfg!(gamecube) { 1_500 } else { 1_000 }
+        );
         assert!(!cycle.complete(90_000));
-        assert_eq!(cycle.microseconds(60_750_000), 1_000);
+        assert_eq!(
+            cycle.process_time(),
+            if cfg!(gamecube) { 1_500 } else { 1_000 }
+        );
     }
     #[test]
     fn timer_wrap_and_task_shutdown_preserve_completed_metric() {
@@ -110,12 +144,12 @@ mod tests {
         cycle.task_ready();
         assert!(cycle.begin(u64::MAX - 9));
         cycle.request_output();
-        assert!(cycle.complete(10));
-        assert_eq!(cycle.microseconds(1_000_000), 20);
+        assert!(cycle.complete(113));
+        assert_eq!(cycle.process_time(), if cfg!(gamecube) { 3 } else { 2 });
         cycle.task_done();
         assert!(!cycle.is_ready());
-        assert_eq!(cycle.microseconds(1_000_000), 20);
+        assert_eq!(cycle.process_time(), if cfg!(gamecube) { 3 } else { 2 });
         cycle.idle();
-        assert_eq!(cycle.microseconds(1_000_000), 0);
+        assert_eq!(cycle.process_time(), 0);
     }
 }

@@ -2819,3 +2819,15 @@ and synthetic Mii icon diagnostics reproduced their failing cases on
 the committed control; they were not marked as passing. Physical Wii,
 real USB and full physical HBC recovery remain separate and have not
 been verified. No new parity batch was started.
+
+## 2026-12-19: AESND timing arithmetic on Wii and GameCube
+
+AESND timing now matches the pinned C unsigned conversion, return
+narrowing, and usage rounding. See the [timing evidence](docs/review/evidence/2026-12-19-aesnd-metrics/README.md)
+for both no-development-mode Dolphin targets, controlled C vectors,
+and the measured GameCube baseline differences. Wii passed 121 checks.
+GameCube matched 32 timing and usage fields across 16 vectors.
+The independent review confirmed the patch leaves initialization and
+callback order unchanged. Physical hardware did not run. The separate
+question of preserving the previous measurement across reset and
+re-init remains open.

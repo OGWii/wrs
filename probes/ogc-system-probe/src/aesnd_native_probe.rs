@@ -7,6 +7,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 // Compile the same private cycle implementation used by the AESND backend.
 #[path = "../../../crates/media/aesnd-sys/src/process_cycle.rs"]
 mod process_cycle;
+#[path = "../../../crates/media/aesnd-sys/src/process_cycle_vectors.rs"]
+mod process_cycle_vectors;
 
 #[repr(align(32))]
 struct Input([u8; 4608]);
@@ -105,6 +107,7 @@ fn frames(count: u32) {
 pub fn run(logger: &mut ProbeLogger) {
     logger.section("NATIVE AESND DSP PROBE");
     probe_process_cycle(logger);
+    probe_process_metrics(logger);
     for pass in 0..2 {
         OUTPUT_EVIDENCE.reset();
         AUDIO_CALLS.store(0, Ordering::Release);
@@ -183,7 +186,7 @@ pub fn run(logger: &mut ProbeLogger) {
         );
         logger.record(
             "DSP usage reports the completed interval",
-            (snd::get_dsp_process_usage() - time as f32 / 20.0).abs() < 0.001,
+            matches_measured_usage(time, snd::get_dsp_process_usage()),
         );
         logger.report_step("AESND native: stop, free voice, and reset DSP");
         snd::set_voice_stop(pb, 1);
@@ -448,28 +451,50 @@ fn probe_process_cycle(logger: &mut ProbeLogger) {
         && !cycle.begin(101)
         && !cycle.complete(200);
     cycle.request_output();
-    let (expected_time, expected_usage) = if cfg!(gamecube) {
-        (1_500, 75.0)
-    } else {
-        (1_000, 50.0)
-    };
     let completed = cycle.output_requested()
         && cycle.complete(60_850)
         && cycle.is_ready()
         && !cycle.is_active()
         && !cycle.output_requested()
-        && cycle.microseconds(60_750_000) == 1_000
-        && cycle.process_time() == expected_time
-        && cycle.process_usage() == expected_usage
+        && cycle.process_time() > 0
         && !cycle.complete(70_000);
+    let time = cycle.process_time();
     cycle.task_done();
-    let stopped =
-        !cycle.is_ready() && !cycle.is_active() && cycle.microseconds(60_750_000) == 1_000;
+    let stopped = !cycle.is_ready() && !cycle.is_active() && cycle.process_time() == time;
     cycle.idle();
     logger.record(
         "AESND DSP cycle transitions",
-        initial && started && completed && stopped && cycle.microseconds(60_750_000) == 0,
+        initial && started && completed && stopped && cycle.process_time() == 0,
     );
+}
+
+fn probe_process_metrics(logger: &mut ProbeLogger) {
+    for vector in process_cycle_vectors::METRICS {
+        let mut cycle = process_cycle::ProcessCycle::new();
+        cycle.task_ready();
+        let started = cycle.begin(0);
+        cycle.request_output();
+        let completed = cycle.complete(vector.ticks);
+        let time = cycle.process_time();
+        let usage_bits = cycle.process_usage().to_bits();
+        logger.record_with_detail(
+            "AESND DSP timing matches libogc",
+            started && completed && time == vector.time && usage_bits == vector.usage_bits,
+            &alloc::format!(
+                "ticks={} time={time}/{} usage={usage_bits:08x}/{:08x}",
+                vector.ticks,
+                vector.time,
+                vector.usage_bits
+            ),
+        );
+    }
+}
+
+// The probe waits only a few frames and pauses dispatch, so a completed
+// interval here is nonzero and below the u32 narrowing threshold.
+fn matches_measured_usage(time: u32, usage: f32) -> bool {
+    let c_usage = (u64::from(time) * 100) as f32 / 2000.0;
+    time > 0 && usage.to_bits() == c_usage.to_bits()
 }
 
 fn probe_owned_playback(logger: &mut ProbeLogger) {
@@ -644,7 +669,7 @@ fn probe_wrapper_lifecycle(logger: &mut ProbeLogger) {
     let time = aesnd::get_dsp_process_time();
     logger.record(
         "wrapper DSP usage",
-        time > 0 && (aesnd::get_dsp_process_usage() - time as f32 / 20.0).abs() < 0.001,
+        matches_measured_usage(time, aesnd::get_dsp_process_usage()),
     );
     let backend_audio = snd::register_audio_callback(Some(wrapper_audio));
     aesnd::pause(false);
