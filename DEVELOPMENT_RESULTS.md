@@ -2698,3 +2698,19 @@ making changes on the locked card; the specific cause and the previously
 failed update remain open. The signed app ZIP transactions are not
 included in this integration. See [Mii SDK](docs/mii-sdk.md) and the
 [hardware register](docs/hardware-api-validation.csv).
+
+## 2026-12-19: ANSND local migration
+
+Ported the source-built ANSND crate from the local qualification branch
+(bc32e4a9), its DSP terminal-mail scheduler fix (c8bc0a16), and the matching
+GameCube clock support (23c7e5c1) onto WRS main at 9f705a3e. The crate source,
+assembler, and preserved historical parity tracker are under
+[crates/media/ansnd](crates/media/ansnd/README.md). The pure scheduler and
+clock checks are in the new task_mail.rs and dsp_rate.rs modules.
+
+Offline results for this migrated tree: 43 ANSND host tests, 2 assembler
+tests, and 6 isolated scheduler/clock tests passed. Separate nightly Wii
+and GameCube PowerPC library type checks passed. The generated API
+inventory is current. No DOL, Dolphin audio output, or physical output
+was tested. The changed audio-clock and scheduler behavior stays open in
+the evidence ledger pending independent review and runtime validation.

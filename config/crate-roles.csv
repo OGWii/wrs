@@ -118,3 +118,4 @@ ogc-report-protocol,crates/core/ogc-report-protocol,core,development-report-prot
 gc-binary,crates/tools/gc-binary,tool,checked-binary-codec,tool,false,tool,pure,host-tests
 gc-elf,crates/tools/gc-elf,tool,elf-dol-converter,tool,false,tool,pure,host-tests
 gc-wad,crates/tools/gc-wad,tool,channel-wad-codec,tool,false,tool,protocol,host-tests
+ansnd,crates/media/ansnd,media,voice-control,audio,true,reject,pure,audio-probe

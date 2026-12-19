@@ -97,3 +97,4 @@ ogc-report-protocol,review_incomplete,,idle,docs/review/libreport-protocol.md,20
 ogc-game-image,needs_re_review,,idle,docs/loader-port-foundations.md,2026-12-11,Independent review required for the session-bound USB exFAT image reader and stale media at EOF. Physical storage verification remains open.
 ogc-nincfg,needs_re_review,,idle,docs/loader-port-foundations.md,2026-12-08,Independent source review and actual loader handoff verification remain open.
 ogc-mii,needs_re_review,,idle,docs/mii-sdk.md,2026-12-16,"Scoped host C comparison and 24 synthetic Dolphin checks passed. Original resource use, native rendering and controller storage on the Wii remain outside that result."
+ansnd,review_incomplete,,idle,crates/media/ansnd/README.md,2026-12-19,Imported local qualification work; independent review and hardware output validation remain open.

@@ -10,6 +10,7 @@ use core::ffi::c_void;
 use core::ptr::{read_volatile, write_volatile};
 
 mod mailbox;
+mod task_mail;
 
 #[cfg(target_arch = "powerpc")]
 use ogc_irq::{self as irq, IRQ_DSP_DSP};
@@ -390,12 +391,14 @@ unsafe extern "C" fn def_taskcb() {
             return;
         }
 
-        let mut mail = read_mail_from();
-        if !DSP_STATE.curr.is_null()
-            && { ((*DSP_STATE.curr).flags.read() & DSPTASK_CANCEL) != 0 }
-            && mail == 0xDCD1_0002
-        {
-            mail = 0xDCD1_0003;
+        let (mail, discard_self_assert) = task_mail::route(
+            read_mail_from(),
+            ((*DSP_STATE.curr).flags.read() & DSPTASK_CANCEL) != 0,
+            DSP_STATE.rude_pending && DSP_STATE.rude == DSP_STATE.curr,
+        );
+        if discard_self_assert {
+            DSP_STATE.rude = core::ptr::null_mut();
+            DSP_STATE.rude_pending = false;
         }
 
         match mail {
@@ -411,7 +414,7 @@ unsafe extern "C" fn def_taskcb() {
                     cb(DSP_STATE.curr);
                 }
             }
-            0xDCD1_0002 => {
+            task_mail::YIELD => {
                 if DSP_STATE.rude_pending {
                     if DSP_STATE.rude == DSP_STATE.curr {
                         send_mail_to(0xCDD1_0003);
@@ -452,7 +455,7 @@ unsafe extern "C" fn def_taskcb() {
                     DSP_STATE.curr = (*DSP_STATE.curr).next;
                 }
             }
-            0xDCD1_0003 => {
+            task_mail::END => {
                 if DSP_STATE.rude_pending {
                     if let Some(cb) = (*DSP_STATE.curr).done_cb {
                         cb(DSP_STATE.curr);

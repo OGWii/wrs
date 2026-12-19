@@ -7,6 +7,10 @@ compile_error!(
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+mod dsp_rate;
+#[cfg(target_arch = "powerpc")]
+use dsp_rate::DMAFR as AI_DMAFR;
+
 #[cfg(target_arch = "powerpc")]
 use ogc_irq::{self as irq, IRQ_AI, IRQ_DSP_AI};
 #[cfg(target_arch = "powerpc")]
@@ -55,6 +59,8 @@ pub const AI_STREAM_STOP: u32 = 0x0000_0000;
 pub const AI_STREAM_START: u32 = 0x0000_0001;
 pub const AI_SAMPLERATE_32KHZ: u32 = 0x0000_0000;
 pub const AI_SAMPLERATE_48KHZ: u32 = 0x0000_0001;
+/// GameCube DSP DMA rate selector. Not a Wii or disc-stream rate.
+pub const AI_SAMPLERATE_96KHZ: u32 = dsp_rate::RATE_96KHZ;
 
 fn stream_start_needs_src_init(playstate: u32, next_state: u32, streamrate: u32) -> bool {
     playstate != next_state && next_state == AI_STREAM_START && streamrate == AI_SAMPLERATE_32KHZ
@@ -225,8 +231,6 @@ const AI_AIINTVLD: u32 = 0x10;
 #[cfg(target_arch = "powerpc")]
 const AI_SCRESET: u32 = 0x20;
 #[cfg(target_arch = "powerpc")]
-const AI_DMAFR: u32 = 0x40;
-#[cfg(target_arch = "powerpc")]
 const DSPCR_DSPINT: u16 = 0x0080;
 #[cfg(target_arch = "powerpc")]
 const DSPCR_ARINT: u16 = 0x0020;
@@ -276,7 +280,11 @@ fn ai_src_init() {
     const MIN_WAIT_NS: u64 = 42_000;
     const MAX_WAIT_NS: u64 = 63_000;
     let is_wii = ogc_core::powerpc::hollywood_revision() != 0;
-    let sample_count_mask = if is_wii { 0x7fff_ffff } else { u32::MAX };
+    if !is_wii {
+        // libogc2 calibrates the 32/48 kHz clock with the 96 kHz override off.
+        update_ai(AI_INT_TIMING, |value| value & !dsp_rate::EXTENDED_DMA_RATE);
+    }
+    let sample_count_mask = 0x7fff_ffff;
 
     let ticks_from_ns =
         |nanoseconds: u64| nanoseconds * ogc_lwp_driver::TICKS_PER_SECOND / 1_000_000_000;
@@ -413,7 +421,14 @@ fn powerpc_snapshot() -> AudioSnapshot {
         stream_vol_left: audio_get_stream_vol_left(),
         stream_vol_right: audio_get_stream_vol_right(),
         stream_sample_rate: audio_get_stream_sample_rate(),
-        stream_trigger: read_ai(AI_INT_TIMING),
+        stream_trigger: {
+            let value = read_ai(AI_INT_TIMING);
+            if ogc_core::powerpc::hollywood_revision() == 0 {
+                value & !dsp_rate::EXTENDED_DMA_RATE
+            } else {
+                value
+            }
+        },
         stream_sample_count: read_ai(AI_SAMPLE_COUNT),
         stream_play_state: audio_get_stream_play_state(),
         dsp_sample_rate: audio_get_dsp_sample_rate() as u8,
@@ -692,7 +707,14 @@ pub fn audio_get_dma_start_addr() -> u32 {
 pub fn audio_set_stream_trigger(cnt: u32) {
     #[cfg(target_arch = "powerpc")]
     {
-        write_ai(AI_INT_TIMING, cnt);
+        if ogc_core::powerpc::hollywood_revision() == 0 {
+            let _guard = ogc_sys::InterruptGuard::new();
+            update_ai(AI_INT_TIMING, |value| {
+                dsp_rate::timing_with_trigger(value, cnt)
+            });
+        } else {
+            write_ai(AI_INT_TIMING, cnt);
+        }
     }
 
     #[cfg(not(target_arch = "powerpc"))]
@@ -716,6 +738,8 @@ pub fn audio_reset_stream_sample_cnt() {
 pub fn audio_set_dsp_sample_rate(rate: u8) {
     #[cfg(target_arch = "powerpc")]
     {
+        let is_gamecube = ogc_core::powerpc::hollywood_revision() == 0;
+        let _rate_guard = is_gamecube.then(ogc_sys::InterruptGuard::new);
         if audio_get_dsp_sample_rate() as u8 == rate {
             return;
         }
@@ -725,6 +749,11 @@ pub fn audio_set_dsp_sample_rate(rate: u8) {
             ai_src_init();
             update_ai(AI_CONTROL, |value| value | AI_DMAFR);
             unsafe { restore_interrupts(irq_state) };
+        }
+        if is_gamecube {
+            update_ai(AI_INT_TIMING, |value| {
+                dsp_rate::timing_for_rate(value, u32::from(rate))
+            });
         }
     }
 
@@ -741,7 +770,14 @@ pub fn audio_set_dsp_sample_rate(rate: u8) {
 pub fn audio_get_dsp_sample_rate() -> u32 {
     #[cfg(target_arch = "powerpc")]
     {
-        ((read_ai(AI_CONTROL) >> 6) & 1) ^ 1
+        let is_gamecube = ogc_core::powerpc::hollywood_revision() == 0;
+        let _rate_guard = is_gamecube.then(ogc_sys::InterruptGuard::new);
+        let timing = if is_gamecube {
+            read_ai(AI_INT_TIMING)
+        } else {
+            0
+        };
+        dsp_rate::decode(read_ai(AI_CONTROL), timing)
     }
 
     #[cfg(not(target_arch = "powerpc"))]

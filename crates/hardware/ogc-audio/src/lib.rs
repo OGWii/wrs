@@ -11,6 +11,8 @@ pub const AI_STREAM_STOP: u32 = backend::AI_STREAM_STOP;
 pub const AI_STREAM_START: u32 = backend::AI_STREAM_START;
 pub const AI_SAMPLERATE_32KHZ: u32 = backend::AI_SAMPLERATE_32KHZ;
 pub const AI_SAMPLERATE_48KHZ: u32 = backend::AI_SAMPLERATE_48KHZ;
+/// GameCube DSP DMA rate selector. Not a Wii or disc-stream rate.
+pub const AI_SAMPLERATE_96KHZ: u32 = backend::AI_SAMPLERATE_96KHZ;
 
 pub type AidCallback = backend::AidCallback;
 pub type AisCallback = backend::AisCallback;

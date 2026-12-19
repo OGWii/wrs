@@ -96,6 +96,7 @@ members = [
     "crates/media/asnd-sys",
     "crates/media/aesnd-sys",
     "crates/media/aesnd",
+    "crates/media/ansnd",
     "crates/media/iso9660",
     "crates/media/modplay",
     "crates/abi/modplay-capi",
@@ -135,7 +136,7 @@ storage = ["iso9660", "ogc-blockfs", "ogc-card", "ogc-card-metadata", "ogc-card-
 input = ["ogc-controller", "lwbt-sys", "ogc-bt-sync", "ogc-input", "ogc-input-sys", "ogc-si", "ogc-si-sys", "ogc-usb", "ogc-usb-events", "ogc-usb-sys", "wiiuse-rs", "wiikeyboard-sys", "wpad-sys"]
 network = ["lwip-sys", "ogc-asix", "ogc-ethernet", "ogc-network", "ogc-network-sys", "ogc-wd", "tinysmb-sys"]
 ui = ["ogc-ui", "ogc-home-overlay", "ogc-mii"]
-audio = ["aesnd", "aesnd-sys", "asnd-sys", "mad-sys", "modplay", "modplay-capi", "mp3player-sys", "ogc-aram", "ogc-audio", "ogc-audio-sys", "ogc-dsp", "ogc-dsp-sys"]
+audio = ["ansnd", "aesnd", "aesnd-sys", "asnd-sys", "mad-sys", "modplay", "modplay-capi", "mp3player-sys", "ogc-aram", "ogc-audio", "ogc-audio-sys", "ogc-dsp", "ogc-dsp-sys"]
 debug = ["libdb-sys", "ogc-system", "ogc-system-sys", "ogc-usbgecko", "ogc-video", "ogc-video-sys"]
 hardware = ["ogc-exi", "ogc-exi-sys", "ogc-gu", "ogc-gu-sys", "ogc-gx", "ogc-gx-sys"]
 abi = ["ogc-sys"]

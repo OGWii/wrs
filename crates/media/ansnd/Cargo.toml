@@ -1,0 +1,17 @@
+[package]
+name = "ansnd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Altered Rust port of libansnd voice control for Wii and GameCube"
+
+[lints]
+workspace = true
+
+[target.'cfg(target_arch = "powerpc")'.dependencies]
+ogc-dsp = { path = "../../hardware/ogc-dsp" }
+ogc-core = { path = "../../core/ogc-core" }
+ogc-audio = { path = "../../hardware/ogc-audio" }
+ogc-cache = { path = "../../core/ogc-cache" }
+ogc-sys = { path = "../../abi/ogc-sys" }
+ogc-lwp-sys = { path = "../../core/ogc-lwp-sys" }

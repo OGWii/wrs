@@ -4,10 +4,10 @@ Follow the workspace `AGENTS.md`, including its
 Real Implementation Policy and
 Firmware Safety Policy requirements,
 `ORGANIZATION.md`, and the
-`WeeToolz/docs/DEVELOPMENT_STANDARD.md`. Write procedures
+`../../docs/DEVELOPMENT_STANDARD.md`. Write procedures
 in ASD-STE100 Simplified Technical English and keep code DRY.
 
-Read and follow the workspace `DEVELOPER.md` before
+Read and follow the workspace `../../docs/DEVELOPER.md` before
 Wii capture, Wiiload, recovery, or physical diagnostics. If that guide is
 unavailable, stop physical work until you have obtained it. Component
 examples do not waive its requirements.
