@@ -641,6 +641,22 @@ fn translate_symbol(key_code: u8, modifiers: u16) -> u16 {
         return symbol;
     }
 
+    // Pinned English descriptors leave these usages absent. Emit Void
+    // so the reader receives the pinned NUL byte, not a filtered event.
+    if matches!(key_code, 102 | 103)
+        && matches!(
+            layout,
+            0 | LAYOUT_US_SWAPCTRLCAPS
+                | LAYOUT_US_DVORAK
+                | LAYOUT_US_DVORAK_SWAPCTRLCAPS
+                | LAYOUT_US_IOPENER
+                | LAYOUT_US_IOPENER_SWAPCTRLCAPS
+                | LAYOUT_UK
+        )
+    {
+        return KS_VOID_SYMBOL;
+    }
+
     let layout = symbol_tables::base_layout(layout);
     let is_letter = ((4..=29).contains(&key_code) && !(layout == 2 && key_code == 16))
         || (matches!(layout, 2 | 3) && key_code == 51);
@@ -3848,12 +3864,8 @@ mod probe_stdin {
     }
 
     pub(super) fn check(usb_kind: i32, key: u8, modifiers: u16, symbol: u16) -> bool {
-        BYTE.store(0xa5, Ordering::Release);
-        CALLS.store(0, Ordering::Release);
-        dispatch_usb_event(usb_kind, core::hint::black_box(key), |_, _| 1);
-        let pressed = usb_kind == USBKEYBOARD_PRESSED;
         let expected = KeyboardEvent {
-            type_: if pressed {
+            type_: if usb_kind == USBKEYBOARD_PRESSED {
                 KEYBOARD_PRESSED
             } else {
                 KEYBOARD_RELEASED
@@ -3862,8 +3874,24 @@ mod probe_stdin {
             keycode: key,
             symbol,
         };
-        let event_matches =
-            EVENT_QUEUE.with_queue(|q| q.len() == 1 && q.front() == Some(&expected));
+        check_projection(usb_kind, key, Some(expected))
+    }
+
+    pub(super) fn check_absent(usb_kind: i32, key: u8, modifiers: u16) -> bool {
+        check_projection(usb_kind, key, None)
+            && ACTIVE_MODIFIERS.load(Ordering::Acquire) == modifiers
+    }
+
+    fn check_projection(usb_kind: i32, key: u8, expected: Option<KeyboardEvent>) -> bool {
+        BYTE.store(0xa5, Ordering::Release);
+        CALLS.store(0, Ordering::Release);
+        dispatch_usb_event(usb_kind, core::hint::black_box(key), |_, _| 1);
+        let event_matches = EVENT_QUEUE.with_queue(|q| match expected {
+            Some(event) => q.len() == 1 && q.front() == Some(&event),
+            None => q.is_empty(),
+        });
+        let pressed = expected.is_some() && usb_kind == USBKEYBOARD_PRESSED;
+        let symbol = expected.map_or(0, |event| event.symbol);
         pump_stdin_event();
         let buffered = STDIN_KEY_QUEUE.with_queue(|q| q.len());
         let mut byte = 0xa5u8 as c_char;
@@ -4191,6 +4219,103 @@ fn probe_caps_case(
         }
     }
     counts[if tested { 1 } else { 2 }] += u16::from(probe_stdin::check(R, key, active, symbol));
+}
+
+/// Check English unmapped key events and their actual stdin bytes.
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+#[doc(hidden)]
+pub fn dolphin_keyboard_english_void_probe() -> (u16, u16, u16, u16, bool) {
+    const P: i32 = USBKEYBOARD_PRESSED;
+    const R: i32 = USBKEYBOARD_RELEASED;
+    const NAMES: &[(&[u8], u8)] = &[
+        (b"us\r\n", 0),
+        (b"uk\r\n", LAYOUT_UK),
+        (b"us-swapctrlcaps\r\n", LAYOUT_US_SWAPCTRLCAPS),
+        (b"us-dvorak\r\n", LAYOUT_US_DVORAK),
+        (b"us-swapctrlcaps-dvorak\r\n", LAYOUT_US_DVORAK_SWAPCTRLCAPS),
+        (b"us-iopener\r\n", LAYOUT_US_IOPENER),
+        (
+            b"us-swapctrlcaps-iopener\r\n",
+            LAYOUT_US_IOPENER_SWAPCTRLCAPS,
+        ),
+    ];
+    let mut compose = 0;
+    let (press, release, controls, clean) = probe_stdin::run(|| {
+        let mut counts = [0; 3];
+        for &(name, layout) in NAMES {
+            probe_fifo::reset();
+            counts[2] += u16::from(layout_from_map_contents(name) == Some(layout));
+            KEYBOARD_LAYOUT.store(layout, Ordering::Release);
+            for key in [102, 103] {
+                counts[0] += u16::from(probe_stdin::check(P, key, 0, KS_VOID_SYMBOL));
+                counts[1] += u16::from(probe_stdin::check(R, key, 0, KS_VOID_SYMBOL));
+                counts[2] += u16::from(probe_stdin::check(P, 225, MOD_SHIFT_L, KS_SHIFT_L));
+                counts[0] += u16::from(probe_stdin::check(P, key, MOD_SHIFT_L, KS_VOID_SYMBOL));
+                counts[2] += u16::from(probe_stdin::check(R, 225, 0, KS_SHIFT_L));
+                counts[1] += u16::from(probe_stdin::check(R, key, 0, KS_VOID_SYMBOL));
+                for shift_first in [false, true] {
+                    compose += probe_english_void_compose(key, shift_first);
+                }
+            }
+            if layout == LAYOUT_UK {
+                for (edge, key, flags, symbol) in [
+                    (P, 100, 0, 0x5c),
+                    (R, 100, 0, 0x5c),
+                    (P, 225, MOD_SHIFT_L, KS_SHIFT_L),
+                    (P, 100, MOD_SHIFT_L, 0x7c),
+                    (R, 225, 0, KS_SHIFT_L),
+                    (R, 100, 0, 0x7c),
+                ] {
+                    counts[2] += u16::from(probe_stdin::check(edge, key, flags, symbol));
+                }
+            }
+        }
+        counts
+    });
+    (press, release, controls, compose, clean)
+}
+
+#[cfg(all(target_arch = "powerpc", feature = "dolphin-probe-hooks"))]
+fn probe_english_void_compose(key: u8, shift_first: bool) -> u16 {
+    const P: i32 = USBKEYBOARD_PRESSED;
+    const R: i32 = USBKEYBOARD_RELEASED;
+    let mut score = u16::from(probe_stdin::check(P, 225, MOD_SHIFT_L, KS_SHIFT_L));
+    score += u16::from(probe_stdin::check_absent(
+        P,
+        230,
+        MOD_SHIFT_L | MOD_META_R | MOD_COMPOSE,
+    ));
+    if shift_first {
+        score += u16::from(probe_stdin::check(
+            R,
+            225,
+            MOD_META_R | MOD_COMPOSE,
+            KS_SHIFT_L,
+        ));
+        score += u16::from(probe_stdin::check_absent(R, 230, MOD_COMPOSE));
+    } else {
+        score += u16::from(probe_stdin::check_absent(R, 230, MOD_SHIFT_L | MOD_COMPOSE));
+        score += u16::from(probe_stdin::check(R, 225, MOD_COMPOSE, KS_SHIFT_L));
+    }
+    // Maintain Rust's intentional consumed-release policy. Then compare the
+    // failure and the returned-to-idle ordinary events through the real reader.
+    score += u16::from(probe_stdin::check_absent(P, key, MOD_COMPOSE));
+    score += u16::from(probe_stdin::check_absent(R, key, MOD_COMPOSE));
+    let recovered_letter = match KEYBOARD_LAYOUT.load(Ordering::Acquire) {
+        LAYOUT_US_DVORAK | LAYOUT_US_DVORAK_SWAPCTRLCAPS => 0x78,
+        _ => 0x62,
+    };
+    for (edge, usage, symbol) in [
+        (P, key, KS_VOID_SYMBOL),
+        (R, key, KS_VOID_SYMBOL),
+        (P, 5, recovered_letter),
+        (R, 5, recovered_letter),
+        (P, key, KS_VOID_SYMBOL),
+        (R, key, KS_VOID_SYMBOL),
+    ] {
+        score += u16::from(probe_stdin::check(edge, usage, 0, symbol));
+    }
+    score
 }
 
 /// Cold keyboard-open result projection over inert typed USB results.

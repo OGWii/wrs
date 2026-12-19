@@ -407,3 +407,17 @@ Dolphin fixture reuses the German modifier and FIFO checks and exercises
 both the event symbol and stdin byte. Prior German, Japanese, unmapped,
 lock and LED controls remain in the same runner. No live USB, physical
 keyboard or broader Compose parity claim.
+
+## English unmapped usages 102 and 103
+
+The seven pinned English layouts have no map entries for usages 102 and
+103. Report explicit Void for these entries so the normal press writes
+one NUL to stdin and the matching release writes no byte. The UK
+backslash/bar mapping at usage 100 and the unmodified US-family usage
+100 are not part of this batch. No selector or non-English map changed.
+
+The pinned C host comparison checked all seven layout names, modified
+presses and releases, and real Compose entry and recovery. The private
+Wii probe checks direct output and both modifier release orders while
+preserving the existing consumed-release policy. This does not establish
+broader Compose, keyboard transport or all-English parity.
