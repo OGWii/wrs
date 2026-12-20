@@ -311,6 +311,42 @@ to verify both complete distinct captures without shifting them.
 Callback timing, exhausted refills, B's natural end and physical
 output remain open.
 
+## ADPCM stream starvation: late data does not restart playback
+
+The `adpcm-starve` profile uses the same guarded 504-frame A and
+audible 560-frame B as the stream-refill fixture. It returns an
+empty response to every refill request until the production DSP
+reports FINISHED. B becomes available at that event; the guest
+would offer B if asked and does not issue a restart or reconfigure.
+The guests keep five consecutive 240-frame banks. This includes
+two complete silent banks after completion.
+
+Both Wii and GameCube Dolphin LLE received three empty refill
+requests, reported FINISHED once, and made B available once.
+The decoder never asked for B after FINISHED and no B data was
+offered. The corresponding successful `adpcm-stream` control
+plays B with the same input and declared history when offered
+early. The raw FINISHED ordinals in this test were C=1, Rust=2
+(number of retained banks at the event), not callback timing parity.
+
+Both drivers matched the independent oracle through the 504
+declared A frames. The same native inclusive-end error produced
+exactly one guard sample at frame 504, (7168, 14336) in signed
+right/left order; Rust kept the declared boundary and was silent
+there. Both remained silent from frame 505 through 1199.
+The approved difference does not cover any late B request or
+extra output beyond this known native guard sample.
+
+| Driver | First permanent silence | Complete 4,800-byte PCM SHA-256 |
+| --- | ---: | --- |
+| Pinned C | 505 | `6897ba67d11bb7fe040113f2f383aa143d0b26411544e501b2eba0e249f9987c` |
+| Rust | 504 | `98a5185360e18ab8abc7ffc6ed6acbb09ebab9f3399eea50a51da3eec1548dbb` |
+
+Strict comparison still rejects the guard difference. For this
+profile only, use `--adpcm-starve-approved-difference` to check
+the exact approved behavior without shifting or trimming either
+capture. Explicit restart and physical playback are not qualified.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -339,7 +375,8 @@ Pass the optional rate `24000` for the half-rate fixture, or
 scratch parent for each rate and profile. Use
 `48000 gains` for unequal gains, `48000 loop` for looping, or
 `48000 loop-exit` to stop looping. Use `48000 adpcm` for ADPCM, or `48000 adpcm-end` for natural
-completion, or `48000 adpcm-stream` for stream refill.
+completion, `48000 adpcm-stream` for stream refill, or
+`48000 adpcm-starve` for late data after FINISHED.
 
 ## Reproduce the Rust fixtures
 
@@ -358,7 +395,8 @@ Use `--probe-features half-rate` for 24 kHz input or
 for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm` for ADPCM, or
 `--probe-features adpcm-end` for natural completion, or
-`--probe-features adpcm-stream` for stream refill.
+`--probe-features adpcm-stream` for stream refill, or
+`--probe-features adpcm-starve` for late data after FINISHED.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -375,7 +413,8 @@ Pass `--source-rate 24000` for the half-rate run or
 for unequal gains. For looping, use `--profile loop`; to stop
 looping, use `--profile loop-exit`. Use `--profile adpcm`
 for ADPCM, `--profile adpcm-end` for natural completion, or
-`--profile adpcm-stream` for stream refill. Use
+`--profile adpcm-stream` for stream refill, or
+`--profile adpcm-starve` for late data after FINISHED. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

@@ -3062,3 +3062,16 @@ sample at the handoff before starting B. Rust starts B immediately
 after A's declared samples. This is an approved boundary difference;
 strict raw comparison still rejects it. Callback timing, empty
 refills and physical output remain open. No production code changed.
+
+## 2026-12-20: ANSND ADPCM starvation and late data
+
+The [starvation fixture](probes/ansnd-pcm-parity/README.md#adpcm-stream-starvation-late-data-does-not-restart-playback)
+made the guarded successor available only after a real FINISHED
+event. Wii and GameCube Dolphin LLE recorded three empty requests,
+one FINISHED, and no later requests or playback of the successor
+on either backend. Both matched the declared 504-frame body.
+C repeated the known extra guard sample; Rust remained within
+the declared length. The scoped approved difference leaves the
+strict raw mismatch visible and checks every retained sample.
+Callback ordinals differ and are reported separately. No runtime
+implementation changed and no physical hardware ran.

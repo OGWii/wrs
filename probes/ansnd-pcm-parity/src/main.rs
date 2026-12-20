@@ -66,6 +66,22 @@
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "adpcm-starve",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-stream",
     any(
         feature = "half-rate",
@@ -81,7 +97,7 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 
-#[cfg(feature = "adpcm-stream")]
+#[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
 use ansnd::dsp::{Chunk, Stream};
 
 use ansnd::dsp::runtime::{self, Fault};
@@ -97,21 +113,24 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
 const FRAMES: usize = 1536;
 const ADPCM_END: bool = cfg!(feature = "adpcm-end");
-const ADPCM_STREAM: bool = cfg!(feature = "adpcm-stream");
+const STARVE: bool = cfg!(feature = "adpcm-starve");
+const ADPCM_STREAM: bool = cfg!(feature = "adpcm-stream") || STARVE;
 const ADPCM: bool = cfg!(feature = "adpcm") || ADPCM_END || ADPCM_STREAM;
 const ADPCM_BLOCKS: usize = if ADPCM_END || ADPCM_STREAM { 36 } else { 96 };
 const ADPCM_STORED_BLOCKS: usize = ADPCM_BLOCKS + 4;
 const ADPCM_INITIAL_SCALE: u16 = 0x04;
 const BANK_SIZE: usize = 960;
 const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
-const CAPTURED_BANKS: usize = if LOOP_EXIT {
+const CAPTURED_BANKS: usize = if LOOP_EXIT || STARVE {
     5
 } else if ADPCM_END {
     4
 } else {
     3
 };
-const META_WORDS: usize = if LOOP_EXIT {
+const META_WORDS: usize = if STARVE {
+    17
+} else if LOOP_EXIT {
     14
 } else if ADPCM_END {
     12
@@ -120,7 +139,7 @@ const META_WORDS: usize = if LOOP_EXIT {
 } else {
     9
 };
-#[cfg(not(feature = "adpcm-stream"))]
+#[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOGICAL_FRAMES: u32 = if ADPCM {
     (ADPCM_BLOCKS * 14) as u32
 } else if LOOP_EXIT {
@@ -134,11 +153,13 @@ const ORDER_B: bool = cfg!(feature = "order-b");
 const ORDER: bool = ORDER_A || ORDER_B;
 const GAINS: bool = cfg!(feature = "gains");
 const LOOP: bool = cfg!(feature = "loop");
-#[cfg(not(feature = "adpcm-stream"))]
+#[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOOP_START_FRAME: u32 = 17;
-#[cfg(not(feature = "adpcm-stream"))]
+#[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if ADPCM_STREAM {
+const PROFILE: u32 = if STARVE {
+    10
+} else if ADPCM_STREAM {
     9
 } else if ADPCM_END {
     8
@@ -159,7 +180,7 @@ const PROFILE: u32 = if ADPCM_STREAM {
 } else {
     0
 };
-#[cfg(not(feature = "adpcm-stream"))]
+#[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const VOICE_COUNT: usize = if ORDER {
     3
 } else if CLIP || GAINS {
@@ -167,7 +188,7 @@ const VOICE_COUNT: usize = if ORDER {
 } else {
     1
 };
-#[cfg(not(feature = "adpcm-stream"))]
+#[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const NEGATIVE_SLOT: usize = if ORDER_A {
     2
 } else if ORDER_B {
@@ -279,14 +300,14 @@ const fn make_inputs() -> [AlignedInput; INPUT_COUNT] {
 static INPUTS: [AlignedInput; INPUT_COUNT] = make_inputs();
 
 struct Engine {
-    #[cfg(feature = "adpcm-stream")]
+    #[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
     stream: Stream<'static>,
-    #[cfg(feature = "adpcm-stream")]
+    #[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
     next: Option<Chunk<'static>>,
     voices: Voices<'static>,
-    #[cfg(not(feature = "adpcm-stream"))]
+    #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
     images: [(usize, Option<ParameterBlock>); VOICE_COUNT],
-    #[cfg(feature = "adpcm-stream")]
+    #[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
     installed: bool,
 }
 
@@ -318,10 +339,23 @@ static FINISHED_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 #[cfg(feature = "loop-exit")]
 static TRIGGER_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 
-#[cfg(feature = "adpcm-stream")]
+#[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
 static OFFERED: AtomicU32 = AtomicU32::new(0);
 
-#[cfg(feature = "adpcm-stream")]
+#[cfg(feature = "adpcm-starve")]
+static STARVE_COUNTS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+#[cfg(feature = "adpcm-starve")]
+const EARLY: usize = 0;
+#[cfg(feature = "adpcm-starve")]
+const FINISH: usize = 1;
+#[cfg(feature = "adpcm-starve")]
+const AVAILABLE: usize = 2;
+#[cfg(feature = "adpcm-starve")]
+const LATE: usize = 3;
+#[cfg(feature = "adpcm-starve")]
+const FINISH_RETAINED: usize = 4;
+
+#[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
 fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
     let mut voices = Voices::new(OUTPUT);
     let id = voices.allocate()?;
@@ -383,7 +417,7 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
     })
 }
 
-#[cfg(not(feature = "adpcm-stream"))]
+#[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
     let mut voices = Voices::new(OUTPUT);
     let mut images = [const { (0, None) }; VOICE_COUNT];
@@ -450,14 +484,14 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
         CALLBACK_FAILED.store(true, Ordering::Release);
         return;
     };
-    #[cfg(feature = "adpcm-stream")]
+    #[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
     {
         // Install once, then let production service the same released slot.
         if service_stream(engine, &mut blocks[0]).is_err() {
             CALLBACK_FAILED.store(true, Ordering::Release);
         }
     }
-    #[cfg(not(feature = "adpcm-stream"))]
+    #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
     for (id, initial_image) in &mut engine.images {
         let block = &mut blocks[*id];
         if let Some(initial) = initial_image.take() {
@@ -514,20 +548,33 @@ fn queue_loop_exit(voices: &mut Voices<'_>, id: usize, block: &ParameterBlock) -
     true
 }
 
-#[cfg(feature = "adpcm-stream")]
+#[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
 fn service_stream(engine: &mut Engine, block: &mut ParameterBlock) -> Result<(), Error> {
     if !engine.installed {
         engine.stream.install(block)?;
         engine.installed = true;
     }
     let mut offered = false;
-    engine
+    let _finished = engine
         .stream
         .prepare_released(&mut engine.voices, block, || {
+            #[cfg(feature = "adpcm-starve")]
+            {
+                if STARVE_COUNTS[AVAILABLE].load(Ordering::Relaxed) == 0 {
+                    STARVE_COUNTS[EARLY].fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
+                STARVE_COUNTS[LATE].fetch_add(1, Ordering::Relaxed);
+            }
             let chunk = engine.next.take();
             offered = chunk.is_some();
             chunk
         })?;
+    #[cfg(feature = "adpcm-starve")]
+    if _finished && STARVE_COUNTS[FINISH].fetch_add(1, Ordering::Relaxed) == 0 {
+        STARVE_COUNTS[FINISH_RETAINED].store(COUNT.load(Ordering::Acquire), Ordering::Relaxed);
+        STARVE_COUNTS[AVAILABLE].fetch_add(1, Ordering::Release);
+    }
     if offered {
         OFFERED.fetch_add(1, Ordering::Release);
     }
@@ -542,6 +589,10 @@ fn capture_complete() -> bool {
     let complete = complete && COMMAND_COUNT.load(Ordering::Acquire) == 1;
     #[cfg(feature = "adpcm-stream")]
     let complete = complete && OFFERED.load(Ordering::Acquire) == 1;
+    #[cfg(feature = "adpcm-starve")]
+    let complete = complete
+        && STARVE_COUNTS[FINISH].load(Ordering::Acquire) == 1
+        && STARVE_COUNTS[AVAILABLE].load(Ordering::Acquire) == 1;
     complete
 }
 
@@ -679,6 +730,22 @@ fn finish(status: u32) -> ! {
         PROFILE,
         #[cfg(feature = "adpcm-stream")]
         OFFERED.load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        STARVE_COUNTS[EARLY].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        STARVE_COUNTS[FINISH].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        STARVE_COUNTS[AVAILABLE].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        STARVE_COUNTS[LATE].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        OFFERED.load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        POINTERS[3].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        POINTERS[4].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-starve")]
+        STARVE_COUNTS[FINISH_RETAINED].load(Ordering::Relaxed),
         #[cfg(feature = "loop-exit")]
         COMMAND_COUNT.load(Ordering::Relaxed),
         #[cfg(feature = "loop-exit")]

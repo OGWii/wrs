@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -28,6 +28,11 @@ EXIT_FIRST_TAIL = 728
 EXIT_FIRST_SILENT = 960
 ADPCM_END_LOGICAL_FRAMES = 504
 ADPCM_END_BANKS = 4
+ADPCM_STARVE_BANKS = 5
+ADPCM_STARVE_C_SHA256 = "6897ba67d11bb7fe040113f2f383aa143d0b26411544e501b2eba0e249f9987c"
+ADPCM_STARVE_RUST_SHA256 = "98a5185360e18ab8abc7ffc6ed6acbb09ebab9f3399eea50a51da3eec1548dbb"
+STARVE_EVENT_KEYS = ("pre_finish_invites", "finished_count", "late_available_flips",
+                     "post_finish_invites", "b_offers", "finished_retained")
 ADPCM_END_GUARD = (7168, 14336)
 ADPCM_END_C_SHA256 = "819a5614ca338cfdf6baab2261fec7d3596b3b56952b55f50b9b03756a981c1c"
 ADPCM_STREAM_C_SHA256 = "a7c59d3dca6bfd9001bb87e81f0a5b0999ce1011b7ec1ad202a600e1d6a4f226"
@@ -114,6 +119,31 @@ def adpcm_stream_evidence(data, receipt):
                 boundary_right_left=[[i, *frames[i]] for i in range(boundary - 1, onset + 3)])
 
 
+def adpcm_starve_evidence(data, receipt):
+    frames = tuple(struct.iter_unpack(">hh", data))
+    boundary = ADPCM_END_LOGICAL_FRAMES
+    backend = receipt["backend"]
+    guard = backend == "c" and frames[boundary] == ADPCM_END_GUARD
+    # Permit observation of the known native count overrun here, not a pass:
+    # the raw byte comparison remains authoritative and does not shift PCM.
+    zero_frame = boundary + int(guard)
+    for frame, pair in enumerate(adpcm_levels(boundary)):
+        if frames[frame] != pair:
+            raise ValueError(f"{backend}: independent ADPCM starvation A differs at frame "
+                             f"{frame}: {frames[frame]} != {pair}")
+    for frame, pair in enumerate(frames[zero_frame:], zero_frame):
+        if pair != (0, 0):
+            raise ValueError(f"{backend}: ADPCM starvation produced audio after A at "
+                             f"frame {frame}: {pair}")
+    if any(pair != (0, 0) for pair in frames[-480:]):
+        raise ValueError(f"{backend}: ADPCM starvation terminal two banks are not silent")
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(), logical_chunk_a_frames=boundary,
+                last_logical_frame=[boundary-1, *frames[boundary-1]],
+                observed_guard_frame=[boundary, *frames[boundary]] if guard else None,
+                permanent_silence_start=zero_frame, silent_tail_frames=len(frames)-zero_frame,
+                events={k: receipt[k] for k in STARVE_EVENT_KEYS})
+
+
 def adpcm_end_evidence(data, receipt):
     frames = tuple(struct.iter_unpack(">hh", data))
     for frame, (actual, expected) in enumerate(zip(frames, adpcm_levels(ADPCM_END_LOGICAL_FRAMES))):
@@ -169,7 +199,8 @@ def read_capture(directory, backend):
     profile = receipt.get("profile")
     if profile not in PROFILES or (profile != "single" and rate != 48000):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
-    count = EXIT_BANKS if profile == "loop-exit" else ADPCM_END_BANKS if profile == "adpcm-end" else 3
+    count = (EXIT_BANKS if profile == "loop-exit" else ADPCM_END_BANKS if profile == "adpcm-end"
+             else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else 3)
     if len(data) != count * 960:
         raise ValueError(f"{backend}: wrong capture bank count")
     if profile == "loop-exit":
@@ -184,6 +215,11 @@ def read_capture(directory, backend):
         offered = receipt.get("refill_offers")
         if type(offered) is not int or offered != 1:
             raise ValueError(f"{backend}: expected exactly one offered ADPCM stream refill")
+    if profile == "adpcm-starve":
+        e = tuple(receipt.get(key) for key in STARVE_EVENT_KEYS)
+        if (any(type(value) is not int for value in e) or e[0] <= 0 or
+                e[1:5] != (1, 1, 0, 0) or not 0 <= e[5] <= count - 2):
+            raise ValueError(f"{backend}: invalid ADPCM starvation observations {e!r}")
     leading = receipt.get("leading_silent_callbacks")
     if type(leading) is not int or leading < 0:
         raise ValueError(f"{backend}: invalid leading silence count {leading!r}")
@@ -232,12 +268,38 @@ def approved_adpcm_stream(expected, actual, observed, mode, source_rate):
                 callback_timing_parity_qualified=False, observed=observed)
 
 
+def approved_adpcm_starve(expected, actual, observed, mode, source_rate):
+    boundary = ADPCM_END_LOGICAL_FRAMES
+    byte = 4 * boundary
+    native, rust = observed["c"], observed["rust"]
+    if (expected[:byte] != actual[:byte] or expected[byte+4:] != actual[byte+4:]
+            or native["observed_guard_frame"] != [boundary, *ADPCM_END_GUARD]
+            or rust["observed_guard_frame"] is not None
+            or (native["permanent_silence_start"], rust["permanent_silence_start"]) !=
+               (boundary + 1, boundary)):
+        raise ValueError("unexpected PCM outside the approved ADPCM starvation boundary difference")
+    if (native["pcm_sha256"], rust["pcm_sha256"]) != (ADPCM_STARVE_C_SHA256, ADPCM_STARVE_RUST_SHA256):
+        raise ValueError("ADPCM starvation hashes do not match the approved fixture")
+    if (tuple(native["events"][key] for key in STARVE_EVENT_KEYS),
+            tuple(rust["events"][key] for key in STARVE_EVENT_KEYS)) != (
+                (3, 1, 1, 0, 0, 1), (3, 1, 1, 0, 0, 2)):
+        raise ValueError("ADPCM starvation raw event observations changed")
+    return dict(mode=mode, profile="adpcm-starve", source_rate=source_rate,
+                differential_pass=False, approved_difference_pass=True,
+                approved_difference="rust_stops_starved_adpcm_at_declared_decoded_length",
+                compared_bytes=len(actual), logical_chunk_a_matched_bytes=byte,
+                oracle_capture_frames_per_backend=len(actual) // 4,
+                callback_timing_parity_qualified=False, observed=observed)
+
+
 def main(c_directory, rust_directory, profile="single", approved_difference=False,
-         approved_stream_difference=False):
+         approved_stream_difference=False, approved_starve_difference=False):
     if approved_difference and profile != "adpcm-end":
         raise ValueError("--adpcm-end-approved-difference requires --profile adpcm-end")
     if approved_stream_difference and profile != "adpcm-stream":
         raise ValueError("--adpcm-stream-approved-difference requires --profile adpcm-stream")
+    if approved_starve_difference and profile != "adpcm-starve":
+        raise ValueError("--adpcm-starve-approved-difference requires --profile adpcm-starve")
     c, expected = read_capture(c_directory, "c")
     rust, actual = read_capture(rust_directory, "rust")
     if c["mode"] != rust["mode"] or c["mode"] not in ("Wii", "GameCube"):
@@ -270,12 +332,28 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         if actual != expected:
             print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
                                   differential_pass=False, observed=stream), indent=2))
+    starve = None
+    if profile == "adpcm-starve":
+        starve = {"c": adpcm_starve_evidence(expected, c), "rust": adpcm_starve_evidence(actual, rust)}
+        if approved_starve_difference:
+            print(json.dumps(approved_adpcm_starve(expected, actual, starve, c["mode"], source_rate),
+                             indent=2))
+            return
+        if actual != expected:
+            print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                                  differential_pass=False, observed=starve), indent=2))
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))
                      if c_byte != rust_byte)
         raise ValueError(f"PCM differs at byte {index}: C={expected[index]:02x}, Rust={actual[index]:02x}")
     digest = hashlib.sha256(actual).hexdigest()
     landmarks = {}
+    if profile == "adpcm-starve":
+        output = dict(mode=c["mode"], source_rate=source_rate, profile=profile,
+                      differential_pass=True, matched_bytes=len(actual), oracle_frames=len(actual) // 4,
+                      oracle_max_error=0, pcm_sha256=digest, observed=starve)
+        print(json.dumps(output, indent=2))
+        return
     if profile == "adpcm-stream":
         # Each raw capture already passed its independent oracle above.
         output = dict(mode=c["mode"], source_rate=source_rate, profile=profile,
@@ -347,9 +425,11 @@ if __name__ == "__main__":
                         help="validate only the approved guarded ADPCM end fixture difference")
     parser.add_argument("--adpcm-stream-approved-difference", action="store_true",
                         help="validate only the approved guarded ADPCM stream fixture difference")
+    parser.add_argument("--adpcm-starve-approved-difference", action="store_true",
+                        help="validate only the approved guarded ADPCM starvation fixture difference")
     args = parser.parse_args()
     try:
         main(args.c, args.rust, args.profile, args.adpcm_end_approved_difference,
-             args.adpcm_stream_approved_difference)
+             args.adpcm_stream_approved_difference, args.adpcm_starve_approved_difference)
     except (KeyError, OSError, ValueError) as error:
         raise SystemExit(f"FAIL: {error}")

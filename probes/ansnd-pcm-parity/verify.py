@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10}
 
 
 def capture(args):
@@ -19,8 +19,9 @@ def capture(args):
     is_exit = args.profile == "loop-exit"
     is_adpcm_end = args.profile == "adpcm-end"
     is_adpcm_stream = args.profile == "adpcm-stream"
-    bank_count = 5 if is_exit else 4 if is_adpcm_end else 3
-    meta_words = 14 if is_exit else 12 if is_adpcm_end else 10 if is_adpcm_stream else 9
+    is_adpcm_starve = args.profile == "adpcm-starve"
+    bank_count = 5 if is_exit or is_adpcm_starve else 4 if is_adpcm_end else 3
+    meta_words = 17 if is_adpcm_starve else 14 if is_exit else 12 if is_adpcm_end else 10 if is_adpcm_stream else 9
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -131,7 +132,8 @@ DebugModeEnabled=True
         raise RuntimeError(f"guest source rate {source_rate} does not match {args.source_rate}")
     if profile_id != PROFILES[args.profile]:
         raise RuntimeError(f"guest profile id {profile_id} does not match {args.profile}")
-    pointers = [first, second, third, *(meta[11:12] if is_adpcm_end else meta[12:14])]
+    extra = meta[14:16] if is_adpcm_starve else meta[11:12] if is_adpcm_end else meta[12:14]
+    pointers = [first, second, third, *extra]
     if not (first != second and pointers == ([first, second] * 3)[:bank_count]
             and all(0x80000000 <= addr < 0x81800000 and addr % 32 == 0
                     for addr in (first, second))):
@@ -143,6 +145,8 @@ DebugModeEnabled=True
         raise RuntimeError(f"expected a nonzero first bank and {min_distinct} distinct banks")
     if (is_exit or is_adpcm_end) and any(banks[-1]):
         raise RuntimeError(f"{args.profile} terminal bank is not silent")
+    if is_adpcm_starve and any(any(bank) for bank in banks[-2:]):
+        raise RuntimeError("ADPCM starvation terminal two banks are not silent")
     receipt = dict(mode=args.mode, backend=args.backend, source_rate=source_rate,
                    profile=args.profile,
                    dsp="LLE interpreter",
@@ -166,6 +170,13 @@ DebugModeEnabled=True
         if meta[9] != 1:
             raise RuntimeError(f"expected exactly one offered ADPCM refill, saw {meta[9]}")
         receipt["refill_offers"] = meta[9]
+    if is_adpcm_starve:
+        pre, finished, late, post, offers = meta[9:14]
+        retained = meta[16]
+        if pre == 0 or (finished, late, post, offers) != (1, 1, 0, 0) or retained > bank_count - 2:
+            raise RuntimeError(f"wrong ADPCM starvation observations: {meta[9:14]!r}, retained={retained}")
+        receipt.update(pre_finish_invites=pre, finished_count=finished, late_available_flips=late,
+                       post_finish_invites=post, b_offers=offers, finished_retained=retained)
     (run / "banks.pcm").write_bytes(samples)
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))
