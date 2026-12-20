@@ -29,8 +29,9 @@ case "$profile" in
     loop-exit) profile_code=6 ;;
     adpcm) profile_code=7 ;;
     adpcm-end) profile_code=8 ;;
+    adpcm-stream) profile_code=9 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, or adpcm-end" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, or adpcm-stream" >&2
         exit 2
         ;;
 esac
@@ -41,6 +42,8 @@ if [ "$profile_code" -ne 0 ] && [ "$source_rate" != 48000 ]; then
         echo "The loop-exit profile requires a 48000 Hz source" >&2
     elif [ "$profile" = adpcm ]; then
         echo "The ADPCM profile requires a 48000 Hz source" >&2
+    elif [ "$profile" = adpcm-stream ]; then
+        echo "The ADPCM-stream profile requires a 48000 Hz source" >&2
     elif [ "$profile" = adpcm-end ]; then
         echo "The ADPCM-end profile requires a 48000 Hz source" >&2
     else

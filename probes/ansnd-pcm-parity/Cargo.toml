@@ -14,6 +14,7 @@ loop = []
 loop-exit = []
 adpcm = []
 adpcm-end = []
+adpcm-stream = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

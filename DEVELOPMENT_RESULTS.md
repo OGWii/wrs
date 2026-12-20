@@ -3050,3 +3050,15 @@ one completion, and presents the result only after retirement.
 The normal DOL and result screen are verified in private LLE.
 No physical Wii or GameCube ran; independent recovery for a later
 physical run must still be qualified.
+
+## 2026-12-20: ANSND ADPCM stream refill
+
+The [stream fixture](probes/ansnd-pcm-parity/README.md#adpcm-stream-refill-approved-boundary-difference)
+matched all 504 declared frames of chunk A against pinned C on
+Wii and GameCube Dolphin LLE. Both published exactly one refill,
+loaded the declared nonzero history, and produced the expected
+alternating samples from chunk B. Native C emitted one guard
+sample at the handoff before starting B. Rust starts B immediately
+after A's declared samples. This is an approved boundary difference;
+strict raw comparison still rejects it. Callback timing, empty
+refills and physical output remain open. No production code changed.

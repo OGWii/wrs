@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -30,6 +30,8 @@ ADPCM_END_LOGICAL_FRAMES = 504
 ADPCM_END_BANKS = 4
 ADPCM_END_GUARD = (7168, 14336)
 ADPCM_END_C_SHA256 = "819a5614ca338cfdf6baab2261fec7d3596b3b56952b55f50b9b03756a981c1c"
+ADPCM_STREAM_C_SHA256 = "a7c59d3dca6bfd9001bb87e81f0a5b0999ce1011b7ec1ad202a600e1d6a4f226"
+ADPCM_STREAM_RUST_SHA256 = "1c628313bc726323b9b8650e11d3a02b268474760da1dd0bf0bdd7ff9a7722c0"
 ADPCM_END_RUST_SHA256 = "8b3d90f23a1f32dc850e6d480c55f2c90191b7dda42f042a2754d30b155656f9"
 EXIT_SHA256 = "0f25947fbbd642b2a464892535d7912bf0fafb8808450b8cd277da07f243fefb"
 
@@ -82,6 +84,34 @@ def adpcm_levels(count=720):
         code = (5 * index + 3 * block + 1) % 16
         sample = (code - 16 if code >= 8 else code) << (4 + block % 4)
         yield sample // 4, sample // 2
+
+
+def adpcm_stream_evidence(data, receipt):
+    frames = tuple(struct.iter_unpack(">hh", data))
+    boundary = ADPCM_END_LOGICAL_FRAMES
+    backend = receipt["backend"]
+    for frame, pair in enumerate(adpcm_levels(boundary)):
+        if frames[frame] != pair:
+            raise ValueError(f"{backend}: independent ADPCM stream chunk A differs at frame "
+                             f"{frame}: {frames[frame]} != {pair}")
+    guard = frames[boundary] == ADPCM_END_GUARD
+    if guard and backend != "c":
+        raise ValueError("rust: decoded the ADPCM stream guard at frame 504")
+    onset = boundary + int(guard)
+    # Predictor 1 has taps (0, 2048), no residual. The older seeded
+    # history is output unchanged, then the two history words swap roles.
+    newer, older = 1024, -2048
+    for frame in range(onset, len(frames)):
+        pair = older // 4, older // 2
+        if frames[frame] != pair:
+            raise ValueError(f"{backend}: independent ADPCM stream chunk B differs at frame "
+                             f"{frame}: {frames[frame]} != {pair}")
+        newer, older = older, newer
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(),
+                logical_chunk_a_frames=boundary, first_chunk_b_frame=onset,
+                observed_guard_frame=[boundary, *frames[boundary]] if guard else None,
+                chunk_b_frames=len(frames) - onset, refill_offers=receipt["refill_offers"],
+                boundary_right_left=[[i, *frames[i]] for i in range(boundary - 1, onset + 3)])
 
 
 def adpcm_end_evidence(data, receipt):
@@ -150,6 +180,10 @@ def read_capture(directory, backend):
         finished = receipt.get("finished_count"), receipt.get("finished_retained")
         if any(type(value) is not int for value in finished) or finished[0] != 1 or not 0 <= finished[1] <= count:
             raise ValueError(f"{backend}: invalid ADPCM completion metadata {finished!r}")
+    if profile == "adpcm-stream":
+        offered = receipt.get("refill_offers")
+        if type(offered) is not int or offered != 1:
+            raise ValueError(f"{backend}: expected exactly one offered ADPCM stream refill")
     leading = receipt.get("leading_silent_callbacks")
     if type(leading) is not int or leading < 0:
         raise ValueError(f"{backend}: invalid leading silence count {leading!r}")
@@ -179,9 +213,31 @@ def approved_adpcm_end(expected, actual, observed, mode, source_rate):
                 callback_timing_parity_qualified=False, observed=observed)
 
 
-def main(c_directory, rust_directory, profile="single", approved_difference=False):
+def approved_adpcm_stream(expected, actual, observed, mode, source_rate):
+    boundary = ADPCM_END_LOGICAL_FRAMES
+    native, rust = observed["c"], observed["rust"]
+    if (expected[:4 * boundary] != actual[:4 * boundary]
+            or native["observed_guard_frame"] != [boundary, *ADPCM_END_GUARD]
+            or rust["observed_guard_frame"] is not None
+            or (native["first_chunk_b_frame"], rust["first_chunk_b_frame"]) !=
+               (boundary + 1, boundary)):
+        raise ValueError("unexpected PCM outside the approved ADPCM stream boundary difference")
+    if (native["pcm_sha256"], rust["pcm_sha256"]) != (ADPCM_STREAM_C_SHA256, ADPCM_STREAM_RUST_SHA256):
+        raise ValueError("ADPCM stream hashes do not match the approved fixture")
+    return dict(mode=mode, profile="adpcm-stream", source_rate=source_rate,
+                differential_pass=False, approved_difference_pass=True,
+                approved_difference="rust_refills_at_declared_adpcm_decoded_length",
+                compared_bytes=len(actual), logical_chunk_a_matched_bytes=4 * boundary,
+                oracle_capture_frames_per_backend=len(actual) // 4,
+                callback_timing_parity_qualified=False, observed=observed)
+
+
+def main(c_directory, rust_directory, profile="single", approved_difference=False,
+         approved_stream_difference=False):
     if approved_difference and profile != "adpcm-end":
         raise ValueError("--adpcm-end-approved-difference requires --profile adpcm-end")
+    if approved_stream_difference and profile != "adpcm-stream":
+        raise ValueError("--adpcm-stream-approved-difference requires --profile adpcm-stream")
     c, expected = read_capture(c_directory, "c")
     rust, actual = read_capture(rust_directory, "rust")
     if c["mode"] != rust["mode"] or c["mode"] not in ("Wii", "GameCube"):
@@ -204,12 +260,29 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
                                   differential_pass=False, observed=end), indent=2))
             if actual == expected:
                 raise ValueError("both ADPCM captures emitted samples past the logical end")
+    stream = None
+    if profile == "adpcm-stream":
+        stream = {"c": adpcm_stream_evidence(expected, c), "rust": adpcm_stream_evidence(actual, rust)}
+        if approved_stream_difference:
+            print(json.dumps(approved_adpcm_stream(expected, actual, stream, c["mode"], source_rate),
+                             indent=2))
+            return
+        if actual != expected:
+            print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                                  differential_pass=False, observed=stream), indent=2))
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))
                      if c_byte != rust_byte)
         raise ValueError(f"PCM differs at byte {index}: C={expected[index]:02x}, Rust={actual[index]:02x}")
     digest = hashlib.sha256(actual).hexdigest()
     landmarks = {}
+    if profile == "adpcm-stream":
+        # Each raw capture already passed its independent oracle above.
+        output = dict(mode=c["mode"], source_rate=source_rate, profile=profile,
+                      differential_pass=True, matched_bytes=len(actual), oracle_frames=len(actual) // 4,
+                      oracle_max_error=0, pcm_sha256=digest, observed=stream)
+        print(json.dumps(output, indent=2))
+        return
     if profile == "clip":
         # Full gain is Q15 0x7fff. The DSP stores the signed high word
         # after each mix, so ±4096 contributes +4095 or -4096 per voice.
@@ -272,8 +345,11 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=PROFILES, default="single")
     parser.add_argument("--adpcm-end-approved-difference", action="store_true",
                         help="validate only the approved guarded ADPCM end fixture difference")
+    parser.add_argument("--adpcm-stream-approved-difference", action="store_true",
+                        help="validate only the approved guarded ADPCM stream fixture difference")
     args = parser.parse_args()
     try:
-        main(args.c, args.rust, args.profile, args.adpcm_end_approved_difference)
+        main(args.c, args.rust, args.profile, args.adpcm_end_approved_difference,
+             args.adpcm_stream_approved_difference)
     except (KeyError, OSError, ValueError) as error:
         raise SystemExit(f"FAIL: {error}")

@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9}
 
 
 def capture(args):
@@ -18,8 +18,9 @@ def capture(args):
         raise ValueError(f"{args.profile} profile requires a 48000 Hz source")
     is_exit = args.profile == "loop-exit"
     is_adpcm_end = args.profile == "adpcm-end"
+    is_adpcm_stream = args.profile == "adpcm-stream"
     bank_count = 5 if is_exit else 4 if is_adpcm_end else 3
-    meta_words = 14 if is_exit else 12 if is_adpcm_end else 9
+    meta_words = 14 if is_exit else 12 if is_adpcm_end else 10 if is_adpcm_stream else 9
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -161,6 +162,10 @@ DebugModeEnabled=True
         if finished_count != 1 or finished_retained > bank_count:
             raise RuntimeError(f"invalid ADPCM completion metadata: {meta[9:11]!r}")
         receipt.update(finished_count=finished_count, finished_retained=finished_retained)
+    if is_adpcm_stream:
+        if meta[9] != 1:
+            raise RuntimeError(f"expected exactly one offered ADPCM refill, saw {meta[9]}")
+        receipt["refill_offers"] = meta[9]
     (run / "banks.pcm").write_bytes(samples)
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

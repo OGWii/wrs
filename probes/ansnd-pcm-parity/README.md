@@ -277,6 +277,40 @@ from the mapped guard header, even though it renders no guard
 sample. The test owns and maps all guard bytes. General caller
 backing validation and physical hardware behavior remain open.
 
+## ADPCM stream refill: approved boundary difference
+
+The `adpcm-stream` profile plays a 504-frame chunk A and offers
+one 560-frame chunk B. Both are independently backed and guarded
+before playback. They use mono DSP ADPCM at 48 kHz, unity pitch and
+left/right gains 0.5/0.25. A uses the decoded ADPCM waveform above.
+B uses predictor 1, taps (0, 2048), zero codes, and declared
+most-recent/previous samples (+1024, −2048). Its signed DMA
+right/left samples alternate (−512, −1024) and (256, 512).
+This verifies both history words rather than merely observing
+that the refill emits sound.
+
+Wii and GameCube Dolphin LLE matched every declared frame of A.
+Both drivers published one refill with the same predictor/scale
+and histories. The native driver programs an inclusive end at
+the first sample past the declared count; Rust programs the
+last declared sample. C emits a guard sample (7168, 14336) at raw
+frame 504 and starts B at frame 505. Rust starts B at frame 504.
+Both produce the independently predicted B sequence at their
+observed positions, with no silence or duplicate frame in that
+window. The 720 captured frames stop before B's end.
+
+| Driver | First B frame | Complete 2,880-byte PCM SHA-256 |
+| --- | ---: | --- |
+| Pinned C | 505 | `a7c59d3dca6bfd9001bb87e81f0a5b0999ce1011b7ec1ad202a600e1d6a4f226` |
+| Rust | 504 | `1c628313bc726323b9b8650e11d3a02b268474760da1dd0bf0bdd7ff9a7722c0` |
+
+The approved difference is to switch to B without decoding A's
+guard. The ordinary comparator still rejects the raw mismatch.
+Use `--adpcm-stream-approved-difference` only for this profile
+to verify both complete distinct captures without shifting them.
+Callback timing, exhausted refills, B's natural end and physical
+output remain open.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -305,7 +339,7 @@ Pass the optional rate `24000` for the half-rate fixture, or
 scratch parent for each rate and profile. Use
 `48000 gains` for unequal gains, `48000 loop` for looping, or
 `48000 loop-exit` to stop looping. Use `48000 adpcm` for ADPCM, or `48000 adpcm-end` for natural
-completion.
+completion, or `48000 adpcm-stream` for stream refill.
 
 ## Reproduce the Rust fixtures
 
@@ -323,7 +357,8 @@ Use `--probe-features half-rate` for 24 kHz input or
 `--probe-features gains` for unequal gains, `--probe-features loop`
 for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm` for ADPCM, or
-`--probe-features adpcm-end` for natural completion.
+`--probe-features adpcm-end` for natural completion, or
+`--probe-features adpcm-stream` for stream refill.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -339,7 +374,8 @@ Pass `--source-rate 24000` for the half-rate run or
 `--profile order-b` for the three-voice runs, or `--profile gains`
 for unequal gains. For looping, use `--profile loop`; to stop
 looping, use `--profile loop-exit`. Use `--profile adpcm`
-for ADPCM, or `--profile adpcm-end` for natural completion. Use
+for ADPCM, `--profile adpcm-end` for natural completion, or
+`--profile adpcm-stream` for stream refill. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

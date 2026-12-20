@@ -65,6 +65,24 @@
     )
 ))]
 compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
+    feature = "adpcm-stream",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+
+#[cfg(feature = "adpcm-stream")]
+use ansnd::dsp::{Chunk, Stream};
 
 use ansnd::dsp::runtime::{self, Fault};
 use ansnd::dsp::{Adpcm, History, Location, ParameterBlock};
@@ -79,8 +97,9 @@ static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
 const FRAMES: usize = 1536;
 const ADPCM_END: bool = cfg!(feature = "adpcm-end");
-const ADPCM: bool = cfg!(feature = "adpcm") || ADPCM_END;
-const ADPCM_BLOCKS: usize = if ADPCM_END { 36 } else { 96 };
+const ADPCM_STREAM: bool = cfg!(feature = "adpcm-stream");
+const ADPCM: bool = cfg!(feature = "adpcm") || ADPCM_END || ADPCM_STREAM;
+const ADPCM_BLOCKS: usize = if ADPCM_END || ADPCM_STREAM { 36 } else { 96 };
 const ADPCM_STORED_BLOCKS: usize = ADPCM_BLOCKS + 4;
 const ADPCM_INITIAL_SCALE: u16 = 0x04;
 const BANK_SIZE: usize = 960;
@@ -96,9 +115,12 @@ const META_WORDS: usize = if LOOP_EXIT {
     14
 } else if ADPCM_END {
     12
+} else if ADPCM_STREAM {
+    10
 } else {
     9
 };
+#[cfg(not(feature = "adpcm-stream"))]
 const LOGICAL_FRAMES: u32 = if ADPCM {
     (ADPCM_BLOCKS * 14) as u32
 } else if LOOP_EXIT {
@@ -112,9 +134,13 @@ const ORDER_B: bool = cfg!(feature = "order-b");
 const ORDER: bool = ORDER_A || ORDER_B;
 const GAINS: bool = cfg!(feature = "gains");
 const LOOP: bool = cfg!(feature = "loop");
+#[cfg(not(feature = "adpcm-stream"))]
 const LOOP_START_FRAME: u32 = 17;
+#[cfg(not(feature = "adpcm-stream"))]
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if ADPCM_END {
+const PROFILE: u32 = if ADPCM_STREAM {
+    9
+} else if ADPCM_END {
     8
 } else if ADPCM {
     7
@@ -133,6 +159,7 @@ const PROFILE: u32 = if ADPCM_END {
 } else {
     0
 };
+#[cfg(not(feature = "adpcm-stream"))]
 const VOICE_COUNT: usize = if ORDER {
     3
 } else if CLIP || GAINS {
@@ -140,6 +167,7 @@ const VOICE_COUNT: usize = if ORDER {
 } else {
     1
 };
+#[cfg(not(feature = "adpcm-stream"))]
 const NEGATIVE_SLOT: usize = if ORDER_A {
     2
 } else if ORDER_B {
@@ -149,7 +177,7 @@ const NEGATIVE_SLOT: usize = if ORDER_A {
 };
 const INPUT_COUNT: usize = if ORDER || GAINS { 2 } else { 1 };
 const INPUT_BYTES: usize = if ADPCM {
-    ADPCM_STORED_BLOCKS * 8
+    ADPCM_STORED_BLOCKS * 8 + if ADPCM_STREAM { 352 } else { 0 }
 } else {
     FRAMES * 2
 };
@@ -181,7 +209,7 @@ const fn make_input(variant: usize) -> AlignedInput {
         let mut block = 0;
         while block < ADPCM_STORED_BLOCKS {
             let base = block * 8;
-            if ADPCM_END && block >= ADPCM_BLOCKS {
+            if (ADPCM_END || ADPCM_STREAM) && block >= ADPCM_BLOCKS {
                 input[base] = 0x0c;
                 let mut byte = 1;
                 while byte < 8 {
@@ -200,6 +228,23 @@ const fn make_input(variant: usize) -> AlignedInput {
                 sample += 1;
             }
             block += 1;
+        }
+        if ADPCM_STREAM {
+            let mut block = 0;
+            while block < 44 {
+                let base = 320 + block * 8;
+                if block < 40 {
+                    input[base] = 0x14;
+                } else {
+                    input[base] = 0x0c;
+                    let mut byte = 1;
+                    while byte < 8 {
+                        input[base + byte] = 0x78;
+                        byte += 1;
+                    }
+                }
+                block += 1;
+            }
         }
         return AlignedInput(input);
     }
@@ -234,8 +279,15 @@ const fn make_inputs() -> [AlignedInput; INPUT_COUNT] {
 static INPUTS: [AlignedInput; INPUT_COUNT] = make_inputs();
 
 struct Engine {
+    #[cfg(feature = "adpcm-stream")]
+    stream: Stream<'static>,
+    #[cfg(feature = "adpcm-stream")]
+    next: Option<Chunk<'static>>,
     voices: Voices<'static>,
+    #[cfg(not(feature = "adpcm-stream"))]
     images: [(usize, Option<ParameterBlock>); VOICE_COUNT],
+    #[cfg(feature = "adpcm-stream")]
+    installed: bool,
 }
 
 struct EngineSlot(UnsafeCell<Option<Engine>>);
@@ -266,6 +318,72 @@ static FINISHED_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 #[cfg(feature = "loop-exit")]
 static TRIGGER_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 
+#[cfg(feature = "adpcm-stream")]
+static OFFERED: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "adpcm-stream")]
+fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
+    let mut voices = Voices::new(OUTPUT);
+    let id = voices.allocate()?;
+    if id != 0 {
+        return Err(Error::InvalidId);
+    }
+    voices.configure(
+        id,
+        Config {
+            samples: Samples::new(&INPUTS[0].0[..320], Format::Adpcm, 504)?,
+            start: 0,
+            loop_region: None,
+            rate: INPUT_RATE,
+            pitch: 1.0,
+            volume: [0.5, 0.25],
+        },
+    )?;
+    voices.start(id, false)?;
+    let mut coefficients = [0; 16];
+    coefficients[3] = 2048;
+    let stream = voices.stream(
+        id,
+        locations[0],
+        Some(&Adpcm {
+            coefficients,
+            initial: History {
+                predictor_scale: 4,
+                previous: [0; 2],
+            },
+            loop_history: None,
+            gain: 0,
+        }),
+    )?;
+    let add = |address: u32| address.checked_add(320).ok_or(Error::InvalidBuffer);
+    let location = match locations[0] {
+        Location::Wii(address) => Location::Wii(add(address)?),
+        Location::GameCube {
+            address,
+            base,
+            limit,
+        } => Location::GameCube {
+            address: add(address)?,
+            base,
+            limit,
+        },
+    };
+    Ok(Engine {
+        voices,
+        stream,
+        installed: false,
+        next: Some(Chunk {
+            samples: Samples::new(&INPUTS[0].0[320..], Format::Adpcm, 560)?,
+            location,
+            history: Some(History {
+                predictor_scale: 0x14,
+                previous: [1024, -2048],
+            }),
+        }),
+    })
+}
+
+#[cfg(not(feature = "adpcm-stream"))]
 fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
     let mut voices = Voices::new(OUTPUT);
     let mut images = [const { (0, None) }; VOICE_COUNT];
@@ -332,6 +450,14 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
         CALLBACK_FAILED.store(true, Ordering::Release);
         return;
     };
+    #[cfg(feature = "adpcm-stream")]
+    {
+        // Install once, then let production service the same released slot.
+        if service_stream(engine, &mut blocks[0]).is_err() {
+            CALLBACK_FAILED.store(true, Ordering::Release);
+        }
+    }
+    #[cfg(not(feature = "adpcm-stream"))]
     for (id, initial_image) in &mut engine.images {
         let block = &mut blocks[*id];
         if let Some(initial) = initial_image.take() {
@@ -388,12 +514,34 @@ fn queue_loop_exit(voices: &mut Voices<'_>, id: usize, block: &ParameterBlock) -
     true
 }
 
+#[cfg(feature = "adpcm-stream")]
+fn service_stream(engine: &mut Engine, block: &mut ParameterBlock) -> Result<(), Error> {
+    if !engine.installed {
+        engine.stream.install(block)?;
+        engine.installed = true;
+    }
+    let mut offered = false;
+    engine
+        .stream
+        .prepare_released(&mut engine.voices, block, || {
+            let chunk = engine.next.take();
+            offered = chunk.is_some();
+            chunk
+        })?;
+    if offered {
+        OFFERED.fetch_add(1, Ordering::Release);
+    }
+    Ok(())
+}
+
 fn capture_complete() -> bool {
     let complete = COUNT.load(Ordering::Acquire) == CAPTURED_BANKS as u32;
     #[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
     let complete = complete && FINISHED_COUNT.load(Ordering::Acquire) == 1;
     #[cfg(feature = "loop-exit")]
     let complete = complete && COMMAND_COUNT.load(Ordering::Acquire) == 1;
+    #[cfg(feature = "adpcm-stream")]
+    let complete = complete && OFFERED.load(Ordering::Acquire) == 1;
     complete
 }
 
@@ -529,6 +677,8 @@ fn finish(status: u32) -> ! {
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
         PROFILE,
+        #[cfg(feature = "adpcm-stream")]
+        OFFERED.load(Ordering::Relaxed),
         #[cfg(feature = "loop-exit")]
         COMMAND_COUNT.load(Ordering::Relaxed),
         #[cfg(feature = "loop-exit")]
