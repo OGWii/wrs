@@ -255,6 +255,32 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "pcm-stereo8",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-half-rate",
+        feature = "adpcm-half-rate-end",
+        feature = "pcm-32k",
+        feature = "pcm-96k",
+        feature = "pcm-stereo",
+        feature = "pcm-mono8"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -373,7 +399,10 @@ const PCM_32K: bool = cfg!(feature = "pcm-32k");
 const PCM_96K: bool = cfg!(feature = "pcm-96k");
 const PCM_STEREO: bool = cfg!(feature = "pcm-stereo");
 const PCM_MONO8: bool = cfg!(feature = "pcm-mono8");
-const PROFILE: u32 = if PCM_MONO8 {
+const PCM_STEREO8: bool = cfg!(feature = "pcm-stereo8");
+const PROFILE: u32 = if PCM_STEREO8 {
+    20
+} else if PCM_MONO8 {
     19
 } else if PCM_STEREO {
     18
@@ -582,6 +611,13 @@ const fn make_input(variant: usize) -> AlignedInput {
     let mut index = 0;
     while index < FRAMES {
         let plateau = index / 120;
+        if PCM_STEREO8 {
+            // Signed interleaved byte pairs: left then right.
+            input[2 * index] = [-100i8, 0, 60, -32, 0, 100][plateau % 6] as u8;
+            input[2 * index + 1] = [0i8, 75, -45, 0, -112, -1][plateau % 6] as u8;
+            index += 1;
+            continue;
+        }
         if PCM_MONO8 {
             input[index] = [-100i8, 70, -31, 19, 100, -80][plateau % 6] as u8;
             index += 1;
@@ -773,6 +809,8 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         };
         let format = if ADPCM {
             Format::Adpcm
+        } else if PCM_STEREO8 {
+            Format::Stereo8
         } else if PCM_MONO8 {
             Format::Mono8
         } else if PCM_STEREO {

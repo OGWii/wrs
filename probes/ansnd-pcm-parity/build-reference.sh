@@ -40,8 +40,9 @@ case "$profile" in
     pcm-96k) profile_code=17 ;;
     pcm-stereo) profile_code=18 ;;
     pcm-mono8) profile_code=19 ;;
+    pcm-stereo8) profile_code=20 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, adpcm-loop-exit, adpcm-half-rate, adpcm-half-rate-end, pcm-32k, pcm-96k, pcm-stereo, or pcm-mono8" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, adpcm-loop-exit, adpcm-half-rate, adpcm-half-rate-end, pcm-32k, pcm-96k, pcm-stereo, pcm-mono8, or pcm-stereo8" >&2
         exit 2
         ;;
 esac

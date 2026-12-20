@@ -686,3 +686,21 @@ with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to
 `compare.py` (not to the capture verifier).
 The unity runs must also match the retained unity SHA-256.
+
+## Signed 8-bit stereo PCM
+
+The `pcm-stereo8` profile exercises a single signed, interleaved
+left/right 8-bit voice at 48 kHz. Each source channel varies
+independently; the mix gains are 0.5 left and 0.25 right.
+Build the native fixture with `48000 pcm-stereo8`, select
+`--probe-features pcm-stereo8` for Rust, and use
+`--profile pcm-stereo8` for capture and comparison.
+
+All 720 right/left output frames match pinned C in both Wii and
+GameCube Dolphin LLE. Six independent level checks matched exactly,
+including four silent-channel checks and the right channel's final
+signed -1 input, which produced -64. The complete PCM SHA-256 is
+`69596d8f8844f1c88b417cd50a2da0f709309e8ef752add29c0cef5c4ef270bb`.
+The DSP trace confirms 480, 960, and 1440 byte-addressed channel
+samples through the three captured banks. This is not a timing,
+termination, or physical hardware test.

@@ -25,6 +25,7 @@ pcm-32k = []
 pcm-96k = []
 pcm-stereo = []
 pcm-mono8 = []
+pcm-stereo8 = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

@@ -3172,3 +3172,12 @@ GameCube Dolphin LLE. The DSP trace confirmed byte-addressed
 reads and signed expansion of the input, and all six gain
 checks matched exactly. No exception was needed. No production
 implementation changed and no physical hardware ran.
+
+## 2026-12-20: ANSND signed 8-bit stereo PCM
+
+The [stereo8 fixture](probes/ansnd-pcm-parity/README.md#signed-8-bit-stereo-pcm)
+matched pinned C across all 720 stereo output frames on Wii and
+GameCube Dolphin LLE. The trace verified interleaved signed byte
+decoding and separate channel gains. All six checks were exact,
+including four silent-channel checks. No production code changed
+and no physical hardware ran.

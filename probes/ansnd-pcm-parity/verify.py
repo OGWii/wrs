@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19, "pcm-stereo8": 20}
 
 
 def capture(args):
@@ -161,6 +161,8 @@ DebugModeEnabled=True
         raise RuntimeError("PCM stereo requires three active banks")
     if args.profile == "pcm-mono8" and any(not any(bank) for bank in banks):
         raise RuntimeError("PCM mono8 requires three active banks")
+    if args.profile == "pcm-stereo8" and any(not any(bank) for bank in banks):
+        raise RuntimeError("PCM stereo8 requires three active banks")
     if (is_exit or is_adpcm_end) and any(banks[-1]):
         raise RuntimeError(f"{args.profile} terminal bank is not silent")
     if is_adpcm_restart and any(banks[-1]):
