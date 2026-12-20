@@ -15,16 +15,19 @@
 #ifndef ANSND_TEST_SOURCE_RATE
 #define ANSND_TEST_SOURCE_RATE 48000
 #endif
-#if ANSND_TEST_SOURCE_RATE != 24000 && ANSND_TEST_SOURCE_RATE != 48000
-#error "ANSND_TEST_SOURCE_RATE must be 24000 or 48000"
+#if ANSND_TEST_SOURCE_RATE != 24000 && ANSND_TEST_SOURCE_RATE != 32000 && ANSND_TEST_SOURCE_RATE != 48000
+#error "ANSND_TEST_SOURCE_RATE must be 24000, 32000, or 48000"
 #endif
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 15
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), or 15 (adpcm-half-rate-end)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 16
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), or 16 (pcm-32k)"
 #endif
-#if ANSND_TEST_PROFILE >= 14 && ANSND_TEST_SOURCE_RATE != 24000
+#if (ANSND_TEST_PROFILE == 16) != (ANSND_TEST_SOURCE_RATE == 32000)
+#error "The 32000 Hz source is required and only supported by pcm-32k"
+#endif
+#if ANSND_TEST_PROFILE >= 14 && ANSND_TEST_PROFILE <= 15 && ANSND_TEST_SOURCE_RATE != 24000
 #error "The ADPCM-half-rate profile requires a 24000 Hz source"
 #endif
 #if ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 14 && ANSND_TEST_SOURCE_RATE != 48000
@@ -126,7 +129,7 @@ enum {
 
 _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
 _Alignas(32) volatile uint32_t PCM_META[META_WORDS];
-#if ANSND_TEST_PROFILE >= 7
+#if ANSND_TEST_PROFILE >= 7 && ANSND_TEST_PROFILE <= 15
 static _Alignas(32) uint8_t samples[ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS + ADPCM_DMA_PAD_BLOCKS][ADPCM_BLOCK_BYTES];
 #else
 static _Alignas(32) int16_t samples[SAMPLE_VARIANTS][FRAME_COUNT];
@@ -315,7 +318,7 @@ static void capture(void *buffer, u32 length, void *context)
     PCM_META[META_CAPTURED] = count + 1;
 }
 
-#if ANSND_TEST_PROFILE < 9
+#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE == 16
 static int start_voices(const s32 voices[VOICE_COUNT])
 {
 #if ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 5
@@ -348,7 +351,7 @@ int main(void)
     VIDEO_Flush();
     VIDEO_WaitVSync();
 
-#if ANSND_TEST_PROFILE >= 7
+#if ANSND_TEST_PROFILE >= 7 && ANSND_TEST_PROFILE <= 15
     for (unsigned int b = 0; b < ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS + ADPCM_DMA_PAD_BLOCKS; ++b) {
 #if ANSND_TEST_PROFILE == 15
         static const uint8_t plateaus[] = {0x66, 0xbb, 0x33};
@@ -397,7 +400,7 @@ int main(void)
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
 #if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
         samples[0][i] = (int16_t)(16 * ((int)i - 300));
-#elif ANSND_TEST_PROFILE != 0
+#elif ANSND_TEST_PROFILE != 0 && ANSND_TEST_PROFILE != 16
         static const int16_t plateaus[] = {30000, -30000, 4096, -4096, 24000, -24000};
         samples[0][i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
 #if ANSND_TEST_PROFILE == 4
@@ -454,7 +457,7 @@ int main(void)
         finish(failure(4, rc));
     }
 
-#if ANSND_TEST_PROFILE >= 7
+#if ANSND_TEST_PROFILE >= 7 && ANSND_TEST_PROFILE <= 15
     const ansnd_adpcm_voice_config_t config = {
         .samplerate = ANSND_TEST_SOURCE_RATE,
         .pitch = 1.0f,
@@ -505,7 +508,7 @@ int main(void)
     };
 #endif
     u64 start = gettime();
-#if ANSND_TEST_PROFILE >= 9
+#if ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 15
     // Let the DSP task finish asynchronous initialization before configuring
     // the stream. The first postmix is silent because no voice is allocated.
     while (PCM_META[META_LEADING_ZERO] == 0) {
@@ -528,7 +531,7 @@ int main(void)
         if (ANSND_TEST_PROFILE >= ORDER_A && voices[i] != (s32)i) {
             finish(failure(5, voices[i]));
         }
-#if ANSND_TEST_PROFILE >= 9
+#if ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 15
         // The DSP request can mark an UPDATED slot INITIALIZED even before
         // it is running. Publish configured + running as one IRQ transaction.
         u32 irq = IRQ_Disable();
@@ -540,7 +543,7 @@ int main(void)
             finish(failure(8, start_rc));
         }
         rc = configure_rc;
-#elif ANSND_TEST_PROFILE >= 7
+#elif ANSND_TEST_PROFILE >= 7 && ANSND_TEST_PROFILE <= 15
         rc = ansnd_configure_adpcm_voice((u32)voices[i], &config);
 #else
         bool use_second_waveform = (ANSND_TEST_PROFILE == ORDER_A && voices[i] == 2) ||
@@ -558,7 +561,7 @@ int main(void)
         }
     }
 
-#if ANSND_TEST_PROFILE < 9
+#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE == 16
     start = gettime();
     do {
         rc = start_voices(voices);

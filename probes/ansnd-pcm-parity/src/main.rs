@@ -161,6 +161,28 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "pcm-32k",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-half-rate",
+        feature = "adpcm-half-rate-end"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -275,7 +297,10 @@ const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if ADPCM_HALF_RATE_END {
+const PCM_32K: bool = cfg!(feature = "pcm-32k");
+const PROFILE: u32 = if PCM_32K {
+    16
+} else if ADPCM_HALF_RATE_END {
     15
 } else if ADPCM_HALF_RATE {
     14
@@ -339,7 +364,9 @@ const INPUT_BYTES: usize = if ADPCM {
 };
 const CLIP_PLATEAUS: [i16; 6] = [30_000, -30_000, 4096, -4096, 24_000, -24_000];
 const GAINS_OTHER_PLATEAUS: [i16; 6] = [28_000, -28_000, -2048, 2048, 15_000, -15_000];
-const INPUT_RATE: u32 = if cfg!(feature = "half-rate") || ADPCM_HALF_RATE {
+const INPUT_RATE: u32 = if PCM_32K {
+    32_000
+} else if cfg!(feature = "half-rate") || ADPCM_HALF_RATE {
     24_000
 } else {
     48_000

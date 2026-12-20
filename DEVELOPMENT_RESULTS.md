@@ -3134,3 +3134,12 @@ count overrun; strict raw comparison remains a mismatch.
 The check retains both complete captures and records the raw
 callback ordinals separately. No production code changed or
 physical hardware ran.
+
+## 2026-12-20: ANSND 32 kHz PCM resampling
+
+The [32 kHz PCM fixture](probes/ansnd-pcm-parity/README.md#32-khz-pcm-input)
+matched all 720 stereo frames against pinned C on each of Wii
+and GameCube Dolphin LLE. All four independent signed gain
+checks matched exactly. No exception was needed. This does
+not cover natural termination or callback timing. No
+production implementation changed or physical hardware ran.

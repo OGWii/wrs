@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -337,17 +337,22 @@ def read_capture(directory, backend):
     if receipt["backend"] != backend or receipt["dsp"] != "LLE interpreter":
         raise ValueError(f"{backend}: wrong capture backend or DSP mode")
     rate = receipt.get("source_rate")
-    if type(rate) is not int or rate not in (24000, 48000):
+    if type(rate) is not int or rate not in (24000, 32000, 48000):
         raise ValueError(f"{backend}: missing or unsupported source rate {rate!r}")
     profile = receipt.get("profile")
-    expected_rate = 24000 if profile in ("adpcm-half-rate", "adpcm-half-rate-end") else 48000
-    if profile not in PROFILES or (profile != "single" and rate != expected_rate):
+    valid_rates = ((24000, 48000) if profile == "single" else (32000,) if profile == "pcm-32k"
+                   else (24000,) if profile in ("adpcm-half-rate", "adpcm-half-rate-end") else (48000,))
+    if profile not in PROFILES or rate not in valid_rates:
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
     count = (EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile in ("adpcm-end", "adpcm-half-rate-end")
              else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else
              ADPCM_RESTART_BANKS if profile == "adpcm-restart" else 3)
     if len(data) != count * 960:
         raise ValueError(f"{backend}: wrong capture bank count")
+    if profile == "pcm-32k":
+        banks = [data[i:i+960] for i in range(0, len(data), 960)]
+        if len(set(banks)) != 3 or any(not any(bank) for bank in banks):
+            raise ValueError(f"{backend}: PCM 32 kHz requires three distinct active banks")
     if profile in ("loop-exit", "adpcm-loop-exit"):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
@@ -699,6 +704,15 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         positions = (112, 336, 560)
         checks = ((frame, (code * 64, code * 128), 16)
                   for frame, code in zip(positions, (6, -5, 3)))
+        landmarks = dict(differential_pass=True,
+                         settled_right_left=[[frame, *struct.unpack_from(">hh", actual, 4 * frame)]
+                                             for frame in positions])
+    elif profile == "pcm-32k":
+        # An input plateau of 120 frames spans about 180 output
+        # frames at the 2/3 input step; all probes are well clear of
+        # sinc transitions on either console. Whole bytes already matched.
+        positions = (90, 270, 450, 630)
+        checks = ((frame, pair, 16) for frame, pair in zip(positions, ORACLE[:4]))
         landmarks = dict(differential_pass=True,
                          settled_right_left=[[frame, *struct.unpack_from(">hh", actual, 4 * frame)]
                                              for frame in positions])

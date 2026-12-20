@@ -21,6 +21,7 @@ adpcm-loop = []
 adpcm-loop-exit = []
 adpcm-half-rate = []
 adpcm-half-rate-end = []
+pcm-32k = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }
