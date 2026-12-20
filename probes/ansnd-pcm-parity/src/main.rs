@@ -308,6 +308,34 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "pcm-delay-long",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-half-rate",
+        feature = "adpcm-half-rate-end",
+        feature = "pcm-32k",
+        feature = "pcm-96k",
+        feature = "pcm-stereo",
+        feature = "pcm-mono8",
+        feature = "pcm-stereo8",
+        feature = "pcm-delay"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -386,7 +414,7 @@ const CAPTURED_BANKS: usize = if RESTART {
     10
 } else if LOOP_EXIT || ADPCM_LOOP_EXIT || STARVE {
     5
-} else if ADPCM_END {
+} else if ADPCM_END || PCM_DELAY_LONG {
     4
 } else {
     3
@@ -399,6 +427,8 @@ const META_WORDS: usize = if RESTART {
     14
 } else if ADPCM_END {
     12
+} else if PCM_DELAY_LONG {
+    11
 } else if ADPCM_STREAM || ADPCM_LOOP || PCM_DELAY {
     10
 } else {
@@ -427,10 +457,13 @@ const PCM_96K: bool = cfg!(feature = "pcm-96k");
 const PCM_STEREO: bool = cfg!(feature = "pcm-stereo");
 const PCM_MONO8: bool = cfg!(feature = "pcm-mono8");
 const PCM_STEREO8: bool = cfg!(feature = "pcm-stereo8");
-const PCM_DELAY: bool = cfg!(feature = "pcm-delay");
+const PCM_DELAY_LONG: bool = cfg!(feature = "pcm-delay-long");
+const PCM_DELAY: bool = cfg!(feature = "pcm-delay") || PCM_DELAY_LONG;
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
-const DELAY_US: u32 = 2500;
-const PROFILE: u32 = if PCM_DELAY {
+const DELAY_US: u32 = if PCM_DELAY_LONG { 12_500 } else { 2500 };
+const PROFILE: u32 = if PCM_DELAY_LONG {
+    22
+} else if PCM_DELAY {
     21
 } else if PCM_STEREO8 {
     20
@@ -1292,8 +1325,10 @@ fn finish(status: u32) -> ! {
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
         PROFILE,
-        #[cfg(feature = "pcm-delay")]
+        #[cfg(any(feature = "pcm-delay", feature = "pcm-delay-long"))]
         DELAY_US,
+        #[cfg(feature = "pcm-delay-long")]
+        POINTERS[3].load(Ordering::Relaxed),
         #[cfg(feature = "adpcm-loop")]
         FINISHED_COUNT.load(Ordering::Relaxed),
         #[cfg(feature = "adpcm-restart")]

@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19, "pcm-stereo8": 20, "pcm-delay": 21}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19, "pcm-stereo8": 20, "pcm-delay": 21, "pcm-delay-long": 22}
 
 
 def capture(args):
@@ -27,9 +27,10 @@ def capture(args):
     is_adpcm_starve = args.profile == "adpcm-starve"
     is_adpcm_restart = args.profile == "adpcm-restart"
     is_adpcm_loop = args.profile == "adpcm-loop"
-    bank_count = 10 if is_adpcm_restart else 5 if is_exit or is_adpcm_starve else 4 if is_adpcm_end else 3
+    is_long_delay = args.profile == "pcm-delay-long"
+    bank_count = 10 if is_adpcm_restart else 5 if is_exit or is_adpcm_starve else 4 if is_adpcm_end or is_long_delay else 3
     meta_words = (22 if is_adpcm_restart else 17 if is_adpcm_starve else 14 if is_exit else
-                  12 if is_adpcm_end else 10 if is_adpcm_stream or is_adpcm_loop or args.profile == "pcm-delay" else 9)
+                  12 if is_adpcm_end else 11 if is_long_delay else 10 if is_adpcm_stream or is_adpcm_loop or args.profile == "pcm-delay" else 9)
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -141,7 +142,7 @@ DebugModeEnabled=True
     if profile_id != PROFILES[args.profile]:
         raise RuntimeError(f"guest profile id {profile_id} does not match {args.profile}")
     extra = (meta[15:22] if is_adpcm_restart else meta[14:16] if is_adpcm_starve else
-             meta[11:12] if is_adpcm_end else meta[12:14])
+             meta[11:12] if is_adpcm_end else meta[10:11] if is_long_delay else meta[12:14])
     pointers = [first, second, third, *extra]
     if not (first != second and pointers == ([first, second] * ((bank_count + 1) // 2))[:bank_count]
             and all(0x80000000 <= addr < 0x81800000 and addr % 32 == 0
@@ -149,7 +150,7 @@ DebugModeEnabled=True
         raise RuntimeError(f"output banks did not alternate: {meta!r}")
     banks = [samples[i:i+960] for i in range(0, len(samples), 960)]
     # Saturation can make the first and third clip banks equal.
-    min_distinct = 2 if args.profile == "clip" else 3
+    min_distinct = 1 if is_long_delay else 2 if args.profile == "clip" else 3
     if not any(banks[0]) or len(set(banks)) < min_distinct:
         raise RuntimeError(f"expected a nonzero first bank and {min_distinct} distinct banks")
     if args.profile == "adpcm-half-rate" and any(not any(bank) for bank in banks):
@@ -211,11 +212,16 @@ DebugModeEnabled=True
         if meta[9] != 0:
             raise RuntimeError(f"looping ADPCM unexpectedly finished: {meta[9]}")
         receipt["finished_count"] = meta[9]
-    if args.profile == "pcm-delay":
-        if meta[9] != 2500:
-            raise RuntimeError(f"PCM delay requires a reported request of 2500 us, saw {meta[9]}")
+    if args.profile in ("pcm-delay", "pcm-delay-long"):
+        delay_us = 12500 if is_long_delay else 2500
+        if meta[9] != delay_us:
+            raise RuntimeError(f"PCM delay requires a reported request of {delay_us} us, saw {meta[9]}")
         if any(left != 4096 for _, left in struct.iter_unpack(">hh", samples)):
             raise RuntimeError("PCM delay left marker must span all retained frames")
+        if is_long_delay:
+            onset = next((i for i, (right, _) in enumerate(struct.iter_unpack(">hh", samples)) if right), None)
+            if onset != 360:
+                raise RuntimeError(f"PCM delay-long first right output must be frame 360, saw {onset}")
         receipt["requested_delay_us"] = meta[9]
     (run / "banks.pcm").write_bytes(samples)
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")

@@ -21,8 +21,8 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 21
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), 18 (pcm-stereo), 19 (pcm-mono8), 20 (pcm-stereo8), or 21 (pcm-delay)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 22
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), 18 (pcm-stereo), 19 (pcm-mono8), 20 (pcm-stereo8), 21 (pcm-delay), or 22 (pcm-delay-long)"
 #endif
 #if (ANSND_TEST_PROFILE == 16) != (ANSND_TEST_SOURCE_RATE == 32000)
 #error "The 32000 Hz source is required and only supported by pcm-32k"
@@ -30,8 +30,8 @@
 #if (ANSND_TEST_PROFILE == 17) != (ANSND_TEST_SOURCE_RATE == 96000)
 #error "The 96000 Hz source is required and only supported by pcm-96k"
 #endif
-#if ANSND_TEST_PROFILE == 21 && ANSND_TEST_SOURCE_RATE != 48000
-#error "The pcm-delay profile requires a 48000 Hz source"
+#if ANSND_TEST_PROFILE >= 21 && ANSND_TEST_SOURCE_RATE != 48000
+#error "The PCM delay profiles require a 48000 Hz source"
 #endif
 #if ANSND_TEST_PROFILE == 20 && ANSND_TEST_SOURCE_RATE != 48000
 #error "The pcm-stereo8 profile requires a 48000 Hz source"
@@ -91,13 +91,13 @@ enum {
     LOOPING = ANSND_TEST_PROFILE == LOOP || ANSND_TEST_PROFILE == LOOP_EXIT,
     LOGICAL_FRAMES = ANSND_TEST_PROFILE == LOOP_EXIT ? 458 : FRAME_COUNT,
     MULTIVOICE = ANSND_TEST_PROFILE >= CLIP && ANSND_TEST_PROFILE <= GAINS,
-    DELAY_US = 2500,
-    VOICE_COUNT = ANSND_TEST_PROFILE == 21 ? 2 : !MULTIVOICE ? 1 :
+    DELAY_US = ANSND_TEST_PROFILE == 22 ? 12500 : 2500,
+    VOICE_COUNT = ANSND_TEST_PROFILE >= 21 ? 2 : !MULTIVOICE ? 1 :
                   ANSND_TEST_PROFILE == ORDER_A || ANSND_TEST_PROFILE == ORDER_B ? 3 : 2,
     PCM_CHANNELS = ANSND_TEST_PROFILE == 18 || ANSND_TEST_PROFILE == 20 ? 2 : 1,
-    SAMPLE_VARIANTS = ANSND_TEST_PROFILE == 21 ? 2 : ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
+    SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= 21 ? 2 : ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
     BANK_BYTES = 960,
-    BANK_COUNT = ANSND_TEST_PROFILE == 11 ? 10 :
+    BANK_COUNT = ANSND_TEST_PROFILE == 22 ? 4 : ANSND_TEST_PROFILE == 11 ? 10 :
                  ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ||
                  ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? 5 :
                  ANSND_TEST_PROFILE == ADPCM_END || ANSND_TEST_PROFILE == 15 ? 4 : 3,
@@ -138,7 +138,8 @@ enum {
     META_RESTART_POINTER_4,
     META_LOOP_FINISHED = 9,
     META_REQUESTED_DELAY = 9,
-    META_WORDS = ANSND_TEST_PROFILE == 21 ? META_REQUESTED_DELAY + 1 : ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
+    META_DELAY_POINTER_4 = 10,
+    META_WORDS = ANSND_TEST_PROFILE == 22 ? META_DELAY_POINTER_4 + 1 : ANSND_TEST_PROFILE >= 21 ? META_REQUESTED_DELAY + 1 : ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
                  ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_END || ANSND_TEST_PROFILE == 15 ? META_ADPCM_POINTER_4 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_STREAM ? 10 : META_PROFILE + 1,
@@ -215,7 +216,7 @@ static __attribute__((noreturn)) void finish(uint32_t status)
     PCM_META[META_STATUS] = status;
     PCM_META[META_SOURCE_RATE] = ANSND_TEST_SOURCE_RATE;
     PCM_META[META_PROFILE] = ANSND_TEST_PROFILE;
-#if ANSND_TEST_PROFILE == 21
+#if ANSND_TEST_PROFILE >= 21
     PCM_META[META_REQUESTED_DELAY] = DELAY_US;
 #endif
     PCM_META[META_MARKER] = MARKER;
@@ -303,7 +304,7 @@ static void capture(void *buffer, u32 length, void *context)
             ++PCM_META[META_LEADING_ZERO];
             return;
         }
-#if ANSND_TEST_PROFILE == 21
+#if ANSND_TEST_PROFILE >= 21
         // The undelayed left marker anchors the start even if the right is silent.
         if (bytes[2] != 0x10 || bytes[3] != 0x00) {
             PCM_META[META_STATUS] = failure(7, 2);
@@ -329,6 +330,10 @@ static void capture(void *buffer, u32 length, void *context)
 #if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 13
     else {
         PCM_META[META_EXIT_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
+    }
+#elif ANSND_TEST_PROFILE == 22
+    else {
+        PCM_META[META_DELAY_POINTER_4] = pointer;
     }
 #elif ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 15
     else {
@@ -428,7 +433,7 @@ int main(void)
     }
 #else
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
-#if ANSND_TEST_PROFILE == 21
+#if ANSND_TEST_PROFILE >= 21
         static const int16_t right[] = {16384, -8192, 4096, -12288, 6144, -4096};
         samples[0][i] = 8192;
         samples[1][i] = right[(i / 120) % (sizeof right / sizeof right[0])];
@@ -562,7 +567,7 @@ int main(void)
     };
 #endif
     u64 start = gettime();
-#if (ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 15) || ANSND_TEST_PROFILE == 21
+#if (ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 15) || ANSND_TEST_PROFILE >= 21
     // Let the DSP task finish asynchronous initialization before configuring
     // the stream. The first postmix is silent because no voice is allocated.
     while (PCM_META[META_LEADING_ZERO] == 0) {
@@ -572,7 +577,7 @@ int main(void)
         usleep(1000);
     }
 #endif
-#if ANSND_TEST_PROFILE == 21
+#if ANSND_TEST_PROFILE >= 21
     // Configure and arm both allocated slots before either descriptor can
     // reach PREPARE. There are no waits while IRQs are masked.
     u32 irq = IRQ_Disable();

@@ -726,3 +726,24 @@ playback.
 Build the native fixture with `48000 pcm-delay`, select
 `--probe-features pcm-delay` for Rust, and use
 `--profile pcm-delay` for capture and comparison.
+
+## Delayed PCM onset across output banks
+
+The `pcm-delay-long` profile requests 12,500 µs for the right
+voice and keeps the same undelayed left marker and source
+waveforms as `pcm-delay`. It retains four banks, including the
+silent right channel before onset. Pinned C starts at frame
+360, or 7.5 ms after the marker, because its first prepare
+advances the full-cycle delay twice. Previously, Rust started
+at frame 600. WRS now matches the observed C startup timing for
+this scenario. Strict comparison requires all 960 raw frames
+and rejects two captures with matching but late onset.
+
+The measured complete PCM SHA-256 on Wii and GameCube Dolphin LLE
+is `bb8ff052a1682a11c6bdaed267fd055f8a1d316932d8f622c2a78eb0ae7d184e`.
+This does not qualify every delay rounding boundary, restarts
+of an already-running voice, callback timing, or physical output.
+
+Build the native fixture with `48000 pcm-delay-long`, select
+`--probe-features pcm-delay-long` for Rust, and use
+`--profile pcm-delay-long` for capture and comparison.

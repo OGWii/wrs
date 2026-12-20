@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo", "pcm-mono8", "pcm-stereo8", "pcm-delay")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo", "pcm-mono8", "pcm-stereo8", "pcm-delay", "pcm-delay-long")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -329,6 +329,22 @@ def exit_landmarks(data):
     return levels, evidence
 
 
+def long_delay_evidence(data, receipt):
+    frames = list(struct.iter_unpack(">hh", data))
+    onset = next((i for i, (right, _) in enumerate(frames) if right), None)
+    if onset is None or onset == 0 or len(frames) - onset < 240:
+        raise ValueError(f"{receipt['backend']}: missing delayed right onset or insufficient post-onset PCM: {onset}")
+    right_levels = (4096, -2048, 1024, -3072, 1536, -1024)
+    for frame, pair in enumerate(frames):
+        source = 0 if frame < onset else right_levels[((frame-onset)//120) % len(right_levels)]
+        if pair != (source, 4096):
+            raise ValueError(f"{receipt['backend']}: PCM delay-long marker or source phase differs at frame {frame}: {pair}")
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(), oracle_frames=len(frames),
+                first_delayed_right_frame=onset, requested_delay_us=receipt["requested_delay_us"],
+                leading_silent_callbacks=receipt["leading_silent_callbacks"],
+                onset_right_left=[[i, *frames[i]] for i in (onset-1, onset, onset+1, onset+120)])
+
+
 def read_capture(directory, backend):
     receipt = json.loads((directory / "receipt.json").read_text())
     data = (directory / "banks.pcm").read_bytes()
@@ -347,7 +363,7 @@ def read_capture(directory, backend):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
     count = (EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile in ("adpcm-end", "adpcm-half-rate-end")
              else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else
-             ADPCM_RESTART_BANKS if profile == "adpcm-restart" else 3)
+             ADPCM_RESTART_BANKS if profile == "adpcm-restart" else 4 if profile == "pcm-delay-long" else 3)
     if len(data) != count * 960:
         raise ValueError(f"{backend}: wrong capture bank count")
     if profile in ("pcm-32k", "pcm-96k"):
@@ -367,10 +383,11 @@ def read_capture(directory, backend):
         banks = [data[i:i+960] for i in range(0, len(data), 960)]
         if len(set(banks)) != 3 or any(not any(bank) for bank in banks):
             raise ValueError(f"{backend}: PCM stereo8 requires three distinct active banks")
-    if profile == "pcm-delay":
+    if profile in ("pcm-delay", "pcm-delay-long"):
         delay = receipt.get("requested_delay_us")
-        if type(delay) is not int or delay != 2500:
-            raise ValueError(f"{backend}: missing or incorrect 2500 us PCM delay request")
+        required = 12500 if profile == "pcm-delay-long" else 2500
+        if type(delay) is not int or delay != required:
+            raise ValueError(f"{backend}: missing or incorrect {required} us PCM delay request")
     if profile in ("loop-exit", "adpcm-loop-exit"):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
@@ -645,6 +662,15 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
                                   differential_pass=False, observed=half_rate_end,
                                   different_frame_count=len(delta), differences_c_right_left_then_rust=delta[:32]),
                              indent=2))
+    if profile == "pcm-delay-long":
+        observed = {"c": long_delay_evidence(expected, c), "rust": long_delay_evidence(actual, rust)}
+        print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                              differential_pass=actual == expected and all(x["first_delayed_right_frame"] == 360 for x in observed.values()),
+                              compared_bytes=len(actual), timing_anchor="first retained left marker bank", observed=observed), indent=2))
+        if actual == expected:
+            if any(x["first_delayed_right_frame"] != 360 for x in observed.values()):
+                raise ValueError("PCM delay-long first right output must be frame 360 on both backends")
+            return
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))
                      if c_byte != rust_byte)

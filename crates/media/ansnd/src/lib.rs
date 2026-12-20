@@ -203,6 +203,7 @@ mod pure {
         loop_exit_pending: bool,
         report_pending: bool,
         delay_us: u32,
+        delay_start_pending: bool,
     }
 
     /// Pending controls owned by one audio service. IDs are valid only until deallocation.
@@ -385,6 +386,9 @@ mod pure {
                 return Err(Error::Stalled);
             }
             self.update_pair(id, |v| {
+                if !v.running && v.delay_us != 0 {
+                    v.delay_start_pending = true;
+                }
                 v.running = true;
                 v.paused = false;
                 Ok(())

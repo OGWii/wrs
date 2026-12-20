@@ -3190,3 +3190,15 @@ Dolphin LLE. The delayed right voice began at frame 120
 relative to the undelayed left marker, with no early source
 reads. Longer delays and hardware timing remain open. No
 production implementation changed and no physical hardware ran.
+
+## 2026-12-20: ANSND multi-buffer PCM playback delay
+
+The [12,500 µs delay fixture](probes/ansnd-pcm-parity/README.md#delayed-pcm-onset-across-output-banks)
+found the pinned C onset at frame 360 on both Wii and GameCube
+Dolphin LLE. The previous Rust onset was frame 600. WRS now
+applies C's initial full-cycle delay step once on the first
+running prepare after a successful stopped-to-running start.
+The new strict check matches all four raw banks without phase
+normalization or an exception. The earlier 2,500 µs case still
+starts at frame 120. Host tests cover the one-shot behavior
+and selected rounding boundaries; physical output remains open.

@@ -3389,10 +3389,13 @@ aesnd-sys,src/process_cycle.rs,process_time,76,pure,hardware-probe,probes/ogc-sy
 aesnd-sys,src/process_cycle.rs,process_usage,80,pure,hardware-probe,probes/ogc-system-probe/src/aesnd_native_probe.rs,probe_process_metrics
 ansnd,src/dsp/runtime.rs,active_voice_count,675,pure,hardware-probe,probes/ansnd-active-count/src/main.rs,observe
 ansnd,src/dsp.rs,adpcm_addresses,172,pure,hardware-probe,probes/ansnd-adpcm-addresses/src/main.rs,make_image
-ansnd,src/lib.rs,allocate,245,pure,hardware-probe,probes/ansnd-allocate/src/main.rs,probe_allocate
+ansnd,src/lib.rs,allocate,246,pure,hardware-probe,probes/ansnd-allocate/src/main.rs,probe_allocate
 ansnd,src/dsp/runtime.rs,attach,503,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach
 ansnd,src/dsp/runtime.rs,attach_default,613,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach_default
 ansnd,src/dsp/runtime.rs,attach_registered,598,hardware,hardware-probe,probes/ansnd-active-count/src/main.rs,probe_attach_registered
 ansnd,src/dsp/task.rs,bundled,40,pure,hardware-probe,probes/ansnd-bundled-layout/src/main.rs,probe_bundled,Layout::bundled
 ansnd,src/dsp/task.rs,initialize,121,pure,host-test,crates/media/ansnd/src/dsp/task.rs,initialization_orders_banks_and_waits_for_every_ack,layout.initialize
 ansnd,src/lib.rs,resident_bytes,136,pure,host-test,crates/media/ansnd/src/tests.rs,adpcm_guard_spans_preserve_logical_bytes,samples.resident_bytes
+ansnd,src/lib.rs,configure_delayed,304,pure,host-test,crates/media/ansnd/src/tests.rs,fresh_delays_advance_on_initialization_and_first_request,pool.configure_delayed
+ansnd,src/lib.rs,start,384,pure,host-test,crates/media/ansnd/src/tests.rs,fresh_delays_advance_on_initialization_and_first_request,pool.start
+ansnd,src/dsp.rs,prepare_cycle,301,pure,hardware-probe,probes/ansnd-pcm-parity/src/main.rs,voices,engine.voices.prepare_cycle,dolphin-partial

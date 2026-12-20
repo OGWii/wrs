@@ -327,6 +327,14 @@ impl Voices<'_> {
         if voice.running {
             flags |= 0x80;
             let cycle = self.output.cycle_us();
+            // The C path updates the delay in both initialization and the
+            // first DSP request. A subcycle initialization just sets the tail.
+            if voice.delay_start_pending {
+                voice.delay_start_pending = false;
+                if voice.delay_us >= cycle {
+                    voice.delay_us -= cycle;
+                }
+            }
             if voice.delay_us >= cycle {
                 flags |= 0x10;
                 voice.delay_us -= cycle;

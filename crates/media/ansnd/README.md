@@ -48,13 +48,17 @@ semantics on hardware before claiming parity. Raw nibble input remains open.
 
 Use configure_delayed for a delay in microseconds. Call prepare_cycle once
 per 240-frame cycle with the released voice image. Use a fresh image after
-start. The service counts whole cycles with integer arithmetic and converts
-the remainder to output frames. A rounded delay of 240 frames skips one
-cycle. A paused running voice counts down. A stopped voice retains its delay.
+start. An accepted stopped-to-running start arms a one-time delay step. Its first
+running preparation consumes one whole cycle if one remains, before the
+regular DSP request countdown. A stopped preparation does not consume it.
+This follows the pinned C path's separate initialization and request steps.
+The service uses integer cycle durations and converts the remainder to output
+frames. A rounded delay of 240 frames skips one cycle. A paused running
+voice counts down. A stopped voice retains its delay.
 
-The pinned C initialization and request paths can both advance a delay in
-one request. Rust advances it once. Compare first audible sample timing on
-both consoles before accepting this difference.
+The initial-delay parity probes cover 2,500 and 12,500 microseconds at
+nominal 48 kHz. This does not certify C's fractional-cycle boundary cases
+or physical hardware behavior.
 
 ## Streaming
 

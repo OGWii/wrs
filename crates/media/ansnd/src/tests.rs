@@ -417,7 +417,7 @@ fn live_mix_preserves_addresses_and_state() {
 }
 
 #[test]
-fn delays_advance_once_per_cycle_in_every_output_mode() {
+fn fresh_delays_advance_on_initialization_and_first_request() {
     use Output::*;
     for (output, cycle) in [
         (Wii32, 7500),
@@ -429,8 +429,11 @@ fn delays_advance_once_per_cycle_in_every_output_mode() {
         for (us, whole, tail) in [
             (0, 0, 0),
             (cycle - 1, 1, 0),
-            (cycle, 1, 0),
-            (cycle * 2 + cycle / 2, 2, 120),
+            (cycle, 0, 0),
+            (cycle + cycle / 2, 0, 120),
+            (cycle * 2, 1, 0),
+            (cycle * 2 + cycle / 2, 1, 120),
+            (cycle * 3 + cycle / 2, 2, 120),
         ] {
             let mut pool = Voices::new(output);
             pool.allocate().unwrap();
@@ -467,8 +470,14 @@ fn stopped_voice_keeps_delay_and_paused_voice_counts_down() {
     pool.set_paused(0, true, false).unwrap();
     let mut image = pool.pcm_addresses(0, dsp::Location::Wii(0x4000)).unwrap();
     pool.prepare_cycle(0, &mut image).unwrap();
-    assert_eq!(pool.voice(0).unwrap().delay_us, u32::MAX - 5000);
+    assert_eq!(pool.voice(0).unwrap().delay_us, u32::MAX - 10_000);
     assert_eq!(image.bytes()[77], 0xb0);
+    pool.prepare_cycle(0, &mut image).unwrap();
+    assert_eq!(pool.voice(0).unwrap().delay_us, u32::MAX - 15_000);
+    pool.start(0, false).unwrap(); // Already running: resume, do not rearm.
+    pool.prepare_cycle(0, &mut image).unwrap();
+    assert_eq!(pool.voice(0).unwrap().delay_us, u32::MAX - 20_000);
+    pool.set_paused(0, true, false).unwrap();
     pool.stop(0).unwrap();
     pool.prepare_cycle(0, &mut image).unwrap();
     assert_eq!(image.bytes()[77], 0x20);
@@ -482,7 +491,7 @@ fn output_retarget_preserves_running_pair_and_resident_addresses() {
         loop_region: Some((1, 3)),
         ..config(48_000)
     };
-    pool.configure_delayed(0, first, 16_000).unwrap();
+    pool.configure_delayed(0, first, 21_000).unwrap();
     pool.configure(1, config(64_000)).unwrap();
     pool.start(0, false).unwrap();
     pool.set_paused(1, true, false).unwrap();
