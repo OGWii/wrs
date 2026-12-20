@@ -484,6 +484,34 @@ are within each console, not across consoles:
 No exception is needed. Natural termination at this rate,
 other pitch ratios, and physical playback are outside this check.
 
+## ADPCM half-rate natural end
+
+The `adpcm-half-rate-end` profile declares 252 decoded mono
+samples at 24 kHz. It uses predictor zero and zero initial
+history. The 192-byte backing contains 18 logical blocks, four
+guard blocks and two initialized DMA padding blocks. The
+guard repeats code 7, distinct from the final logical code 3.
+
+In Wii and GameCube Dolphin LLE, the DSP read the same first
+252 decoded values in both drivers. At the next read, pinned C
+returned a single guard value (+1792); Rust returned zero.
+All later reads were zero. The resampling filter spread the
+extra C input across eight output frames, not eight additional
+source reads. Both drivers published one FINISHED and a quiet
+fourth bank. The raw retained FINISHED ordinal was 1 for C
+and 2 for Rust; it is not a timing parity claim.
+
+| Console | Differing output frames (zero-based) | Last nonzero, C / Rust |
+| --- | --- | --- |
+| Wii | 505–512 | 512 / 510 |
+| GameCube | 506–513 | 513 / 511 |
+
+Rust keeps the declared source boundary. Strict comparison
+still rejects the mismatch. The scoped
+`--adpcm-half-rate-end-approved-difference` check validates both
+complete untrimmed captures for each console. No physical
+hardware was tested.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -516,7 +544,8 @@ completion, `48000 adpcm-stream` for stream refill, or
 `48000 adpcm-starve` for late data after FINISHED. Use `48000 adpcm-restart` for the
 explicit restart, `48000 adpcm-loop` for a repeating ADPCM voice,
 or `48000 adpcm-loop-exit` to stop that loop. Use
-`24000 adpcm-half-rate` for the resampled ADPCM run.
+`24000 adpcm-half-rate` for the resampled ADPCM run and
+`24000 adpcm-half-rate-end` for its natural termination.
 
 ## Reproduce the Rust fixtures
 
@@ -540,7 +569,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm-restart` for explicit restart, or
 `--probe-features adpcm-loop` for ADPCM looping, or
 `--probe-features adpcm-loop-exit` to stop that loop. Use
-`--probe-features adpcm-half-rate` for 24 kHz ADPCM.
+`--probe-features adpcm-half-rate` for 24 kHz ADPCM and
+`--probe-features adpcm-half-rate-end` for its natural termination.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -562,7 +592,8 @@ for ADPCM, `--profile adpcm-end` for natural completion, or
 `--profile adpcm-restart` for explicit restart, or
 `--profile adpcm-loop` for ADPCM looping, or
 `--profile adpcm-loop-exit` to stop that loop. For 24 kHz ADPCM
-use `--source-rate 24000 --profile adpcm-half-rate`. Use
+use `--source-rate 24000 --profile adpcm-half-rate` or
+`--source-rate 24000 --profile adpcm-half-rate-end`. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

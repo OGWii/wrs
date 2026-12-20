@@ -21,10 +21,10 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 14
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), or 14 (adpcm-half-rate)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 15
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), or 15 (adpcm-half-rate-end)"
 #endif
-#if ANSND_TEST_PROFILE == 14 && ANSND_TEST_SOURCE_RATE != 24000
+#if ANSND_TEST_PROFILE >= 14 && ANSND_TEST_SOURCE_RATE != 24000
 #error "The ADPCM-half-rate profile requires a 24000 Hz source"
 #endif
 #if ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 14 && ANSND_TEST_SOURCE_RATE != 48000
@@ -53,10 +53,12 @@ enum {
     FRAME_COUNT = 1536,
     ADPCM_BLOCK_BYTES = 8,
     ADPCM_BLOCK_SAMPLES = 14,
-    ADPCM_BLOCKS = ANSND_TEST_PROFILE >= 12 && ANSND_TEST_PROFILE <= 13 ? 8 :
+    ADPCM_BLOCKS = ANSND_TEST_PROFILE == 15 ? 18 :
+                   ANSND_TEST_PROFILE >= 12 && ANSND_TEST_PROFILE <= 13 ? 8 :
                    ANSND_TEST_PROFILE >= 8 && ANSND_TEST_PROFILE <= 11 ? 36 : 96,
     REFILL_BLOCKS = ANSND_TEST_PROFILE == 11 ? 24 : 40,
     ADPCM_GUARD_BLOCKS = 4,
+    ADPCM_DMA_PAD_BLOCKS = ANSND_TEST_PROFILE == 15 ? 2 : 0,
     SINGLE = 0,
     CLIP = 1,
     ORDER_A = 2,
@@ -78,7 +80,7 @@ enum {
     BANK_COUNT = ANSND_TEST_PROFILE == 11 ? 10 :
                  ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ||
                  ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? 5 :
-                 ANSND_TEST_PROFILE == ADPCM_END ? 4 : 3,
+                 ANSND_TEST_PROFILE == ADPCM_END || ANSND_TEST_PROFILE == 15 ? 4 : 3,
     BANK_POINTER_COUNT = 3,
     MARKER = 0x50434d42,
     WAIT_MS = 2000,
@@ -117,7 +119,7 @@ enum {
     META_LOOP_FINISHED = 9,
     META_WORDS = ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
                  ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
-                 ANSND_TEST_PROFILE == ADPCM_END ? META_ADPCM_POINTER_4 + 1 :
+                 ANSND_TEST_PROFILE == ADPCM_END || ANSND_TEST_PROFILE == 15 ? META_ADPCM_POINTER_4 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_STREAM ? 10 : META_PROFILE + 1,
     META_ADPCM_REFILL_OFFERED = 9,
 };
@@ -125,7 +127,7 @@ enum {
 _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
 _Alignas(32) volatile uint32_t PCM_META[META_WORDS];
 #if ANSND_TEST_PROFILE >= 7
-static _Alignas(32) uint8_t samples[ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS][ADPCM_BLOCK_BYTES];
+static _Alignas(32) uint8_t samples[ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS + ADPCM_DMA_PAD_BLOCKS][ADPCM_BLOCK_BYTES];
 #else
 static _Alignas(32) int16_t samples[SAMPLE_VARIANTS][FRAME_COUNT];
 #endif
@@ -206,7 +208,7 @@ static int timed_out(u64 start)
     return ticks_to_millisecs(gettime() - start) >= WAIT_MS;
 }
 
-#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12 || ANSND_TEST_PROFILE == 13
+#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12 || ANSND_TEST_PROFILE == 13 || ANSND_TEST_PROFILE == 15
 static void record_voice_state(void *context, s32 state)
 {
     (void)context;
@@ -223,7 +225,7 @@ static void record_voice_state(void *context, s32 state)
             PCM_META[META_STARVE_FINISH_BANK_COUNT] = PCM_META[META_CAPTURED];
             ++PCM_META[META_STARVE_AVAILABLE];
         }
-#elif ANSND_TEST_PROFILE == 8
+#elif ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 15
         PCM_META[META_ADPCM_FINISHED_BANK_COUNT] = PCM_META[META_CAPTURED];
         ++PCM_META[META_ADPCM_FINISHED_EVENTS];
 #else
@@ -295,7 +297,7 @@ static void capture(void *buffer, u32 length, void *context)
     else {
         PCM_META[META_EXIT_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
     }
-#elif ANSND_TEST_PROFILE == 8
+#elif ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 15
     else {
         PCM_META[META_ADPCM_POINTER_4] = pointer;
     }
@@ -347,8 +349,13 @@ int main(void)
     VIDEO_WaitVSync();
 
 #if ANSND_TEST_PROFILE >= 7
-    for (unsigned int b = 0; b < ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS; ++b) {
-#if ANSND_TEST_PROFILE == 14
+    for (unsigned int b = 0; b < ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS + ADPCM_DMA_PAD_BLOCKS; ++b) {
+#if ANSND_TEST_PROFILE == 15
+        static const uint8_t plateaus[] = {0x66, 0xbb, 0x33};
+        samples[b][0] = 0x08;
+        memset(&samples[b][1], b < ADPCM_BLOCKS ? plateaus[b / 8] : 0x77,
+               ADPCM_BLOCK_BYTES - 1);
+#elif ANSND_TEST_PROFILE == 14
         static const int codes[] = {6, -5, 3, -2, 7, -8};
         unsigned int code = (unsigned int)codes[(b / 8) % (sizeof codes / sizeof codes[0])] & 15;
         samples[b][0] = 0x08;
@@ -455,7 +462,7 @@ int main(void)
         .right_volume = 0.25f,
         .data_ptr = sample_address,
         .sample_count = ADPCM_BLOCKS * ADPCM_BLOCK_SAMPLES,
-#if ANSND_TEST_PROFILE == 14
+#if ANSND_TEST_PROFILE >= 14
         .initial_predictor_scale = 0x08,
 #elif ANSND_TEST_PROFILE >= 12
         .initial_predictor_scale = 0x14,
@@ -475,7 +482,7 @@ int main(void)
         .decode_coefficients = {[3] = 2048},
         .stream_callback = offer_refill,
 #endif
-#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12 || ANSND_TEST_PROFILE == 13
+#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12 || ANSND_TEST_PROFILE == 13 || ANSND_TEST_PROFILE == 15
         .voice_callback = record_voice_state,
 #endif
     };
@@ -603,7 +610,7 @@ int main(void)
             if (PCM_META[META_EXIT_COMMANDS] != 1 || PCM_META[META_FINISHED_EVENTS] != 1) {
                 finish(failure(11, (int)PCM_META[META_FINISHED_EVENTS]));
             }
-#elif ANSND_TEST_PROFILE == 8
+#elif ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 15
             if (PCM_META[META_ADPCM_FINISHED_EVENTS] != 1) {
                 finish(failure(11, (int)PCM_META[META_ADPCM_FINISHED_EVENTS]));
             }

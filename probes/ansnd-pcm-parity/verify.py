@@ -10,15 +10,15 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15}
 
 
 def capture(args):
-    expected_rate = 24000 if args.profile == "adpcm-half-rate" else 48000
+    expected_rate = 24000 if args.profile in ("adpcm-half-rate", "adpcm-half-rate-end") else 48000
     if args.profile != "single" and args.source_rate != expected_rate:
         raise ValueError(f"{args.profile} profile requires a {expected_rate} Hz source")
     is_exit = args.profile in ("loop-exit", "adpcm-loop-exit")
-    is_adpcm_end = args.profile == "adpcm-end"
+    is_adpcm_end = args.profile in ("adpcm-end", "adpcm-half-rate-end")
     is_adpcm_stream = args.profile == "adpcm-stream"
     is_adpcm_starve = args.profile == "adpcm-starve"
     is_adpcm_restart = args.profile == "adpcm-restart"

@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -282,6 +282,31 @@ def adpcm_end_evidence(data, receipt):
                 finished_count=receipt["finished_count"], finished_retained=receipt["finished_retained"])
 
 
+def adpcm_half_rate_end_evidence(data, receipt):
+    frames = list(struct.iter_unpack(">hh", data))
+    # Decoding predictor zero at scale 8 gives signed nibble times 256.
+    # These positions are deep enough into all three audible plateaus to
+    # avoid the sinc startup/transition taps and final shutdown behavior
+    # on both the Wii and the slightly slower GameCube relative step.
+    positions = (112, 336, 480)
+    points = [[frame, *frames[frame]] for frame in positions]
+    max_error = 0
+    for frame, code in zip(positions, (6, -5, 3)):
+        want = code * 64, code * 128
+        error = max(abs(got - expected) for got, expected in zip(frames[frame], want))
+        if error > 16:
+            raise ValueError(f"{receipt['backend']}: independent half-rate ADPCM end PCM differs at frame {frame}: {frames[frame]} vs {want}")
+        max_error = max(max_error, error)
+    if any(pair != (0, 0) for pair in frames[-240:]):
+        raise ValueError(f"{receipt['backend']}: ADPCM half-rate end terminal bank is not silent")
+    last = max(i for i, pair in enumerate(frames) if pair != (0, 0))
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(), oracle_frames=len(points),
+                capture_frames=len(frames), oracle_max_error=max_error,
+                settled_right_left=points, last_nonzero_frame=last, permanent_silence_start=last+1,
+                end_window=[[i, *frames[i]] for i in range(max(0,last-7),last+3)],
+                finished_count=receipt["finished_count"], raw_finished_retained=receipt["finished_retained"])
+
+
 def exit_landmarks(data):
     frames = tuple(struct.iter_unpack(">hh", data))
     try:
@@ -315,10 +340,10 @@ def read_capture(directory, backend):
     if type(rate) is not int or rate not in (24000, 48000):
         raise ValueError(f"{backend}: missing or unsupported source rate {rate!r}")
     profile = receipt.get("profile")
-    expected_rate = 24000 if profile == "adpcm-half-rate" else 48000
+    expected_rate = 24000 if profile in ("adpcm-half-rate", "adpcm-half-rate-end") else 48000
     if profile not in PROFILES or (profile != "single" and rate != expected_rate):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
-    count = (EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile == "adpcm-end"
+    count = (EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile in ("adpcm-end", "adpcm-half-rate-end")
              else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else
              ADPCM_RESTART_BANKS if profile == "adpcm-restart" else 3)
     if len(data) != count * 960:
@@ -327,7 +352,7 @@ def read_capture(directory, backend):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
             raise ValueError(f"{backend}: invalid exit event metadata {event!r}")
-    if profile == "adpcm-end":
+    if profile in ("adpcm-end", "adpcm-half-rate-end"):
         finished = receipt.get("finished_count"), receipt.get("finished_retained")
         if any(type(value) is not int for value in finished) or finished[0] != 1 or not 0 <= finished[1] <= count:
             raise ValueError(f"{backend}: invalid ADPCM completion metadata {finished!r}")
@@ -474,9 +499,39 @@ def approved_adpcm_loop_exit(expected, actual, observed, mode, source_rate):
                 callback_timing_parity_qualified=False, observed=observed)
 
 
+def approved_adpcm_half_rate_end(expected, actual, observed, mode, source_rate):
+    # Allow only the measured PCM response to the pinned C DSP's single
+    # extra decoded guard read. Keep both full banks and per-mode phases.
+    goldens = {
+        "Wii": (505, "abeeb47a2309ba458d5779b1b3d4f1b9e4082892066fbd44aaa1796c26124b22",
+                "3c1dad50e5f1fb0bbe0592d639a112700104f1bca743d8c9519a190268780e31"),
+        "GameCube": (506, "5bef58800783c1c3d26cd791cf7562f4a4af03dc90fbc601d33f1f28f3f6f55d",
+                     "864dfd893bae7d1c5ffe360bf0684d56cfa3a39e06e935d7521504fdf5d82290"),
+    }
+    first, c_hash, rust_hash = goldens[mode]
+    c, rust = observed["c"], observed["rust"]
+    events = tuple((r["finished_count"], r["raw_finished_retained"]) for r in (c, rust))
+    endings = tuple((r["last_nonzero_frame"], r["permanent_silence_start"]) for r in (c, rust))
+    if events != ((1, 1), (1, 2)) or endings != ((first+7, first+8), (first+5, first+6)):
+        raise ValueError("ADPCM half-rate end raw completion or silence phase changed")
+    delta = [[frame, *a, *b] for frame, (a, b) in enumerate(
+        zip(struct.iter_unpack(">hh", expected), struct.iter_unpack(">hh", actual))) if a != b]
+    if [row[0] for row in delta] != list(range(first, first+8)):
+        raise ValueError("unexpected PCM outside the approved ADPCM half-rate end guard response")
+    if (c["pcm_sha256"], rust["pcm_sha256"]) != (c_hash, rust_hash):
+        raise ValueError("ADPCM half-rate end PCM does not match the retained per-mode digests")
+    return dict(mode=mode, profile="adpcm-half-rate-end", source_rate=source_rate,
+                differential_pass=False, approved_difference_pass=True,
+                approved_difference="rust_stops_resampled_adpcm_at_declared_decoded_length",
+                compared_bytes=len(expected), capture_frames_per_backend=960,
+                different_frame_count=len(delta), differences_c_right_left_then_rust=delta,
+                callback_timing_parity_qualified=False, observed=observed)
+
+
 def main(c_directory, rust_directory, profile="single", approved_difference=False,
          approved_stream_difference=False, approved_starve_difference=False,
-         approved_restart_difference=False, approved_loop_exit_difference=False):
+         approved_restart_difference=False, approved_loop_exit_difference=False,
+         approved_half_rate_end_difference=False):
     if approved_difference and profile != "adpcm-end":
         raise ValueError("--adpcm-end-approved-difference requires --profile adpcm-end")
     if approved_stream_difference and profile != "adpcm-stream":
@@ -487,6 +542,8 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         raise ValueError("--adpcm-restart-approved-difference requires --profile adpcm-restart")
     if approved_loop_exit_difference and profile != "adpcm-loop-exit":
         raise ValueError("--adpcm-loop-exit-approved-difference requires --profile adpcm-loop-exit")
+    if approved_half_rate_end_difference and profile != "adpcm-half-rate-end":
+        raise ValueError("--adpcm-half-rate-end-approved-difference requires --profile adpcm-half-rate-end")
     c, expected = read_capture(c_directory, "c")
     rust, actual = read_capture(rust_directory, "rust")
     if c["mode"] != rust["mode"] or c["mode"] not in ("Wii", "GameCube"):
@@ -550,12 +607,32 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         if actual != expected:
             print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
                                   differential_pass=False, observed=adpcm_exit), indent=2))
+    half_rate_end = None
+    if profile == "adpcm-half-rate-end":
+        half_rate_end = {"c": adpcm_half_rate_end_evidence(expected, c),
+                         "rust": adpcm_half_rate_end_evidence(actual, rust)}
+        if approved_half_rate_end_difference:
+            print(json.dumps(approved_adpcm_half_rate_end(expected, actual, half_rate_end, c["mode"], source_rate),
+                             indent=2))
+            return
+        if actual != expected:
+            delta = [[frame, *a, *b] for frame, (a,b) in enumerate(
+                zip(struct.iter_unpack(">hh",expected),struct.iter_unpack(">hh",actual))) if a != b]
+            print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                                  differential_pass=False, observed=half_rate_end,
+                                  different_frame_count=len(delta), differences_c_right_left_then_rust=delta[:32]),
+                             indent=2))
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))
                      if c_byte != rust_byte)
         raise ValueError(f"PCM differs at byte {index}: C={expected[index]:02x}, Rust={actual[index]:02x}")
     digest = hashlib.sha256(actual).hexdigest()
     landmarks = {}
+    if profile == "adpcm-half-rate-end":
+        print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                              differential_pass=True, matched_bytes=len(actual), pcm_sha256=digest,
+                              callback_timing_parity_qualified=False, observed=half_rate_end), indent=2))
+        return
     if profile == "adpcm-loop-exit":
         print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
                               differential_pass=True, matched_bytes=len(actual), oracle_frames=len(actual) // 4,
@@ -672,10 +749,13 @@ if __name__ == "__main__":
                         help="validate only the approved two ADPCM restart guard frames")
     parser.add_argument("--adpcm-loop-exit-approved-difference", action="store_true",
                         help="validate only the approved ADPCM loop-exit guard sample")
+    parser.add_argument("--adpcm-half-rate-end-approved-difference", action="store_true",
+                        help="validate only the approved native guard response in the 24 kHz ADPCM end fixture")
     args = parser.parse_args()
     try:
         main(args.c, args.rust, args.profile, args.adpcm_end_approved_difference,
              args.adpcm_stream_approved_difference, args.adpcm_starve_approved_difference,
-             args.adpcm_restart_approved_difference, args.adpcm_loop_exit_approved_difference)
+             args.adpcm_restart_approved_difference, args.adpcm_loop_exit_approved_difference,
+             args.adpcm_half_rate_end_approved_difference)
     except (KeyError, OSError, ValueError) as error:
         raise SystemExit(f"FAIL: {error}")

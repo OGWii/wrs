@@ -140,6 +140,27 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "adpcm-half-rate-end",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-half-rate"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -186,27 +207,31 @@ extern crate ogc_sys;
 static ALLOC: ogc_alloc::ArenaAllocator = ogc_alloc::ArenaAllocator::new();
 
 const FRAMES: usize = 1536;
-const ADPCM_END: bool = cfg!(feature = "adpcm-end");
+const ADPCM_HALF_RATE_END: bool = cfg!(feature = "adpcm-half-rate-end");
+const ADPCM_END: bool = cfg!(feature = "adpcm-end") || ADPCM_HALF_RATE_END;
 const STARVE: bool = cfg!(feature = "adpcm-starve");
 const ADPCM_STREAM: bool = cfg!(feature = "adpcm-stream") || STARVE;
 const RESTART: bool = cfg!(feature = "adpcm-restart");
 const ADPCM_LOOP_EXIT: bool = cfg!(feature = "adpcm-loop-exit");
 const ADPCM_LOOP: bool = cfg!(feature = "adpcm-loop") || ADPCM_LOOP_EXIT;
-const ADPCM_HALF_RATE: bool = cfg!(feature = "adpcm-half-rate");
+const ADPCM_HALF_RATE: bool = cfg!(feature = "adpcm-half-rate") || ADPCM_HALF_RATE_END;
 const ADPCM: bool = ADPCM_HALF_RATE
     || ADPCM_LOOP
     || RESTART
     || cfg!(feature = "adpcm")
     || ADPCM_END
     || ADPCM_STREAM;
-const ADPCM_BLOCKS: usize = if ADPCM_LOOP {
+const ADPCM_BLOCKS: usize = if ADPCM_HALF_RATE_END {
+    18
+} else if ADPCM_LOOP {
     8
 } else if RESTART || ADPCM_END || ADPCM_STREAM {
     36
 } else {
     96
 };
-const ADPCM_STORED_BLOCKS: usize = ADPCM_BLOCKS + 4;
+// Include the alignment padding in the initialized DMA payload.
+const ADPCM_STORED_BLOCKS: usize = (ADPCM_BLOCKS + 4).next_multiple_of(4);
 const ADPCM_INITIAL_SCALE: u16 = 0x04;
 const BANK_SIZE: usize = 960;
 const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
@@ -250,7 +275,9 @@ const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if ADPCM_HALF_RATE {
+const PROFILE: u32 = if ADPCM_HALF_RATE_END {
+    15
+} else if ADPCM_HALF_RATE {
     14
 } else if ADPCM_LOOP_EXIT {
     13
@@ -340,7 +367,11 @@ const fn make_input(variant: usize) -> AlignedInput {
             let base = block * 8;
             if ADPCM_HALF_RATE {
                 // Eight 14-sample blocks per plateau; both nibbles carry the same code.
-                let payload = [0x66, 0xbb, 0x33, 0xee, 0x77, 0x88][(block / 8) % 6];
+                let payload = if ADPCM_HALF_RATE_END && block >= ADPCM_BLOCKS {
+                    0x77
+                } else {
+                    [0x66, 0xbb, 0x33, 0xee, 0x77, 0x88][(block / 8) % 6]
+                };
                 input[base] = 0x08;
                 let mut byte = 1;
                 while byte < 8 {
@@ -503,10 +534,11 @@ static COMMAND_COUNT: AtomicU32 = AtomicU32::new(0);
     feature = "loop-exit",
     feature = "adpcm-loop-exit",
     feature = "adpcm-end",
+    feature = "adpcm-half-rate-end",
     feature = "adpcm-loop"
 ))]
 static FINISHED_COUNT: AtomicU32 = AtomicU32::new(0);
-#[cfg(feature = "adpcm-end")]
+#[cfg(any(feature = "adpcm-end", feature = "adpcm-half-rate-end"))]
 static FINISHED_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
 static TRIGGER_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -739,10 +771,11 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
             #[cfg(any(
                 feature = "loop-exit",
                 feature = "adpcm-loop-exit",
-                feature = "adpcm-end"
+                feature = "adpcm-end",
+                feature = "adpcm-half-rate-end"
             ))]
             Ok(true) => {
-                #[cfg(feature = "adpcm-end")]
+                #[cfg(any(feature = "adpcm-end", feature = "adpcm-half-rate-end"))]
                 if FINISHED_COUNT.load(Ordering::Relaxed) == 0 {
                     FINISHED_ORDINAL.store(COUNT.load(Ordering::Acquire), Ordering::Relaxed);
                 }
@@ -891,7 +924,8 @@ fn capture_complete() -> bool {
     #[cfg(any(
         feature = "loop-exit",
         feature = "adpcm-loop-exit",
-        feature = "adpcm-end"
+        feature = "adpcm-end",
+        feature = "adpcm-half-rate-end"
     ))]
     let complete = complete && FINISHED_COUNT.load(Ordering::Acquire) == 1;
     #[cfg(feature = "adpcm-loop")]
@@ -1099,11 +1133,11 @@ fn finish(status: u32) -> ! {
         POINTERS[3].load(Ordering::Relaxed),
         #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
         POINTERS[4].load(Ordering::Relaxed),
-        #[cfg(feature = "adpcm-end")]
+        #[cfg(any(feature = "adpcm-end", feature = "adpcm-half-rate-end"))]
         FINISHED_COUNT.load(Ordering::Relaxed),
-        #[cfg(feature = "adpcm-end")]
+        #[cfg(any(feature = "adpcm-end", feature = "adpcm-half-rate-end"))]
         FINISHED_ORDINAL.load(Ordering::Relaxed),
-        #[cfg(feature = "adpcm-end")]
+        #[cfg(any(feature = "adpcm-end", feature = "adpcm-half-rate-end"))]
         POINTERS[3].load(Ordering::Relaxed),
     ];
     // SAFETY: Only this terminal path writes the report, before the stop symbol.

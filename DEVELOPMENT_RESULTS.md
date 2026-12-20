@@ -3121,3 +3121,16 @@ step and the decoded sample sequence through three consecutive
 active banks. Neither platform needed an exception. The check
 does not exercise natural termination at half rate. No
 production code changed and no physical hardware ran.
+
+## 2026-12-20: ANSND ADPCM half-rate natural termination
+
+The [natural-end fixture](probes/ansnd-pcm-parity/README.md#adpcm-half-rate-natural-end)
+confirmed one FINISHED and a quiet fourth bank in both Wii and
+GameCube Dolphin LLE. Both DSP traces matched the 252 declared
+decoded inputs. Pinned C read one extra guard sample, whose
+effect spans eight output frames after filtering. Rust retains
+its declared source boundary. This is the same approved native
+count overrun; strict raw comparison remains a mismatch.
+The check retains both complete captures and records the raw
+callback ordinals separately. No production code changed or
+physical hardware ran.
