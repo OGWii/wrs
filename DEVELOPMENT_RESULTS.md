@@ -3099,3 +3099,15 @@ included sample and Rust exclusive endpoint program the same DSP
 boundary. Both guests continued playing without a FINISHED
 event. No exception was needed, no production implementation
 changed, and no physical hardware ran.
+
+## 2026-12-20: ANSND ADPCM loop exit with live history
+
+The [ADPCM loop-exit fixture](probes/ansnd-pcm-parity/README.md#adpcm-exit-preserves-live-decoder-history)
+matched the C and Rust stop commands at the same live playback
+position. Both Wii and GameCube Dolphin LLE played the full tail
+with preserved decoder history, reported FINISHED once, and
+went silent. Strict comparison differs only at the same known
+C extra guard sample after the declared end. The approved check
+validates both complete untrimmed captures and preserves the raw
+callback ordinals separately. No production code changed or
+physical hardware ran.

@@ -419,6 +419,47 @@ This qualifies the chosen loop history and endpoints, not
 ADPCM stop-looping, arbitrary predictor coefficients, or physical
 output.
 
+## ADPCM exit preserves live decoder history
+
+The `adpcm-loop-exit` fixture starts with the same guarded
+112-frame source and loop [14, 84) as the ADPCM loop test.
+The logical tail in blocks 6 and 7 now uses predictor 1 at scale
+5, with marker nibble pairs (+2, −3) and (−1, +2).
+C queues stop-looping from retained postmix ordinal 0; Rust
+does it before preparing the live image after two retained
+banks. Both affect the DSP at output frame 720, when it is
+about to decode source frame 20. The command preserves the live
+sample cursor and both decoder histories. The different guest
+trigger points are recorded separately, not treated as callback
+timing parity.
+
+The decoder continues to source frame 84 instead of jumping
+back to 14 again. The independent oracle checks all five raw
+banks, including these signed DMA right/left values:
+
+| Output frame | Observation | Right/left |
+| ---: | --- | --- |
+| 783 | Last sample of the former loop region | (−768, −1536) |
+| 784, 785 | First two tail samples | (1036, 2072), (−792, −1584) |
+| 798, 799 | Start of second tail block | (1028, 2056), (−776, −1552) |
+| 811 | Last declared sample | (−776, −1552) |
+| 812 | C-only guard; Rust is silent | C (2560, 5120) |
+| 813–1199 | Both silent | (0, 0) |
+
+Both Wii and GameCube Dolphin LLE captured one stop-looping
+command and one FINISHED. The strict comparison rejects the
+single native guard sample at frame 812. With the scoped
+`--adpcm-loop-exit-approved-difference` option, the checker
+requires that known count overrun on C and silence on Rust,
+with no other raw differences. The full PCM SHA-256 digests are:
+
+| Driver | SHA-256 |
+| --- | --- |
+| Pinned C | `3d317c23d0bff374b05e24d3190c1f1f0b29f1e0a772f5b518736bc8985ef559` |
+| Rust | `1b4619653e73f19bdf4b0fa546ee0b595eb1a7aa8b2993e9bbd71d86df5355a8` |
+
+The test does not claim callback-timing parity or physical output.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -449,7 +490,8 @@ scratch parent for each rate and profile. Use
 `48000 loop-exit` to stop looping. Use `48000 adpcm` for ADPCM, or `48000 adpcm-end` for natural
 completion, `48000 adpcm-stream` for stream refill, or
 `48000 adpcm-starve` for late data after FINISHED. Use `48000 adpcm-restart` for the
-explicit restart or `48000 adpcm-loop` for a repeating ADPCM voice.
+explicit restart, `48000 adpcm-loop` for a repeating ADPCM voice,
+or `48000 adpcm-loop-exit` to stop that loop.
 
 ## Reproduce the Rust fixtures
 
@@ -471,7 +513,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm-stream` for stream refill, or
 `--probe-features adpcm-starve` for late data after FINISHED, or
 `--probe-features adpcm-restart` for explicit restart, or
-`--probe-features adpcm-loop` for ADPCM looping.
+`--probe-features adpcm-loop` for ADPCM looping, or
+`--probe-features adpcm-loop-exit` to stop that loop.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -491,7 +534,8 @@ for ADPCM, `--profile adpcm-end` for natural completion, or
 `--profile adpcm-stream` for stream refill, or
 `--profile adpcm-starve` for late data after FINISHED, or
 `--profile adpcm-restart` for explicit restart, or
-`--profile adpcm-loop` for ADPCM looping. Use
+`--profile adpcm-loop` for ADPCM looping, or
+`--profile adpcm-loop-exit` to stop that loop. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

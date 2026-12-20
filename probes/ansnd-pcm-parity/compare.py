@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -144,6 +144,50 @@ def adpcm_loop_levels():
         yield sample // 4, sample // 2
         newer, older = sample, newer
         cursor += 1
+
+
+def adpcm_loop_exit_evidence(data, receipt):
+    # Keep the unmodified first bank and every bank after it. Identify the
+    # unambiguous two-sample tail marker, then prove its phase and all PCM.
+    frames = list(struct.iter_unpack(">hh", data))
+    marker = [(1036, 2072), (-792, -1584)]
+    onsets = [i for i in range(len(frames) - 1) if frames[i:i+2] == marker]
+    # The marker recurs within block 6; its first occurrence is the onset.
+    if not onsets:
+        raise ValueError(f"{receipt['backend']}: missing ADPCM loop-exit tail marker")
+    onset = onsets[0]
+    logical_end = onset + 28
+    if (onset < ADPCM_LOOP_END or (onset - ADPCM_LOOP_END) % (ADPCM_LOOP_END - ADPCM_LOOP_START)
+            or logical_end >= len(frames) - 240):
+        raise ValueError(f"{receipt['backend']}: invalid ADPCM loop-exit tail phase {onset}")
+    cursor = 0
+    newer, older = 1536, -2048
+    tail_residuals = {84: 64, 85: -96, 98: -32, 99: 64}
+    for i, got in enumerate(frames[:logical_end]):
+        if cursor == ADPCM_LOOP_END and i < onset:
+            cursor = ADPCM_LOOP_START
+            newer, older = -3072, 4096
+        sample = older + (ADPCM_LOOP_MARKERS.get(cursor, 0) << 4) + tail_residuals.get(cursor, 0)
+        want = sample // 4, sample // 2
+        if got != want:
+            raise ValueError(f"{receipt['backend']}: independent ADPCM loop-exit PCM differs at frame {i}: {got} != {want}")
+        newer, older = sample, newer
+        cursor += 1
+    guard = frames[logical_end]
+    allowed_guard = ((0, 0), (2560, 5120)) if receipt["backend"] == "c" else ((0, 0),)
+    if guard not in allowed_guard:
+        raise ValueError(f"{receipt['backend']}: unexpected ADPCM loop-exit boundary sample {guard}")
+    if any(pair != (0, 0) for pair in frames[logical_end+1:]):
+        raise ValueError(f"{receipt['backend']}: non-silent ADPCM loop-exit after the boundary")
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(),
+                oracle_capture_frames=len(frames), first_tail_frame=onset,
+                last_logical_frame=logical_end-1,
+                boundary_frame=[logical_end, *guard],
+                first_permanent_silent_frame=logical_end + (guard != (0, 0)),
+                wrap_frames=list(range(ADPCM_LOOP_END, onset, ADPCM_LOOP_END - ADPCM_LOOP_START)),
+                tail_landmarks=[[i, *frames[i]] for i in (onset-1,onset,onset+1,onset+14,onset+15,logical_end-1)],
+                command_count=receipt["command_count"], finished_count=receipt["finished_count"],
+                raw_trigger_ordinal=receipt["trigger_ordinal"])
 
 
 def restart_b_levels():
@@ -273,12 +317,12 @@ def read_capture(directory, backend):
     profile = receipt.get("profile")
     if profile not in PROFILES or (profile != "single" and rate != 48000):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
-    count = (EXIT_BANKS if profile == "loop-exit" else ADPCM_END_BANKS if profile == "adpcm-end"
+    count = (EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile == "adpcm-end"
              else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else
              ADPCM_RESTART_BANKS if profile == "adpcm-restart" else 3)
     if len(data) != count * 960:
         raise ValueError(f"{backend}: wrong capture bank count")
-    if profile == "loop-exit":
+    if profile in ("loop-exit", "adpcm-loop-exit"):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
             raise ValueError(f"{backend}: invalid exit event metadata {event!r}")
@@ -403,9 +447,35 @@ def approved_adpcm_restart(expected, actual, observed, mode, source_rate):
                 callback_timing_parity_qualified=False, observed=observed)
 
 
+def approved_adpcm_loop_exit(expected, actual, observed, mode, source_rate):
+    # This exception is only the pinned native C declared-length overrun.
+    # The fixture retains the original raw callback ordinals without aligning PCM.
+    c, rust = observed["c"], observed["rust"]
+    boundary = 812 * 4
+    if any(r["first_tail_frame"] != 784 or r["last_logical_frame"] != 811
+           or r["oracle_capture_frames"] != 1200 for r in (c, rust)):
+        raise ValueError("ADPCM loop-exit tail and end must retain their measured raw phase")
+    if (c["boundary_frame"] != [812, 2560, 5120] or rust["boundary_frame"] != [812, 0, 0]
+            or c["first_permanent_silent_frame"] != 813 or rust["first_permanent_silent_frame"] != 812
+            or expected[:boundary] != actual[:boundary] or expected[boundary+4:] != actual[boundary+4:]
+            or expected[boundary:boundary+4] != struct.pack(">hh", 2560, 5120)
+            or actual[boundary:boundary+4] != bytes(4)):
+        raise ValueError("unexpected PCM outside the approved ADPCM loop-exit guard sample")
+    if (c["pcm_sha256"], rust["pcm_sha256"]) != (
+            "3d317c23d0bff374b05e24d3190c1f1f0b29f1e0a772f5b518736bc8985ef559",
+            "1b4619653e73f19bdf4b0fa546ee0b595eb1a7aa8b2993e9bbd71d86df5355a8"):
+        raise ValueError("ADPCM loop-exit PCM does not match the retained per-backend digests")
+    return dict(mode=mode, profile="adpcm-loop-exit", source_rate=source_rate,
+                differential_pass=False, approved_difference_pass=True,
+                approved_difference="rust_stops_adpcm_loop_exit_at_declared_decoded_length",
+                compared_bytes=len(expected), logical_matched_frames=812,
+                oracle_capture_frames_per_backend=1200,
+                callback_timing_parity_qualified=False, observed=observed)
+
+
 def main(c_directory, rust_directory, profile="single", approved_difference=False,
          approved_stream_difference=False, approved_starve_difference=False,
-         approved_restart_difference=False):
+         approved_restart_difference=False, approved_loop_exit_difference=False):
     if approved_difference and profile != "adpcm-end":
         raise ValueError("--adpcm-end-approved-difference requires --profile adpcm-end")
     if approved_stream_difference and profile != "adpcm-stream":
@@ -414,6 +484,8 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         raise ValueError("--adpcm-starve-approved-difference requires --profile adpcm-starve")
     if approved_restart_difference and profile != "adpcm-restart":
         raise ValueError("--adpcm-restart-approved-difference requires --profile adpcm-restart")
+    if approved_loop_exit_difference and profile != "adpcm-loop-exit":
+        raise ValueError("--adpcm-loop-exit-approved-difference requires --profile adpcm-loop-exit")
     c, expected = read_capture(c_directory, "c")
     rust, actual = read_capture(rust_directory, "rust")
     if c["mode"] != rust["mode"] or c["mode"] not in ("Wii", "GameCube"):
@@ -466,12 +538,28 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         if actual != expected:
             print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
                                   differential_pass=False, observed=restart), indent=2))
+    adpcm_exit = None
+    if profile == "adpcm-loop-exit":
+        adpcm_exit = {"c": adpcm_loop_exit_evidence(expected, c),
+                      "rust": adpcm_loop_exit_evidence(actual, rust)}
+        if approved_loop_exit_difference:
+            print(json.dumps(approved_adpcm_loop_exit(expected, actual, adpcm_exit, c["mode"], source_rate),
+                             indent=2))
+            return
+        if actual != expected:
+            print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                                  differential_pass=False, observed=adpcm_exit), indent=2))
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))
                      if c_byte != rust_byte)
         raise ValueError(f"PCM differs at byte {index}: C={expected[index]:02x}, Rust={actual[index]:02x}")
     digest = hashlib.sha256(actual).hexdigest()
     landmarks = {}
+    if profile == "adpcm-loop-exit":
+        print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                              differential_pass=True, matched_bytes=len(actual), oracle_frames=len(actual) // 4,
+                              oracle_max_error=0, pcm_sha256=digest, observed=adpcm_exit), indent=2))
+        return
     if profile == "adpcm-restart":
         output = dict(mode=c["mode"], source_rate=source_rate, profile=profile,
                       differential_pass=True, matched_bytes=len(actual), oracle_frames=len(actual) // 4,
@@ -569,10 +657,12 @@ if __name__ == "__main__":
                         help="validate only the approved guarded ADPCM starvation fixture difference")
     parser.add_argument("--adpcm-restart-approved-difference", action="store_true",
                         help="validate only the approved two ADPCM restart guard frames")
+    parser.add_argument("--adpcm-loop-exit-approved-difference", action="store_true",
+                        help="validate only the approved ADPCM loop-exit guard sample")
     args = parser.parse_args()
     try:
         main(args.c, args.rust, args.profile, args.adpcm_end_approved_difference,
              args.adpcm_stream_approved_difference, args.adpcm_starve_approved_difference,
-             args.adpcm_restart_approved_difference)
+             args.adpcm_restart_approved_difference, args.adpcm_loop_exit_approved_difference)
     except (KeyError, OSError, ValueError) as error:
         raise SystemExit(f"FAIL: {error}")

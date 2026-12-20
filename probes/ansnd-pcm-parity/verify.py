@@ -10,13 +10,13 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13}
 
 
 def capture(args):
     if args.profile != "single" and args.source_rate != 48000:
         raise ValueError(f"{args.profile} profile requires a 48000 Hz source")
-    is_exit = args.profile == "loop-exit"
+    is_exit = args.profile in ("loop-exit", "adpcm-loop-exit")
     is_adpcm_end = args.profile == "adpcm-end"
     is_adpcm_stream = args.profile == "adpcm-stream"
     is_adpcm_starve = args.profile == "adpcm-starve"

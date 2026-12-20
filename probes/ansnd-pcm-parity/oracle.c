@@ -21,14 +21,16 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 12
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), or 12 (adpcm-loop)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 13
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), or 13 (adpcm-loop-exit)"
 #endif
 #if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
 #if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
 #error "The loop profiles require a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 7
 #error "The ADPCM profile requires a 48000 Hz source"
+#elif ANSND_TEST_PROFILE == 13
+#error "The ADPCM-loop-exit profile requires a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 12
 #error "The ADPCM-loop profile requires a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 11
@@ -48,7 +50,7 @@ enum {
     FRAME_COUNT = 1536,
     ADPCM_BLOCK_BYTES = 8,
     ADPCM_BLOCK_SAMPLES = 14,
-    ADPCM_BLOCKS = ANSND_TEST_PROFILE == 12 ? 8 : ANSND_TEST_PROFILE >= 8 ? 36 : 96,
+    ADPCM_BLOCKS = ANSND_TEST_PROFILE >= 12 ? 8 : ANSND_TEST_PROFILE >= 8 ? 36 : 96,
     REFILL_BLOCKS = ANSND_TEST_PROFILE == 11 ? 24 : 40,
     ADPCM_GUARD_BLOCKS = 4,
     SINGLE = 0,
@@ -61,6 +63,7 @@ enum {
     ADPCM_END = 8,
     ADPCM_STREAM = 9,
     ADPCM_STARVE = 10,
+    ADPCM_LOOP_EXIT = 13,
     LOOPING = ANSND_TEST_PROFILE == LOOP || ANSND_TEST_PROFILE == LOOP_EXIT,
     LOGICAL_FRAMES = ANSND_TEST_PROFILE == LOOP_EXIT ? 458 : FRAME_COUNT,
     MULTIVOICE = ANSND_TEST_PROFILE >= CLIP && ANSND_TEST_PROFILE <= GAINS,
@@ -69,7 +72,8 @@ enum {
     SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
     BANK_BYTES = 960,
     BANK_COUNT = ANSND_TEST_PROFILE == 11 ? 10 :
-                 ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ? 5 :
+                 ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ||
+                 ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? 5 :
                  ANSND_TEST_PROFILE == ADPCM_END ? 4 : 3,
     BANK_POINTER_COUNT = 3,
     MARKER = 0x50434d42,
@@ -108,7 +112,7 @@ enum {
     META_RESTART_POINTER_4,
     META_LOOP_FINISHED = 9,
     META_WORDS = ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
-                 ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
+                 ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_END ? META_ADPCM_POINTER_4 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_STREAM ? 10 : META_PROFILE + 1,
     META_ADPCM_REFILL_OFFERED = 9,
@@ -198,7 +202,7 @@ static int timed_out(u64 start)
     return ticks_to_millisecs(gettime() - start) >= WAIT_MS;
 }
 
-#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12
+#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE >= 12
 static void record_voice_state(void *context, s32 state)
 {
     (void)context;
@@ -267,7 +271,7 @@ static void capture(void *buffer, u32 length, void *context)
             ++PCM_META[META_LEADING_ZERO];
             return;
         }
-#if ANSND_TEST_PROFILE == 6
+#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 13
         // Native postmix runs after the current request has sent PREPARE.
         // This command will update the live parameters on the next request.
         int rc = ansnd_stop_looping(0);
@@ -283,7 +287,7 @@ static void capture(void *buffer, u32 length, void *context)
     if (count < BANK_POINTER_COUNT) {
         PCM_META[META_FIRST_POINTER + count] = pointer;
     }
-#if ANSND_TEST_PROFILE == 6
+#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 13
     else {
         PCM_META[META_EXIT_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
     }
@@ -340,7 +344,14 @@ int main(void)
 
 #if ANSND_TEST_PROFILE >= 7
     for (unsigned int b = 0; b < ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS; ++b) {
-#if ANSND_TEST_PROFILE == 12
+#if ANSND_TEST_PROFILE >= 12
+#if ANSND_TEST_PROFILE == 13
+        if (b == 6 || b == 7) {
+            samples[b][0] = 0x15;
+            samples[b][1] = b == 6 ? 0x2d : 0xf2;
+            continue;
+        }
+#endif
         if (b >= 6) {
             samples[b][0] = 0x0b;
             memset(&samples[b][1], 0x5b, ADPCM_BLOCK_BYTES - 1);
@@ -435,7 +446,7 @@ int main(void)
         .right_volume = 0.25f,
         .data_ptr = sample_address,
         .sample_count = ADPCM_BLOCKS * ADPCM_BLOCK_SAMPLES,
-#if ANSND_TEST_PROFILE == 12
+#if ANSND_TEST_PROFILE >= 12
         .initial_predictor_scale = 0x14,
         .initial_sample_history_1 = 1536,
         .initial_sample_history_2 = (u16)-2048,
@@ -453,7 +464,7 @@ int main(void)
         .decode_coefficients = {[3] = 2048},
         .stream_callback = offer_refill,
 #endif
-#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12
+#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE >= 12
         .voice_callback = record_voice_state,
 #endif
     };
@@ -577,7 +588,7 @@ int main(void)
 #endif
         if (PCM_META[META_CAPTURED] == BANK_COUNT) {
             ansnd_uninitialize();
-#if ANSND_TEST_PROFILE == 6
+#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 13
             if (PCM_META[META_EXIT_COMMANDS] != 1 || PCM_META[META_FINISHED_EVENTS] != 1) {
                 finish(failure(11, (int)PCM_META[META_FINISHED_EVENTS]));
             }

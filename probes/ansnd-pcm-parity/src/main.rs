@@ -101,6 +101,25 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "adpcm-loop-exit",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -151,7 +170,8 @@ const ADPCM_END: bool = cfg!(feature = "adpcm-end");
 const STARVE: bool = cfg!(feature = "adpcm-starve");
 const ADPCM_STREAM: bool = cfg!(feature = "adpcm-stream") || STARVE;
 const RESTART: bool = cfg!(feature = "adpcm-restart");
-const ADPCM_LOOP: bool = cfg!(feature = "adpcm-loop");
+const ADPCM_LOOP_EXIT: bool = cfg!(feature = "adpcm-loop-exit");
+const ADPCM_LOOP: bool = cfg!(feature = "adpcm-loop") || ADPCM_LOOP_EXIT;
 const ADPCM: bool = ADPCM_LOOP || RESTART || cfg!(feature = "adpcm") || ADPCM_END || ADPCM_STREAM;
 const ADPCM_BLOCKS: usize = if ADPCM_LOOP {
     8
@@ -166,7 +186,7 @@ const BANK_SIZE: usize = 960;
 const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
 const CAPTURED_BANKS: usize = if RESTART {
     10
-} else if LOOP_EXIT || STARVE {
+} else if LOOP_EXIT || ADPCM_LOOP_EXIT || STARVE {
     5
 } else if ADPCM_END {
     4
@@ -177,7 +197,7 @@ const META_WORDS: usize = if RESTART {
     22
 } else if STARVE {
     17
-} else if LOOP_EXIT {
+} else if LOOP_EXIT || ADPCM_LOOP_EXIT {
     14
 } else if ADPCM_END {
     12
@@ -204,7 +224,9 @@ const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if ADPCM_LOOP {
+const PROFILE: u32 = if ADPCM_LOOP_EXIT {
+    13
+} else if ADPCM_LOOP {
     12
 } else if RESTART {
     11
@@ -296,6 +318,9 @@ const fn make_input(variant: usize) -> AlignedInput {
                     } else if block == 5 {
                         input[base + 7] = 0xe0; // Sample 12, high nibble.
                     }
+                } else if ADPCM_LOOP_EXIT && block < ADPCM_BLOCKS {
+                    input[base] = 0x15;
+                    input[base + 1] = if block == 6 { 0x2d } else { 0xf2 };
                 } else {
                     // Poison the unused logical tail and the initialized guard.
                     input[base] = 0x0b;
@@ -432,13 +457,18 @@ static mut PCM_BANKS: [[u8; BANK_SIZE]; CAPTURED_BANKS] = [[0; BANK_SIZE]; CAPTU
 #[unsafe(no_mangle)]
 static mut PCM_META: [u32; META_WORDS] = [0; META_WORDS];
 
-#[cfg(feature = "loop-exit")]
+#[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
 static COMMAND_COUNT: AtomicU32 = AtomicU32::new(0);
-#[cfg(any(feature = "loop-exit", feature = "adpcm-end", feature = "adpcm-loop"))]
+#[cfg(any(
+    feature = "loop-exit",
+    feature = "adpcm-loop-exit",
+    feature = "adpcm-end",
+    feature = "adpcm-loop"
+))]
 static FINISHED_COUNT: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "adpcm-end")]
 static FINISHED_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
-#[cfg(feature = "loop-exit")]
+#[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
 static TRIGGER_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 
 #[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
@@ -629,7 +659,7 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
         if let Some(initial) = initial_image.take() {
             *block = initial;
         }
-        #[cfg(feature = "loop-exit")]
+        #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
         if !queue_loop_exit(&mut engine.voices, *id, block) {
             CALLBACK_FAILED.store(true, Ordering::Release);
             return;
@@ -639,7 +669,19 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
             CALLBACK_FAILED.store(true, Ordering::Release);
             return;
         }
-        match engine.voices.prepare_cycle(*id, block) {
+        #[cfg(feature = "adpcm-loop-exit")]
+        let saved_decoder = {
+            let mut state = [0; 10];
+            state.copy_from_slice(&block.bytes()[0x31 * 2..0x36 * 2]);
+            state
+        };
+        let prepared = engine.voices.prepare_cycle(*id, block);
+        #[cfg(feature = "adpcm-loop-exit")]
+        if block.bytes()[0x31 * 2..0x36 * 2] != saved_decoder {
+            CALLBACK_FAILED.store(true, Ordering::Release);
+            return;
+        }
+        match prepared {
             #[cfg(feature = "adpcm-restart")]
             Ok(true) => {
                 let finished = RESTART_META[0].fetch_add(1, Ordering::Relaxed);
@@ -650,7 +692,11 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
                     CALLBACK_FAILED.store(true, Ordering::Release);
                 }
             }
-            #[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
+            #[cfg(any(
+                feature = "loop-exit",
+                feature = "adpcm-loop-exit",
+                feature = "adpcm-end"
+            ))]
             Ok(true) => {
                 #[cfg(feature = "adpcm-end")]
                 if FINISHED_COUNT.load(Ordering::Relaxed) == 0 {
@@ -670,7 +716,7 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
     }
 }
 
-#[cfg(feature = "loop-exit")]
+#[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
 fn queue_loop_exit(voices: &mut Voices<'_>, id: usize, block: &ParameterBlock) -> bool {
     let ordinal = COUNT.load(Ordering::Acquire);
     if ordinal != 2 || COMMAND_COUNT.load(Ordering::Relaxed) != 0 {
@@ -689,7 +735,8 @@ fn queue_loop_exit(voices: &mut Voices<'_>, id: usize, block: &ParameterBlock) -
             bytes[offset + 3],
         ])
     };
-    if address(0x31).checked_sub(address(0x2d)) != Some(218) {
+    let cursor = if ADPCM_LOOP_EXIT { 24 } else { 218 };
+    if address(0x31).checked_sub(address(0x2d)) != Some(cursor) {
         return false;
     }
     if voices.stop_looping(id).is_err() {
@@ -797,11 +844,15 @@ fn restart_voice(
 
 fn capture_complete() -> bool {
     let complete = COUNT.load(Ordering::Acquire) == CAPTURED_BANKS as u32;
-    #[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
+    #[cfg(any(
+        feature = "loop-exit",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-end"
+    ))]
     let complete = complete && FINISHED_COUNT.load(Ordering::Acquire) == 1;
     #[cfg(feature = "adpcm-loop")]
     let complete = complete && FINISHED_COUNT.load(Ordering::Acquire) == 0;
-    #[cfg(feature = "loop-exit")]
+    #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
     let complete = complete && COMMAND_COUNT.load(Ordering::Acquire) == 1;
     #[cfg(feature = "adpcm-stream")]
     let complete = complete && OFFERED.load(Ordering::Acquire) == 1;
@@ -994,15 +1045,15 @@ fn finish(status: u32) -> ! {
         POINTERS[4].load(Ordering::Relaxed),
         #[cfg(feature = "adpcm-starve")]
         STARVE_COUNTS[FINISH_RETAINED].load(Ordering::Relaxed),
-        #[cfg(feature = "loop-exit")]
+        #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
         COMMAND_COUNT.load(Ordering::Relaxed),
-        #[cfg(feature = "loop-exit")]
+        #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
         FINISHED_COUNT.load(Ordering::Relaxed),
-        #[cfg(feature = "loop-exit")]
+        #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
         TRIGGER_ORDINAL.load(Ordering::Relaxed),
-        #[cfg(feature = "loop-exit")]
+        #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
         POINTERS[3].load(Ordering::Relaxed),
-        #[cfg(feature = "loop-exit")]
+        #[cfg(any(feature = "loop-exit", feature = "adpcm-loop-exit"))]
         POINTERS[4].load(Ordering::Relaxed),
         #[cfg(feature = "adpcm-end")]
         FINISHED_COUNT.load(Ordering::Relaxed),
