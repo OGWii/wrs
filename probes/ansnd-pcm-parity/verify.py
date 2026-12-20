@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19, "pcm-stereo8": 20}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19, "pcm-stereo8": 20, "pcm-delay": 21}
 
 
 def capture(args):
@@ -29,7 +29,7 @@ def capture(args):
     is_adpcm_loop = args.profile == "adpcm-loop"
     bank_count = 10 if is_adpcm_restart else 5 if is_exit or is_adpcm_starve else 4 if is_adpcm_end else 3
     meta_words = (22 if is_adpcm_restart else 17 if is_adpcm_starve else 14 if is_exit else
-                  12 if is_adpcm_end else 10 if is_adpcm_stream or is_adpcm_loop else 9)
+                  12 if is_adpcm_end else 10 if is_adpcm_stream or is_adpcm_loop or args.profile == "pcm-delay" else 9)
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -211,6 +211,12 @@ DebugModeEnabled=True
         if meta[9] != 0:
             raise RuntimeError(f"looping ADPCM unexpectedly finished: {meta[9]}")
         receipt["finished_count"] = meta[9]
+    if args.profile == "pcm-delay":
+        if meta[9] != 2500:
+            raise RuntimeError(f"PCM delay requires a reported request of 2500 us, saw {meta[9]}")
+        if any(left != 4096 for _, left in struct.iter_unpack(">hh", samples)):
+            raise RuntimeError("PCM delay left marker must span all retained frames")
+        receipt["requested_delay_us"] = meta[9]
     (run / "banks.pcm").write_bytes(samples)
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

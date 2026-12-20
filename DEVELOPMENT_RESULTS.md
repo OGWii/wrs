@@ -3181,3 +3181,12 @@ GameCube Dolphin LLE. The trace verified interleaved signed byte
 decoding and separate channel gains. All six checks were exact,
 including four silent-channel checks. No production code changed
 and no physical hardware ran.
+
+## 2026-12-20: ANSND subcycle PCM playback delay
+
+The [2,500 µs delay fixture](probes/ansnd-pcm-parity/README.md#delayed-pcm-onset-within-one-output-bank)
+matched all 720 frames against pinned C on Wii and GameCube
+Dolphin LLE. The delayed right voice began at frame 120
+relative to the undelayed left marker, with no early source
+reads. Longer delays and hardware timing remain open. No
+production implementation changed and no physical hardware ran.

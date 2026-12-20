@@ -281,6 +281,33 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "pcm-delay",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-half-rate",
+        feature = "adpcm-half-rate-end",
+        feature = "pcm-32k",
+        feature = "pcm-96k",
+        feature = "pcm-stereo",
+        feature = "pcm-mono8",
+        feature = "pcm-stereo8"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -372,7 +399,7 @@ const META_WORDS: usize = if RESTART {
     14
 } else if ADPCM_END {
     12
-} else if ADPCM_STREAM || ADPCM_LOOP {
+} else if ADPCM_STREAM || ADPCM_LOOP || PCM_DELAY {
     10
 } else {
     9
@@ -400,7 +427,12 @@ const PCM_96K: bool = cfg!(feature = "pcm-96k");
 const PCM_STEREO: bool = cfg!(feature = "pcm-stereo");
 const PCM_MONO8: bool = cfg!(feature = "pcm-mono8");
 const PCM_STEREO8: bool = cfg!(feature = "pcm-stereo8");
-const PROFILE: u32 = if PCM_STEREO8 {
+const PCM_DELAY: bool = cfg!(feature = "pcm-delay");
+#[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
+const DELAY_US: u32 = 2500;
+const PROFILE: u32 = if PCM_DELAY {
+    21
+} else if PCM_STEREO8 {
     20
 } else if PCM_MONO8 {
     19
@@ -446,7 +478,7 @@ const PROFILE: u32 = if PCM_STEREO8 {
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const VOICE_COUNT: usize = if ORDER {
     3
-} else if CLIP || GAINS {
+} else if CLIP || GAINS || PCM_DELAY {
     2
 } else {
     1
@@ -459,7 +491,7 @@ const NEGATIVE_SLOT: usize = if ORDER_A {
 } else {
     usize::MAX
 };
-const INPUT_COUNT: usize = if ORDER || GAINS { 2 } else { 1 };
+const INPUT_COUNT: usize = if ORDER || GAINS || PCM_DELAY { 2 } else { 1 };
 const INPUT_BYTES: usize = if ADPCM {
     ADPCM_STORED_BLOCKS * 8
         + if ADPCM_STREAM {
@@ -636,7 +668,13 @@ const fn make_input(variant: usize) -> AlignedInput {
             index += 1;
             continue;
         }
-        let value = if LOOP || LOOP_EXIT {
+        let value = if PCM_DELAY {
+            if variant == 0 {
+                8192
+            } else {
+                [16_384, -8192, 4096, -12_288, 6144, -4096][plateau % 6]
+            }
+        } else if LOOP || LOOP_EXIT {
             16 * (index as i16 - 300)
         } else if GAINS && variant == 1 {
             GAINS_OTHER_PLATEAUS[plateau % GAINS_OTHER_PLATEAUS.len()]
@@ -800,7 +838,9 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         }
         #[cfg(feature = "adpcm-restart")]
         RESTART_META[5].fetch_add(1, Ordering::Relaxed);
-        let (input, volume) = if GAINS {
+        let (input, volume) = if PCM_DELAY {
+            (index, [[0.5, 0.0], [0.0, 0.25]][index])
+        } else if GAINS {
             (index, [[0.75, 0.25], [0.875, 0.5]][index])
         } else if CLIP || ORDER {
             (usize::from(index == NEGATIVE_SLOT), [1.0; 2])
@@ -819,7 +859,7 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
             Format::Mono16Be
         };
         let samples = Samples::new(&INPUTS[input].0, format, LOGICAL_FRAMES)?;
-        voices.configure(
+        voices.configure_delayed(
             id,
             Config {
                 samples,
@@ -837,6 +877,7 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
                 pitch: 1.0,
                 volume,
             },
+            if PCM_DELAY && index == 1 { DELAY_US } else { 0 },
         )?;
         voices.start(id, false)?;
         let image = if ADPCM_LOOP {
@@ -1251,6 +1292,8 @@ fn finish(status: u32) -> ! {
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
         PROFILE,
+        #[cfg(feature = "pcm-delay")]
+        DELAY_US,
         #[cfg(feature = "adpcm-loop")]
         FINISHED_COUNT.load(Ordering::Relaxed),
         #[cfg(feature = "adpcm-restart")]

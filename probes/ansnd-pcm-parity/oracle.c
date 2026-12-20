@@ -21,14 +21,17 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 20
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), 18 (pcm-stereo), 19 (pcm-mono8), or 20 (pcm-stereo8)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 21
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), 18 (pcm-stereo), 19 (pcm-mono8), 20 (pcm-stereo8), or 21 (pcm-delay)"
 #endif
 #if (ANSND_TEST_PROFILE == 16) != (ANSND_TEST_SOURCE_RATE == 32000)
 #error "The 32000 Hz source is required and only supported by pcm-32k"
 #endif
 #if (ANSND_TEST_PROFILE == 17) != (ANSND_TEST_SOURCE_RATE == 96000)
 #error "The 96000 Hz source is required and only supported by pcm-96k"
+#endif
+#if ANSND_TEST_PROFILE == 21 && ANSND_TEST_SOURCE_RATE != 48000
+#error "The pcm-delay profile requires a 48000 Hz source"
 #endif
 #if ANSND_TEST_PROFILE == 20 && ANSND_TEST_SOURCE_RATE != 48000
 #error "The pcm-stereo8 profile requires a 48000 Hz source"
@@ -88,10 +91,11 @@ enum {
     LOOPING = ANSND_TEST_PROFILE == LOOP || ANSND_TEST_PROFILE == LOOP_EXIT,
     LOGICAL_FRAMES = ANSND_TEST_PROFILE == LOOP_EXIT ? 458 : FRAME_COUNT,
     MULTIVOICE = ANSND_TEST_PROFILE >= CLIP && ANSND_TEST_PROFILE <= GAINS,
-    VOICE_COUNT = !MULTIVOICE ? 1 :
+    DELAY_US = 2500,
+    VOICE_COUNT = ANSND_TEST_PROFILE == 21 ? 2 : !MULTIVOICE ? 1 :
                   ANSND_TEST_PROFILE == ORDER_A || ANSND_TEST_PROFILE == ORDER_B ? 3 : 2,
     PCM_CHANNELS = ANSND_TEST_PROFILE == 18 || ANSND_TEST_PROFILE == 20 ? 2 : 1,
-    SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
+    SAMPLE_VARIANTS = ANSND_TEST_PROFILE == 21 ? 2 : ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
     BANK_BYTES = 960,
     BANK_COUNT = ANSND_TEST_PROFILE == 11 ? 10 :
                  ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ||
@@ -133,7 +137,8 @@ enum {
     META_RESTART_ALLOCATIONS,
     META_RESTART_POINTER_4,
     META_LOOP_FINISHED = 9,
-    META_WORDS = ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
+    META_REQUESTED_DELAY = 9,
+    META_WORDS = ANSND_TEST_PROFILE == 21 ? META_REQUESTED_DELAY + 1 : ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
                  ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_END || ANSND_TEST_PROFILE == 15 ? META_ADPCM_POINTER_4 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_STREAM ? 10 : META_PROFILE + 1,
@@ -210,6 +215,9 @@ static __attribute__((noreturn)) void finish(uint32_t status)
     PCM_META[META_STATUS] = status;
     PCM_META[META_SOURCE_RATE] = ANSND_TEST_SOURCE_RATE;
     PCM_META[META_PROFILE] = ANSND_TEST_PROFILE;
+#if ANSND_TEST_PROFILE == 21
+    PCM_META[META_REQUESTED_DELAY] = DELAY_US;
+#endif
     PCM_META[META_MARKER] = MARKER;
     DCFlushRange(PCM_BANKS, sizeof PCM_BANKS);
     DCFlushRange((void *)PCM_META, sizeof PCM_META);
@@ -295,6 +303,13 @@ static void capture(void *buffer, u32 length, void *context)
             ++PCM_META[META_LEADING_ZERO];
             return;
         }
+#if ANSND_TEST_PROFILE == 21
+        // The undelayed left marker anchors the start even if the right is silent.
+        if (bytes[2] != 0x10 || bytes[3] != 0x00) {
+            PCM_META[META_STATUS] = failure(7, 2);
+            return;
+        }
+#endif
 #if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 13
         // Native postmix runs after the current request has sent PREPARE.
         // This command will update the live parameters on the next request.
@@ -333,7 +348,7 @@ static void capture(void *buffer, u32 length, void *context)
     PCM_META[META_CAPTURED] = count + 1;
 }
 
-#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE >= 16
+#if ANSND_TEST_PROFILE < 9 || (ANSND_TEST_PROFILE >= 16 && ANSND_TEST_PROFILE <= 20)
 static int start_voices(const s32 voices[VOICE_COUNT])
 {
 #if ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 5
@@ -413,7 +428,11 @@ int main(void)
     }
 #else
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
-#if ANSND_TEST_PROFILE == 20
+#if ANSND_TEST_PROFILE == 21
+        static const int16_t right[] = {16384, -8192, 4096, -12288, 6144, -4096};
+        samples[0][i] = 8192;
+        samples[1][i] = right[(i / 120) % (sizeof right / sizeof right[0])];
+#elif ANSND_TEST_PROFILE == 20
         static const int8_t left[] = {-100, 0, 60, -32, 0, 100};
         static const int8_t right[] = {0, 75, -45, 0, -112, -1};
         unsigned int plateau = (i / 120) % (sizeof left / sizeof left[0]);
@@ -543,7 +562,7 @@ int main(void)
     };
 #endif
     u64 start = gettime();
-#if ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 15
+#if (ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 15) || ANSND_TEST_PROFILE == 21
     // Let the DSP task finish asynchronous initialization before configuring
     // the stream. The first postmix is silent because no voice is allocated.
     while (PCM_META[META_LEADING_ZERO] == 0) {
@@ -553,6 +572,35 @@ int main(void)
         usleep(1000);
     }
 #endif
+#if ANSND_TEST_PROFILE == 21
+    // Configure and arm both allocated slots before either descriptor can
+    // reach PREPARE. There are no waits while IRQs are masked.
+    u32 irq = IRQ_Disable();
+    unsigned int stage = 5;
+    rc = ANSND_ERROR_OK;
+    for (unsigned int i = 0; i < VOICE_COUNT && rc == ANSND_ERROR_OK; ++i) {
+        s32 id = ansnd_allocate_voice();
+        if (id != (s32)i) {
+            stage = 5;
+            rc = id < 0 ? id : ANSND_ERROR_INVALID_INPUT;
+            break;
+        }
+        config.frame_data_ptr = sample_address + i * sizeof samples[0];
+        config.left_volume = i == 0 ? 0.5f : 0.0f;
+        config.right_volume = i == 1 ? 0.25f : 0.0f;
+        config.delay = i == 1 ? DELAY_US : 0;
+        stage = 6;
+        rc = ansnd_configure_pcm_voice((u32)id, &config);
+    }
+    for (unsigned int i = 0; i < VOICE_COUNT && rc == ANSND_ERROR_OK; ++i) {
+        stage = 8;
+        rc = ansnd_start_voice(i);
+    }
+    IRQ_Restore(irq);
+    if (rc != ANSND_ERROR_OK) {
+        finish(failure(stage, rc));
+    }
+#else
     s32 voices[VOICE_COUNT];
     for (unsigned int i = 0; i < VOICE_COUNT; ++i) {
         voices[i] = ansnd_allocate_voice();
@@ -596,7 +644,7 @@ int main(void)
         }
     }
 
-#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE >= 16
+#if ANSND_TEST_PROFILE < 9 || (ANSND_TEST_PROFILE >= 16 && ANSND_TEST_PROFILE <= 20)
     start = gettime();
     do {
         rc = start_voices(voices);
@@ -608,6 +656,8 @@ int main(void)
     if (rc != ANSND_ERROR_OK) {
         finish(failure(8, rc));
     }
+
+#endif
 
 #endif
 

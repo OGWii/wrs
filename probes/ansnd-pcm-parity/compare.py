@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo", "pcm-mono8", "pcm-stereo8")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo", "pcm-mono8", "pcm-stereo8", "pcm-delay")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -367,6 +367,10 @@ def read_capture(directory, backend):
         banks = [data[i:i+960] for i in range(0, len(data), 960)]
         if len(set(banks)) != 3 or any(not any(bank) for bank in banks):
             raise ValueError(f"{backend}: PCM stereo8 requires three distinct active banks")
+    if profile == "pcm-delay":
+        delay = receipt.get("requested_delay_us")
+        if type(delay) is not int or delay != 2500:
+            raise ValueError(f"{backend}: missing or incorrect 2500 us PCM delay request")
     if profile in ("loop-exit", "adpcm-loop-exit"):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
@@ -787,6 +791,18 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         # whole-capture parity and exact silent checks are separate.
         checks = ((frame, pair, 1) for frame, pair in zip(positions, desired))
         landmarks = dict(differential_pass=True, settled_right_left=settled, zero_channel_checks=zero_checks)
+    elif profile == "pcm-delay":
+        # At nominal 48 kHz the 2.5 ms subcycle delay is 120
+        # frames on both clocks. The undelayed left marker anchors
+        # frame zero independently of any leading silent callbacks.
+        delay = 120
+        right = (4096, -2048, 1024, -3072, 1536, -1024)
+        checks = ((frame, (0 if frame < delay else right[((frame-delay)//120) % len(right)], 4096), 0)
+                  for frame in range(len(actual)//4))
+        landmarks = dict(differential_pass=True, requested_delay_us=2500, first_delayed_right_frame=delay,
+                         delay_boundary_right_left=[[frame, *struct.unpack_from(">hh", actual, 4*frame)]
+                                                    for frame in (0,119,120,121,239,240)],
+                         timing_anchor="first retained left marker bank")
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")

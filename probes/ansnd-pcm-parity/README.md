@@ -704,3 +704,25 @@ signed -1 input, which produced -64. The complete PCM SHA-256 is
 The DSP trace confirms 480, 960, and 1440 byte-addressed channel
 samples through the three captured banks. This is not a timing,
 termination, or physical hardware test.
+
+## Delayed PCM onset within one output bank
+
+The `pcm-delay` profile starts an undelayed left-only marker
+and a right-only PCM voice with a requested delay of 2,500 µs.
+At nominal 48 kHz, both drivers leave the right channel silent
+through frame 119 and begin its unadvanced source at frame 120.
+Frame zero is the start of the first retained left-marker bank,
+not a startup callback.
+
+All 720 stereo frames matched pinned C in Wii and GameCube
+Dolphin LLE. The complete PCM SHA-256 is
+`7f73ee16783a4760907fd7a256c1e61deaecd71d3c0673a30de2bc81c2748933`.
+The DSP trace confirmed the two voices were prepared together,
+the active delay field was 120, and the right input was not
+advanced during the silent portion. This does not qualify
+multi-bank delays, callback timing, termination, or physical
+playback.
+
+Build the native fixture with `48000 pcm-delay`, select
+`--probe-features pcm-delay` for Rust, and use
+`--profile pcm-delay` for capture and comparison.
