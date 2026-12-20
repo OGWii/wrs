@@ -21,14 +21,16 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 10
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), or 10 (adpcm-starve)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 11
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), or 11 (adpcm-restart)"
 #endif
 #if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
 #if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
 #error "The loop profiles require a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 7
 #error "The ADPCM profile requires a 48000 Hz source"
+#elif ANSND_TEST_PROFILE == 11
+#error "The ADPCM-restart profile requires a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 10
 #error "The ADPCM-starve profile requires a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 9
@@ -45,7 +47,7 @@ enum {
     ADPCM_BLOCK_BYTES = 8,
     ADPCM_BLOCK_SAMPLES = 14,
     ADPCM_BLOCKS = ANSND_TEST_PROFILE >= 8 ? 36 : 96,
-    REFILL_BLOCKS = 40,
+    REFILL_BLOCKS = ANSND_TEST_PROFILE == 11 ? 24 : 40,
     ADPCM_GUARD_BLOCKS = 4,
     SINGLE = 0,
     CLIP = 1,
@@ -64,7 +66,8 @@ enum {
                   ANSND_TEST_PROFILE == ORDER_A || ANSND_TEST_PROFILE == ORDER_B ? 3 : 2,
     SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
     BANK_BYTES = 960,
-    BANK_COUNT = ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ? 5 :
+    BANK_COUNT = ANSND_TEST_PROFILE == 11 ? 10 :
+                 ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ? 5 :
                  ANSND_TEST_PROFILE == ADPCM_END ? 4 : 3,
     BANK_POINTER_COUNT = 3,
     MARKER = 0x50434d42,
@@ -94,7 +97,14 @@ enum {
     META_STARVE_POINTER_4,
     META_STARVE_POINTER_5,
     META_STARVE_FINISH_BANK_COUNT,
-    META_WORDS = ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
+    META_RESTART_FINISHED = 9,
+    META_RESTART_COMMANDS,
+    META_RESTART_COMMAND_BANK,
+    META_RESTART_FINISH_A_BANK,
+    META_RESTART_FINISH_B_BANK,
+    META_RESTART_ALLOCATIONS,
+    META_RESTART_POINTER_4,
+    META_WORDS = ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_END ? META_ADPCM_POINTER_4 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_STREAM ? 10 : META_PROFILE + 1,
     META_ADPCM_REFILL_OFFERED = 9,
@@ -111,7 +121,9 @@ static _Alignas(32) int16_t samples[SAMPLE_VARIANTS][FRAME_COUNT];
 #if ANSND_TEST_PROFILE >= 9
 static _Alignas(32) uint8_t refill_samples[REFILL_BLOCKS + ADPCM_GUARD_BLOCKS][ADPCM_BLOCK_BYTES];
 static u32 refill_address;
+#endif
 
+#if ANSND_TEST_PROFILE == 9 || ANSND_TEST_PROFILE == 10
 static void offer_refill(void *context, ansnd_adpcm_data_buffer_t *buffer)
 {
     (void)context;
@@ -182,12 +194,16 @@ static int timed_out(u64 start)
     return ticks_to_millisecs(gettime() - start) >= WAIT_MS;
 }
 
-#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10
+#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11
 static void record_voice_state(void *context, s32 state)
 {
     (void)context;
     if (state == ANSND_VOICE_STATE_FINISHED) {
-#if ANSND_TEST_PROFILE == 10
+#if ANSND_TEST_PROFILE == 11
+        unsigned int epoch = PCM_META[META_RESTART_COMMANDS];
+        PCM_META[META_RESTART_FINISH_A_BANK + epoch] = PCM_META[META_CAPTURED];
+        ++PCM_META[META_RESTART_FINISHED];
+#elif ANSND_TEST_PROFILE == 10
         ++PCM_META[META_STARVE_FINISHED];
         if (PCM_META[META_STARVE_AVAILABLE] == 0) {
             PCM_META[META_STARVE_FINISH_BANK_COUNT] = PCM_META[META_CAPTURED];
@@ -273,6 +289,10 @@ static void capture(void *buffer, u32 length, void *context)
     else {
         PCM_META[META_STARVE_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
     }
+#elif ANSND_TEST_PROFILE == 11
+    else {
+        PCM_META[META_RESTART_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
+    }
 #endif
     memcpy(PCM_BANKS[count], bytes, BANK_BYTES);
     __asm__ volatile ("" ::: "memory");
@@ -348,7 +368,22 @@ int main(void)
     u32 sample_address = MEM_VIRTUAL_TO_PHYSICAL(samples);
 #if ANSND_TEST_PROFILE >= 9
     for (unsigned int b = 0; b < REFILL_BLOCKS + ADPCM_GUARD_BLOCKS; ++b) {
+#if ANSND_TEST_PROFILE == 11
+        static const int pattern[ADPCM_BLOCK_SAMPLES] = {1, 4, 2, -4, 3, 1, -3, -1, -2, 2, -1, -2, 0, 0};
+        if (b >= REFILL_BLOCKS) {
+            refill_samples[b][0] = 0x0b;
+            memset(&refill_samples[b][1], 0x5b, ADPCM_BLOCK_BYTES - 1);
+            continue;
+        }
+        refill_samples[b][0] = 0x14 + b % 4;
+        for (unsigned int j = 0; j < ADPCM_BLOCK_SAMPLES; j += 2) {
+            unsigned int high = (unsigned int)pattern[j] & 15;
+            unsigned int low = (unsigned int)pattern[j + 1] & 15;
+            refill_samples[b][1 + j / 2] = (uint8_t)((high << 4) | low);
+        }
+#else
         refill_samples[b][0] = 0x14;
+#endif
     }
     DCFlushRange(refill_samples, sizeof refill_samples);
     refill_address = MEM_VIRTUAL_TO_PHYSICAL(refill_samples);
@@ -381,11 +416,11 @@ int main(void)
         .data_ptr = sample_address,
         .sample_count = ADPCM_BLOCKS * ADPCM_BLOCK_SAMPLES,
         .initial_predictor_scale = 0x04,
-#if ANSND_TEST_PROFILE >= 9
+#if ANSND_TEST_PROFILE == 9 || ANSND_TEST_PROFILE == 10
         .decode_coefficients = {[3] = 2048},
         .stream_callback = offer_refill,
 #endif
-#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10
+#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11
         .voice_callback = record_voice_state,
 #endif
     };
@@ -424,6 +459,9 @@ int main(void)
         if (voices[i] < 0) {
             finish(failure(5, voices[i]));
         }
+#if ANSND_TEST_PROFILE == 11
+        ++PCM_META[META_RESTART_ALLOCATIONS];
+#endif
         // The native configuration places voice id n in DSP parameter block n.
         if (ANSND_TEST_PROFILE >= ORDER_A && voices[i] != (s32)i) {
             finish(failure(5, voices[i]));
@@ -479,6 +517,31 @@ int main(void)
         if (status != 0) {
             finish(status);
         }
+#if ANSND_TEST_PROFILE == 11
+        if (PCM_META[META_RESTART_FINISHED] != 0 &&
+            PCM_META[META_RESTART_COMMANDS] == 0 &&
+            PCM_META[META_CAPTURED] >= 5) {
+            ansnd_adpcm_voice_config_t next = config;
+            next.data_ptr = refill_address;
+            next.sample_count = REFILL_BLOCKS * ADPCM_BLOCK_SAMPLES;
+            next.decode_coefficients[3] = 2048;
+            next.initial_predictor_scale = 0x14;
+            next.initial_sample_history_1 = 1536;
+            next.initial_sample_history_2 = (u16)-2048;
+            u32 irq = IRQ_Disable();
+            PCM_META[META_RESTART_COMMAND_BANK] = PCM_META[META_CAPTURED];
+            int configure_rc = ansnd_configure_adpcm_voice((u32)voices[0], &next);
+            int start_rc = configure_rc == ANSND_ERROR_OK
+                           ? ansnd_start_voice((u32)voices[0]) : ANSND_ERROR_OK;
+            if (configure_rc == ANSND_ERROR_OK && start_rc == ANSND_ERROR_OK) {
+                ++PCM_META[META_RESTART_COMMANDS];
+            }
+            IRQ_Restore(irq);
+            if (configure_rc != ANSND_ERROR_OK || start_rc != ANSND_ERROR_OK) {
+                finish(failure(13, configure_rc != ANSND_ERROR_OK ? configure_rc : start_rc));
+            }
+        }
+#endif
         if (PCM_META[META_CAPTURED] == BANK_COUNT) {
             ansnd_uninitialize();
 #if ANSND_TEST_PROFILE == 6

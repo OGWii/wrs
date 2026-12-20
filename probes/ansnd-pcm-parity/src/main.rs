@@ -66,6 +66,23 @@
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "adpcm-restart",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -115,20 +132,29 @@ const FRAMES: usize = 1536;
 const ADPCM_END: bool = cfg!(feature = "adpcm-end");
 const STARVE: bool = cfg!(feature = "adpcm-starve");
 const ADPCM_STREAM: bool = cfg!(feature = "adpcm-stream") || STARVE;
-const ADPCM: bool = cfg!(feature = "adpcm") || ADPCM_END || ADPCM_STREAM;
-const ADPCM_BLOCKS: usize = if ADPCM_END || ADPCM_STREAM { 36 } else { 96 };
+const RESTART: bool = cfg!(feature = "adpcm-restart");
+const ADPCM: bool = RESTART || cfg!(feature = "adpcm") || ADPCM_END || ADPCM_STREAM;
+const ADPCM_BLOCKS: usize = if RESTART || ADPCM_END || ADPCM_STREAM {
+    36
+} else {
+    96
+};
 const ADPCM_STORED_BLOCKS: usize = ADPCM_BLOCKS + 4;
 const ADPCM_INITIAL_SCALE: u16 = 0x04;
 const BANK_SIZE: usize = 960;
 const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
-const CAPTURED_BANKS: usize = if LOOP_EXIT || STARVE {
+const CAPTURED_BANKS: usize = if RESTART {
+    10
+} else if LOOP_EXIT || STARVE {
     5
 } else if ADPCM_END {
     4
 } else {
     3
 };
-const META_WORDS: usize = if STARVE {
+const META_WORDS: usize = if RESTART {
+    22
+} else if STARVE {
     17
 } else if LOOP_EXIT {
     14
@@ -157,7 +183,9 @@ const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if STARVE {
+const PROFILE: u32 = if RESTART {
+    11
+} else if STARVE {
     10
 } else if ADPCM_STREAM {
     9
@@ -198,7 +226,14 @@ const NEGATIVE_SLOT: usize = if ORDER_A {
 };
 const INPUT_COUNT: usize = if ORDER || GAINS { 2 } else { 1 };
 const INPUT_BYTES: usize = if ADPCM {
-    ADPCM_STORED_BLOCKS * 8 + if ADPCM_STREAM { 352 } else { 0 }
+    ADPCM_STORED_BLOCKS * 8
+        + if ADPCM_STREAM {
+            352
+        } else if RESTART {
+            224
+        } else {
+            0
+        }
 } else {
     FRAMES * 2
 };
@@ -230,7 +265,7 @@ const fn make_input(variant: usize) -> AlignedInput {
         let mut block = 0;
         while block < ADPCM_STORED_BLOCKS {
             let base = block * 8;
-            if (ADPCM_END || ADPCM_STREAM) && block >= ADPCM_BLOCKS {
+            if (RESTART || ADPCM_END || ADPCM_STREAM) && block >= ADPCM_BLOCKS {
                 input[base] = 0x0c;
                 let mut byte = 1;
                 while byte < 8 {
@@ -263,6 +298,28 @@ const fn make_input(variant: usize) -> AlignedInput {
                         input[base + byte] = 0x78;
                         byte += 1;
                     }
+                }
+                block += 1;
+            }
+        }
+        if RESTART {
+            let codes = [1i8, 4, 2, -4, 3, 1, -3, -1, -2, 2, -1, -2, 0, 0];
+            let mut block = 0;
+            while block < 28 {
+                let base = 320 + 8 * block;
+                input[base] = if block < 24 {
+                    0x14 + (block % 4) as u8
+                } else {
+                    0x0b
+                };
+                let mut pair = 0;
+                while pair < 7 {
+                    input[base + 1 + pair] = if block < 24 {
+                        ((codes[2 * pair] as u8 & 15) << 4) | (codes[2 * pair + 1] as u8 & 15)
+                    } else {
+                        0x5b
+                    };
+                    pair += 1;
                 }
                 block += 1;
             }
@@ -300,6 +357,8 @@ const fn make_inputs() -> [AlignedInput; INPUT_COUNT] {
 static INPUTS: [AlignedInput; INPUT_COUNT] = make_inputs();
 
 struct Engine {
+    #[cfg(feature = "adpcm-restart")]
+    restart_location: Location,
     #[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
     stream: Stream<'static>,
     #[cfg(any(feature = "adpcm-stream", feature = "adpcm-starve"))]
@@ -426,6 +485,8 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         if id != index {
             return Err(Error::InvalidId);
         }
+        #[cfg(feature = "adpcm-restart")]
+        RESTART_META[5].fetch_add(1, Ordering::Relaxed);
         let (input, volume) = if GAINS {
             (index, [[0.75, 0.25], [0.875, 0.5]][index])
         } else if CLIP || ORDER {
@@ -474,7 +535,12 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         };
         *slot = (id, Some(image));
     }
-    Ok(Engine { voices, images })
+    Ok(Engine {
+        voices,
+        images,
+        #[cfg(feature = "adpcm-restart")]
+        restart_location: locations[0],
+    })
 }
 
 fn voices(blocks: &mut [ParameterBlock; 48]) {
@@ -502,7 +568,22 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
             CALLBACK_FAILED.store(true, Ordering::Release);
             return;
         }
+        #[cfg(feature = "adpcm-restart")]
+        if restart_voice(&mut engine.voices, engine.restart_location, *id, block).is_err() {
+            CALLBACK_FAILED.store(true, Ordering::Release);
+            return;
+        }
         match engine.voices.prepare_cycle(*id, block) {
+            #[cfg(feature = "adpcm-restart")]
+            Ok(true) => {
+                let finished = RESTART_META[0].fetch_add(1, Ordering::Relaxed);
+                if finished < 2 {
+                    RESTART_META[3 + finished as usize]
+                        .store(COUNT.load(Ordering::Acquire), Ordering::Release);
+                } else {
+                    CALLBACK_FAILED.store(true, Ordering::Release);
+                }
+            }
             #[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
             Ok(true) => {
                 #[cfg(feature = "adpcm-end")]
@@ -581,6 +662,69 @@ fn service_stream(engine: &mut Engine, block: &mut ParameterBlock) -> Result<(),
     Ok(())
 }
 
+#[cfg(feature = "adpcm-restart")]
+static RESTART_META: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+
+#[cfg(feature = "adpcm-restart")]
+fn restart_voice(
+    voices: &mut Voices<'_>,
+    location: Location,
+    id: usize,
+    block: &mut ParameterBlock,
+) -> Result<(), Error> {
+    let ordinal = COUNT.load(Ordering::Acquire);
+    if ordinal != 6
+        || RESTART_META[0].load(Ordering::Acquire) != 1
+        || RESTART_META[1].load(Ordering::Relaxed) != 0
+    {
+        return Ok(());
+    }
+    let add = |address: u32| address.checked_add(320).ok_or(Error::InvalidBuffer);
+    let location = match location {
+        Location::Wii(address) => Location::Wii(add(address)?),
+        Location::GameCube {
+            address,
+            base,
+            limit,
+        } => Location::GameCube {
+            address: add(address)?,
+            base,
+            limit,
+        },
+    };
+    let samples = Samples::new(&INPUTS[0].0[320..], Format::Adpcm, 336)?;
+    voices.configure(
+        id,
+        Config {
+            samples,
+            start: 0,
+            loop_region: None,
+            rate: INPUT_RATE,
+            pitch: 1.0,
+            volume: [0.5, 0.25],
+        },
+    )?;
+    voices.start(id, false)?;
+    let mut coefficients = [0; 16];
+    coefficients[3] = 2048;
+    *block = voices.adpcm_addresses(
+        id,
+        location,
+        &Adpcm {
+            coefficients,
+            initial: History {
+                predictor_scale: 0x14,
+                previous: [1536, -2048],
+            },
+            loop_history: None,
+            gain: 0,
+        },
+    )?;
+    RESTART_META[2].store(ordinal, Ordering::Relaxed);
+    RESTART_META[1].store(1, Ordering::Release);
+    Ok(())
+}
+
 fn capture_complete() -> bool {
     let complete = COUNT.load(Ordering::Acquire) == CAPTURED_BANKS as u32;
     #[cfg(any(feature = "loop-exit", feature = "adpcm-end"))]
@@ -593,6 +737,10 @@ fn capture_complete() -> bool {
     let complete = complete
         && STARVE_COUNTS[FINISH].load(Ordering::Acquire) == 1
         && STARVE_COUNTS[AVAILABLE].load(Ordering::Acquire) == 1;
+    #[cfg(feature = "adpcm-restart")]
+    let complete = complete
+        && RESTART_META[0].load(Ordering::Acquire) == 2
+        && RESTART_META[1].load(Ordering::Acquire) == 1;
     complete
 }
 
@@ -728,6 +876,32 @@ fn finish(status: u32) -> ! {
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
         PROFILE,
+        #[cfg(feature = "adpcm-restart")]
+        RESTART_META[0].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        RESTART_META[1].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        RESTART_META[2].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        RESTART_META[3].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        RESTART_META[4].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        RESTART_META[5].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        POINTERS[3].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        POINTERS[4].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        POINTERS[5].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        POINTERS[6].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        POINTERS[7].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        POINTERS[8].load(Ordering::Relaxed),
+        #[cfg(feature = "adpcm-restart")]
+        POINTERS[9].load(Ordering::Relaxed),
         #[cfg(feature = "adpcm-stream")]
         OFFERED.load(Ordering::Relaxed),
         #[cfg(feature = "adpcm-starve")]

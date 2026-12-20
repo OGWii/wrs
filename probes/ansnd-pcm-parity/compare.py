@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -29,6 +29,15 @@ EXIT_FIRST_SILENT = 960
 ADPCM_END_LOGICAL_FRAMES = 504
 ADPCM_END_BANKS = 4
 ADPCM_STARVE_BANKS = 5
+ADPCM_RESTART_BANKS = 10
+RESTART_B_FRAMES = 336
+RESTART_B_GUARD = (2560, 5120)
+RESTART_B_ONSET = 1680
+RESTART_C_SHA256 = "775e560845eac55d30a7a2b58a2a2ef2495cfe91e0181dd15db64e6f5aa5d3e0"
+RESTART_RUST_SHA256 = "a98ff17fd498e2041350c2bc79bb4f304a470629f15640628ea6613ffcc78190"
+RESTART_B_CODES = (1, 4, 2, -4, 3, 1, -3, -1, -2, 2, -1, -2, 0, 0)
+RESTART_EVENT_KEYS = ("finished_count", "restart_count", "requested_retained",
+                      "a_finished_retained", "b_finished_retained", "allocation_count")
 ADPCM_STARVE_C_SHA256 = "6897ba67d11bb7fe040113f2f383aa143d0b26411544e501b2eba0e249f9987c"
 ADPCM_STARVE_RUST_SHA256 = "98a5185360e18ab8abc7ffc6ed6acbb09ebab9f3399eea50a51da3eec1548dbb"
 STARVE_EVENT_KEYS = ("pre_finish_invites", "finished_count", "late_available_flips",
@@ -119,6 +128,53 @@ def adpcm_stream_evidence(data, receipt):
                 boundary_right_left=[[i, *frames[i]] for i in range(boundary - 1, onset + 3)])
 
 
+def restart_b_levels():
+    # Predictor 1 is (0, 2048). The older seeded history contributes
+    # unchanged, plus this block's signed, scaled residual.
+    newer, older = 1536, -2048
+    for frame in range(RESTART_B_FRAMES):
+        block, index = divmod(frame, 14)
+        sample = older + (RESTART_B_CODES[index] << (4 + block % 4))
+        yield sample // 4, sample // 2
+        newer, older = sample, newer
+
+
+def adpcm_restart_evidence(data, receipt):
+    frames = tuple(struct.iter_unpack(">hh", data))
+    backend = receipt["backend"]
+    a_end = ADPCM_END_LOGICAL_FRAMES
+    for frame, pair in enumerate(adpcm_levels(a_end)):
+        if frames[frame] != pair:
+            raise ValueError(f"{backend}: independent ADPCM restart A differs at frame {frame}: "
+                             f"{frames[frame]} != {pair}")
+    a_guard = backend == "c" and frames[a_end] == ADPCM_END_GUARD
+    quiet_start = a_end + int(a_guard)
+    onset = next((i for i in range(quiet_start, len(frames)) if frames[i] != (0, 0)), None)
+    if onset is None or onset % 240 or onset < receipt["requested_retained"] * 240:
+        raise ValueError(f"{backend}: invalid ADPCM restart B onset: frame {onset!r}")
+    b_end = onset + RESTART_B_FRAMES
+    if b_end >= len(frames) - 240:
+        raise ValueError(f"{backend}: incomplete ADPCM restart B or terminal quiet bank")
+    for frame, pair in enumerate(restart_b_levels(), onset):
+        if frames[frame] != pair:
+            raise ValueError(f"{backend}: independent ADPCM restart B differs at frame {frame}: "
+                             f"{frames[frame]} != {pair}")
+    b_guard = backend == "c" and frames[b_end] == RESTART_B_GUARD
+    silence = b_end + int(b_guard)
+    for frame, pair in enumerate(frames[silence:], silence):
+        if pair != (0, 0):
+            raise ValueError(f"{backend}: ADPCM restart emitted after B at frame {frame}: {pair}")
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(), logical_a_frames=a_end,
+                logical_b_frames=RESTART_B_FRAMES, first_b_frame=onset,
+                last_a_frame=[a_end-1, *frames[a_end-1]],
+                first_b_frames=[[i, *frames[i]] for i in range(onset, onset+4)],
+                last_b_frame=[b_end-1, *frames[b_end-1]],
+                a_guard_frame=[a_end, *frames[a_end]] if a_guard else None,
+                b_guard_frame=[b_end, *frames[b_end]] if b_guard else None,
+                quiet_gap_frames=onset-quiet_start, permanent_silence_start=silence,
+                events={k: receipt[k] for k in RESTART_EVENT_KEYS})
+
+
 def adpcm_starve_evidence(data, receipt):
     frames = tuple(struct.iter_unpack(">hh", data))
     boundary = ADPCM_END_LOGICAL_FRAMES
@@ -200,7 +256,8 @@ def read_capture(directory, backend):
     if profile not in PROFILES or (profile != "single" and rate != 48000):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
     count = (EXIT_BANKS if profile == "loop-exit" else ADPCM_END_BANKS if profile == "adpcm-end"
-             else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else 3)
+             else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else
+             ADPCM_RESTART_BANKS if profile == "adpcm-restart" else 3)
     if len(data) != count * 960:
         raise ValueError(f"{backend}: wrong capture bank count")
     if profile == "loop-exit":
@@ -220,6 +277,12 @@ def read_capture(directory, backend):
         if (any(type(value) is not int for value in e) or e[0] <= 0 or
                 e[1:5] != (1, 1, 0, 0) or not 0 <= e[5] <= count - 2):
             raise ValueError(f"{backend}: invalid ADPCM starvation observations {e!r}")
+    if profile == "adpcm-restart":
+        e = tuple(receipt.get(key) for key in RESTART_EVENT_KEYS)
+        if (any(type(value) is not int for value in e) or
+                (e[0], e[1], e[5]) != (2, 1, 1) or
+                not 0 <= e[3] <= e[2] <= e[4] <= count or e[2] < 5):
+            raise ValueError(f"{backend}: invalid ADPCM restart observations {e!r}")
     leading = receipt.get("leading_silent_callbacks")
     if type(leading) is not int or leading < 0:
         raise ValueError(f"{backend}: invalid leading silence count {leading!r}")
@@ -292,14 +355,43 @@ def approved_adpcm_starve(expected, actual, observed, mode, source_rate):
                 callback_timing_parity_qualified=False, observed=observed)
 
 
+def approved_adpcm_restart(expected, actual, observed, mode, source_rate):
+    native, rust = observed["c"], observed["rust"]
+    if (native["first_b_frame"], rust["first_b_frame"]) != (RESTART_B_ONSET, RESTART_B_ONSET):
+        raise ValueError(f"ADPCM restart B onset must match the raw frame {RESTART_B_ONSET} on both backends")
+    a = ADPCM_END_LOGICAL_FRAMES
+    b = RESTART_B_ONSET + RESTART_B_FRAMES
+    if (expected[:4*a] != actual[:4*a] or expected[4*a+4:4*b] != actual[4*a+4:4*b]
+            or expected[4*b+4:] != actual[4*b+4:]
+            or (native["a_guard_frame"], native["b_guard_frame"]) !=
+               ([a, *ADPCM_END_GUARD], [b, *RESTART_B_GUARD])
+            or rust["a_guard_frame"] is not None or rust["b_guard_frame"] is not None):
+        raise ValueError("unexpected PCM outside the two approved ADPCM restart guard frames")
+    if (native["pcm_sha256"], rust["pcm_sha256"]) != (RESTART_C_SHA256, RESTART_RUST_SHA256):
+        raise ValueError("ADPCM restart hashes do not match the approved fixture")
+    if (tuple(native["events"][key] for key in RESTART_EVENT_KEYS),
+            tuple(rust["events"][key] for key in RESTART_EVENT_KEYS)) != (
+                (2, 1, 5, 1, 7, 1), (2, 1, 6, 2, 8, 1)):
+        raise ValueError("ADPCM restart raw event observations changed")
+    return dict(mode=mode, profile="adpcm-restart", source_rate=source_rate,
+                differential_pass=False, approved_difference_pass=True,
+                approved_difference="rust_stops_each_restarted_adpcm_voice_at_declared_decoded_length",
+                compared_bytes=len(actual), logical_bodies_matched_frames=a + RESTART_B_FRAMES,
+                oracle_capture_frames_per_backend=len(actual)//4,
+                callback_timing_parity_qualified=False, observed=observed)
+
+
 def main(c_directory, rust_directory, profile="single", approved_difference=False,
-         approved_stream_difference=False, approved_starve_difference=False):
+         approved_stream_difference=False, approved_starve_difference=False,
+         approved_restart_difference=False):
     if approved_difference and profile != "adpcm-end":
         raise ValueError("--adpcm-end-approved-difference requires --profile adpcm-end")
     if approved_stream_difference and profile != "adpcm-stream":
         raise ValueError("--adpcm-stream-approved-difference requires --profile adpcm-stream")
     if approved_starve_difference and profile != "adpcm-starve":
         raise ValueError("--adpcm-starve-approved-difference requires --profile adpcm-starve")
+    if approved_restart_difference and profile != "adpcm-restart":
+        raise ValueError("--adpcm-restart-approved-difference requires --profile adpcm-restart")
     c, expected = read_capture(c_directory, "c")
     rust, actual = read_capture(rust_directory, "rust")
     if c["mode"] != rust["mode"] or c["mode"] not in ("Wii", "GameCube"):
@@ -342,12 +434,28 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         if actual != expected:
             print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
                                   differential_pass=False, observed=starve), indent=2))
+    restart = None
+    if profile == "adpcm-restart":
+        restart = {"c": adpcm_restart_evidence(expected, c), "rust": adpcm_restart_evidence(actual, rust)}
+        if approved_restart_difference:
+            print(json.dumps(approved_adpcm_restart(expected, actual, restart, c["mode"], source_rate),
+                             indent=2))
+            return
+        if actual != expected:
+            print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                                  differential_pass=False, observed=restart), indent=2))
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))
                      if c_byte != rust_byte)
         raise ValueError(f"PCM differs at byte {index}: C={expected[index]:02x}, Rust={actual[index]:02x}")
     digest = hashlib.sha256(actual).hexdigest()
     landmarks = {}
+    if profile == "adpcm-restart":
+        output = dict(mode=c["mode"], source_rate=source_rate, profile=profile,
+                      differential_pass=True, matched_bytes=len(actual), oracle_frames=len(actual) // 4,
+                      oracle_max_error=0, pcm_sha256=digest, observed=restart)
+        print(json.dumps(output, indent=2))
+        return
     if profile == "adpcm-starve":
         output = dict(mode=c["mode"], source_rate=source_rate, profile=profile,
                       differential_pass=True, matched_bytes=len(actual), oracle_frames=len(actual) // 4,
@@ -427,9 +535,12 @@ if __name__ == "__main__":
                         help="validate only the approved guarded ADPCM stream fixture difference")
     parser.add_argument("--adpcm-starve-approved-difference", action="store_true",
                         help="validate only the approved guarded ADPCM starvation fixture difference")
+    parser.add_argument("--adpcm-restart-approved-difference", action="store_true",
+                        help="validate only the approved two ADPCM restart guard frames")
     args = parser.parse_args()
     try:
         main(args.c, args.rust, args.profile, args.adpcm_end_approved_difference,
-             args.adpcm_stream_approved_difference, args.adpcm_starve_approved_difference)
+             args.adpcm_stream_approved_difference, args.adpcm_starve_approved_difference,
+             args.adpcm_restart_approved_difference)
     except (KeyError, OSError, ValueError) as error:
         raise SystemExit(f"FAIL: {error}")

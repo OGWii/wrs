@@ -3075,3 +3075,17 @@ the declared length. The scoped approved difference leaves the
 strict raw mismatch visible and checks every retained sample.
 Callback ordinals differ and are reported separately. No runtime
 implementation changed and no physical hardware ran.
+
+## 2026-12-20: ANSND explicit ADPCM restart
+
+The [restart fixture](probes/ansnd-pcm-parity/README.md#adpcm-explicit-restart-with-fresh-history)
+kept the same allocation and installed a fresh resident ADPCM
+image only after FINISHED and a quiet interval. Wii and GameCube
+Dolphin LLE verified both completions and the fresh B predictor
+and history. The original same-request-ordinal runs start B at
+different times. At an intentionally matched DSP preparation
+phase, the only differences were C's two known extra guard
+samples, one past each declared count. The approved check keeps
+both raw timelines and strict comparison still fails at the
+guard frames. No callback timing or physical parity is claimed.
+No production implementation changed.

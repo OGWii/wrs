@@ -347,6 +347,51 @@ profile only, use `--adpcm-starve-approved-difference` to check
 the exact approved behavior without shifting or trimming either
 capture. Explicit restart and physical playback are not qualified.
 
+## ADPCM explicit restart with fresh history
+
+The `adpcm-restart` profile plays the guarded 504-frame resident
+voice A and waits for it to finish. After a quiet interval it
+explicitly configures and starts fresh resident voice data in the
+same allocated slot, without reattaching or queueing a stream
+refill. B has 336 declared samples, predictor 1 with taps (0, 2048),
+history (+1536, −2048), and zero initial queue state. The integer
+oracle independently decodes the two histories and the signed
+residuals, checks the declared sample ranges and all ten banks
+without shifting either capture.
+
+An initial run requesting restart after five retained banks on
+both backends produced different audible starts: C at frame 1680
+and Rust at 1440, on both consoles. The matched-phase test
+requests after five banks in C and six in Rust, giving a raw B
+start of 1680 in both. That is a test setup choice, not a claim
+that public callback timing matches. Both runs report two
+FINISHED events, one allocation and one explicit restart; the
+raw completion counts are recorded separately.
+
+| PCM evidence | Signed right/left |
+| --- | --- |
+| Last A frame, 503 | (−160, −320) |
+| First B frame, 1680 | (−508, −1016) |
+| Second B frame, 1681 | (400, 800) |
+| Last B frame, 2015 | (384, 768) |
+
+Native C emits guard audio only at frames 504 and 2016. Rust is
+silent at both frames. This is the already approved difference
+for output past each declared sample count, not a restart timing
+exception. At the matched phase, every other byte of the
+9,600-byte output matches on Wii and GameCube Dolphin LLE. The
+raw comparison continues to reject the difference. The option
+`--adpcm-restart-approved-difference` verifies this fixture's
+two exact guard positions and complete captures without shifting.
+
+| Driver | Complete PCM SHA-256 |
+| --- | --- |
+| Pinned C | `775e560845eac55d30a7a2b58a2a2ef2495cfe91e0181dd15db64e6f5aa5d3e0` |
+| Rust | `a98ff17fd498e2041350c2bc79bb4f304a470629f15640628ea6613ffcc78190` |
+
+This exercise does not qualify reinstalling a live stream,
+callback timing, or physical console output.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -376,7 +421,8 @@ scratch parent for each rate and profile. Use
 `48000 gains` for unequal gains, `48000 loop` for looping, or
 `48000 loop-exit` to stop looping. Use `48000 adpcm` for ADPCM, or `48000 adpcm-end` for natural
 completion, `48000 adpcm-stream` for stream refill, or
-`48000 adpcm-starve` for late data after FINISHED.
+`48000 adpcm-starve` for late data after FINISHED. Use `48000 adpcm-restart` for the
+explicit restart.
 
 ## Reproduce the Rust fixtures
 
@@ -396,7 +442,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm` for ADPCM, or
 `--probe-features adpcm-end` for natural completion, or
 `--probe-features adpcm-stream` for stream refill, or
-`--probe-features adpcm-starve` for late data after FINISHED.
+`--probe-features adpcm-starve` for late data after FINISHED, or
+`--probe-features adpcm-restart` for explicit restart.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -414,7 +461,8 @@ for unequal gains. For looping, use `--profile loop`; to stop
 looping, use `--profile loop-exit`. Use `--profile adpcm`
 for ADPCM, `--profile adpcm-end` for natural completion, or
 `--profile adpcm-stream` for stream refill, or
-`--profile adpcm-starve` for late data after FINISHED. Use
+`--profile adpcm-starve` for late data after FINISHED, or
+`--profile adpcm-restart` for explicit restart. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to
