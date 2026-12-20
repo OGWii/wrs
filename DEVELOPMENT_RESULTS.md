@@ -3153,3 +3153,13 @@ traces confirmed the source reads through the third bank.
 No exception was needed. Natural termination and callback
 timing are outside this check. No production implementation
 changed or physical hardware ran.
+
+## 2026-12-20: ANSND signed stereo PCM channel routing
+
+The [stereo PCM fixture](probes/ansnd-pcm-parity/README.md#stereo-pcm-channel-routing)
+matched all 720 stereo frames against pinned C in Wii and
+GameCube Dolphin LLE. Independent checks confirmed the
+left/right input mapping, the unequal gains, and exact
+silence on the channel driven with zero at four plateaus.
+No exception was needed. No production implementation
+changed and no physical hardware ran.

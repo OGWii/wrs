@@ -96,6 +96,24 @@ and 479/959/1438 on GameCube.
 No exception is needed. The check does not cover natural
 termination, callback timing or physical playback.
 
+## Stereo PCM channel routing
+
+The `pcm-stereo` profile plays one signed 16-bit stereo voice
+at nominal 48 kHz with independently varied left and right
+plateaus. It supplies big-endian left/right input pairs with
+left gain 0.5 and right gain 0.25. The output DMA banks
+store right/left pairs.
+
+On both Wii and GameCube Dolphin LLE, pinned C and Rust
+matched all 720 stereo frames. All six independent channel
+and gain checks matched exactly. At four of those checks,
+one channel carried a nonzero signal while the other was
+exactly zero. The complete PCM SHA-256 was
+`9dd885a722f3e06f6b89b3e72e8e3e080bbe531d73544d2f6e1a97905d7b30ba`
+in all four captures. This verifies the channel mapping for
+this fixture, not callback timing, termination or physical
+playback.
+
 ## Two-voice clipping
 
 The clip fixture starts two full-gain voices in one DSP cycle.
@@ -586,7 +604,7 @@ explicit restart, `48000 adpcm-loop` for a repeating ADPCM voice,
 or `48000 adpcm-loop-exit` to stop that loop. Use
 `24000 adpcm-half-rate` for the resampled ADPCM run and
 `24000 adpcm-half-rate-end` for its natural termination. Use
-`32000 pcm-32k` for 32 kHz PCM or `96000 pcm-96k` for 96 kHz PCM.
+`32000 pcm-32k` for 32 kHz PCM or `96000 pcm-96k` for 96 kHz PCM. Use `48000 pcm-stereo` for stereo PCM.
 
 ## Reproduce the Rust fixtures
 
@@ -613,7 +631,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm-half-rate` for 24 kHz ADPCM and
 `--probe-features adpcm-half-rate-end` for its natural termination.
 Use `--probe-features pcm-32k` for 32 kHz PCM or
-`--probe-features pcm-96k` for 96 kHz PCM.
+`--probe-features pcm-96k` for 96 kHz PCM. Use
+`--probe-features pcm-stereo` for stereo PCM.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -638,7 +657,8 @@ for ADPCM, `--profile adpcm-end` for natural completion, or
 use `--source-rate 24000 --profile adpcm-half-rate` or
 `--source-rate 24000 --profile adpcm-half-rate-end`. For 32 kHz PCM,
 use `--source-rate 32000 --profile pcm-32k`; for 96 kHz PCM,
-use `--source-rate 96000 --profile pcm-96k`. Use
+use `--source-rate 96000 --profile pcm-96k`. For stereo, use
+`--profile pcm-stereo` at the default 48 kHz. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

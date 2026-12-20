@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -355,6 +355,10 @@ def read_capture(directory, backend):
         if len(set(banks)) != 3 or any(not any(bank) for bank in banks):
             rate_khz = 96 if profile == "pcm-96k" else 32
             raise ValueError(f"{backend}: PCM {rate_khz} kHz requires three distinct active banks")
+    if profile == "pcm-stereo":
+        banks = [data[i:i+960] for i in range(0, len(data), 960)]
+        if len(set(banks)) != 3 or any(not any(bank) for bank in banks):
+            raise ValueError(f"{backend}: PCM stereo requires three distinct active banks")
     if profile in ("loop-exit", "adpcm-loop-exit"):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
@@ -727,6 +731,25 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         landmarks = dict(differential_pass=True,
                          settled_right_left=[[frame, *struct.unpack_from(">hh", actual, 4 * frame)]
                                              for frame in positions])
+    elif profile == "pcm-stereo":
+        # Source is interleaved signed L/R; DSP banks are signed R/L.
+        # Each channel has its own non-unity gain and deliberately has
+        # solo, jointly active, and silent settled plateaus. No leakage
+        # allowance when the independent channel reference is zero.
+        left = (16000, 0, -8000, 12000, -4000, 0)
+        right = (0, -12000, 6000, 0, 8000, -4000)
+        positions = tuple(60 + 120 * i for i in range(len(left)))
+        settled = [[frame, *struct.unpack_from(">hh", actual, 4 * frame)] for frame in positions]
+        desired = [(r // 4, l // 2) for l, r in zip(left, right)]
+        zero_checks = 0
+        for (frame, *measured), pair in zip(settled, desired):
+            for channel, got, ideal in zip(("right", "left"), measured, pair):
+                if ideal == 0:
+                    zero_checks += 1
+                    if got != 0:
+                        raise ValueError(f"PCM stereo zero {channel} channel leaked at frame {frame}: {got}")
+        checks = ((frame, pair, 1) for frame, pair in zip(positions, desired))
+        landmarks = dict(differential_pass=True, settled_right_left=settled, zero_channel_checks=zero_checks)
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")

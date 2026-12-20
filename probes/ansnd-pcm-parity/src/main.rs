@@ -206,6 +206,30 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "pcm-stereo",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-half-rate",
+        feature = "adpcm-half-rate-end",
+        feature = "pcm-32k",
+        feature = "pcm-96k"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -322,7 +346,10 @@ const LOOP_START_FRAME: u32 = 17;
 const LOOP_REGION: (u32, u32) = (53, 226);
 const PCM_32K: bool = cfg!(feature = "pcm-32k");
 const PCM_96K: bool = cfg!(feature = "pcm-96k");
-const PROFILE: u32 = if PCM_96K {
+const PCM_STEREO: bool = cfg!(feature = "pcm-stereo");
+const PROFILE: u32 = if PCM_STEREO {
+    18
+} else if PCM_96K {
     17
 } else if PCM_32K {
     16
@@ -385,6 +412,8 @@ const INPUT_BYTES: usize = if ADPCM {
         } else {
             0
         }
+} else if PCM_STEREO {
+    FRAMES * 4
 } else {
     FRAMES * 2
 };
@@ -523,6 +552,19 @@ const fn make_input(variant: usize) -> AlignedInput {
     let mut index = 0;
     while index < FRAMES {
         let plateau = index / 120;
+        if PCM_STEREO {
+            // Signed big-endian stereo frames: left sample then right sample.
+            let [left_hi, left_lo] =
+                [16_000i16, 0, -8_000, 12_000, -4_000, 0][plateau % 6].to_be_bytes();
+            let [right_hi, right_lo] =
+                [0i16, -12_000, 6_000, 0, 8_000, -4_000][plateau % 6].to_be_bytes();
+            input[4 * index] = left_hi;
+            input[4 * index + 1] = left_lo;
+            input[4 * index + 2] = right_hi;
+            input[4 * index + 3] = right_lo;
+            index += 1;
+            continue;
+        }
         let value = if LOOP || LOOP_EXIT {
             16 * (index as i16 - 300)
         } else if GAINS && variant == 1 {
@@ -696,6 +738,8 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         };
         let format = if ADPCM {
             Format::Adpcm
+        } else if PCM_STEREO {
+            Format::Stereo16Be
         } else {
             Format::Mono16Be
         };
