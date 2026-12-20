@@ -20,6 +20,7 @@ pad-output-probe,probes/pad-output-probe,probe,native-pad-output-diagnostic,prob
 native-cond-order,probes/tuxedo-cond-order,probe,native-condition-order,probes,false,probe,pure,lwp-probe
 ansnd-allocate,probes/ansnd-allocate,probe,native-ansnd-allocate,probes,false,probe,pure,audio-probe
 ansnd-adpcm-addresses,probes/ansnd-adpcm-addresses,probe,native-ansnd-adpcm,probes,false,probe,pure,audio-probe
+ansnd-adpcm-guard,probes/ansnd-adpcm-guard,probe,native-ansnd-adpcm-guard,probes,false,probe,pure,audio-probe
 ansnd-active-count,probes/ansnd-active-count,probe,native-ansnd-count,probes,false,probe,pure,audio-probe
 ansnd-bundled-layout,probes/ansnd-bundled-layout,probe,native-ansnd-layout,probes,false,probe,pure,audio-probe
 ansnd-pcm-parity,probes/ansnd-pcm-parity,probe,native-ansnd-pcm-parity,probes,false,probe,pure,audio-probe

@@ -164,6 +164,11 @@ fn nibble(sample: u32) -> Result<u32, Error> {
 impl Voices<'_> {
     /// Prepare standard DSP ADPCM. Config offsets are decoded samples.
     /// The loop end is exclusive in Rust and inclusive on the accelerator.
+    ///
+    /// The supplied location must hold the complete [super::Samples::resident_bytes]
+    /// span, including any required guard. Retain it through DSP release.
+    /// Validate the full resident buffer even for a shorter loop, so exiting
+    /// the loop can extend playback to its logical end.
     pub fn adpcm_addresses(
         &self,
         id: usize,
@@ -374,7 +379,7 @@ impl super::Samples<'_> {
 
     fn pcm_layout(self, output: Output, location: Location) -> Result<(u32, u32, u32), Error> {
         let (width, channels) = self.pcm_shape()?;
-        let address = location.checked(output, self.data.len() as u32)?;
+        let address = location.checked(output, self.bytes().len() as u32)?;
         if address % width != 0 {
             return Err(Error::InvalidBuffer);
         }
@@ -384,7 +389,7 @@ impl super::Samples<'_> {
         Ok((base, width, channels))
     }
     fn adpcm_layout(self, output: Output, location: Location) -> Result<(u32, u32), Error> {
-        let bytes = self.data.len() as u32;
+        let bytes = self.resident_bytes()?.len() as u32;
         let address = location.checked(output, bytes)?;
         let base = address.checked_mul(2).ok_or(Error::InvalidBuffer)?;
 
@@ -550,7 +555,7 @@ mod loop_exit_tests {
         let mut voices = Voices::new(Output::Wii48);
         voices.allocate().unwrap();
         voices
-            .configure(0, config(Format::Adpcm, &[0; 16], 15))
+            .configure(0, config(Format::Adpcm, &[0; 16], 14))
             .unwrap();
         voices.start(0, false).unwrap();
         let history = History {
@@ -582,11 +587,11 @@ mod loop_exit_tests {
         assert_eq!(address(&block, BUFFER_END_WORD), 0x8004);
         voices.stop_looping(0).unwrap();
         voices.prepare_cycle(0, &mut block).unwrap();
-        assert_eq!(address(&block, BUFFER_END_WORD), 0x8012);
+        assert_eq!(address(&block, BUFFER_END_WORD), 0x800f);
         assert_eq!(&block.bytes()[0x31 * 2..0x36 * 2], &before);
         assert_eq!(block.read_word(0x26) & LOOPED, 0);
         voices.stop_looping(0).unwrap();
         voices.prepare_cycle(0, &mut block).unwrap();
-        assert_eq!(address(&block, BUFFER_END_WORD), 0x8012);
+        assert_eq!(address(&block, BUFFER_END_WORD), 0x800f);
     }
 }

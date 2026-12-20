@@ -70,12 +70,9 @@ fn make_image(stage: usize) -> Result<ParameterBlock, Error> {
     // builder without asking the DSP to read past the mapped allocation.
     let wide = (2..4).contains(&stage);
     let looping = stage >= 4;
-    let byte_count = if wide { 16 } else { 8 };
-    let samples = Samples::new(
-        &input.0[..byte_count],
-        Format::Adpcm,
-        if wide { 15 } else { 14 },
-    )?;
+    // The 14-sample image borrows the next initialized block as mapped guard
+    // backing. The 15-sample image uses those same bytes as logical input.
+    let samples = Samples::new(&input.0[..16], Format::Adpcm, if wide { 15 } else { 14 })?;
 
     // SAFETY: The immutable aligned buffer stays live until retire. Each location
     // below is checked by adpcm_addresses against the complete declared allocation.

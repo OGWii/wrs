@@ -72,15 +72,19 @@ mod pure {
         Adpcm,
     }
 
-    /// A nonempty, complete sample region. Offsets use PCM frames or decoded ADPCM samples.
+    /// A nonempty, complete logical sample region. Offsets use PCM frames or decoded ADPCM samples.
+    /// ADPCM hardware reads can require additional resident backing.
     #[derive(Clone, Copy, Debug)]
     pub struct Samples<'a> {
         data: &'a [u8],
+        logical_len: u32,
         format: Format,
         count: u32,
     }
 
     impl<'a> Samples<'a> {
+        /// Borrow the logical data and retain a complete contiguous ADPCM guard if supplied.
+        /// A missing guard does not prevent construction for logical data access.
         pub fn new(data: &'a [u8], format: Format, count: u32) -> Result<Self, Error> {
             use Format::*;
             let bytes = match format {
@@ -91,16 +95,47 @@ mod pure {
             }
             .filter(|&n| n != 0)
             .ok_or(Error::InvalidBuffer)?;
-            let data = data.get(..bytes as usize).ok_or(Error::InvalidBuffer)?;
+            let logical = data.get(..bytes as usize).ok_or(Error::InvalidBuffer)?;
+            let resident_len = Self::resident_len(bytes, format, count)?;
+            let data = data.get(..resident_len).unwrap_or(logical);
             Ok(Self {
                 data,
+                logical_len: bytes,
                 format,
                 count,
             })
         }
 
+        fn resident_len(logical_len: u32, format: Format, count: u32) -> Result<usize, Error> {
+            let guard = if format == Format::Adpcm && count.is_multiple_of(14) {
+                8
+            } else {
+                0
+            };
+            logical_len
+                .checked_add(guard)
+                .map(|len| len as usize)
+                .ok_or(Error::InvalidBuffer)
+        }
+
+        /// Borrow only the logical sample bytes, without ADPCM guard data.
         pub fn bytes(&self) -> &'a [u8] {
-            self.data
+            &self.data[..self.logical_len as usize]
+        }
+
+        /// Borrow the minimum contiguous span required for DSP playback.
+        ///
+        /// ADPCM with a decoded count divisible by 14 requires one complete
+        /// initialized 8-byte guard block after the logical data. The guard
+        /// does not increase the decoded count. Return [Error::InvalidBuffer]
+        /// if the caller did not supply the full block to [Samples::new].
+        ///
+        /// Map and retain this span through DSP release. Flush it for Wii
+        /// playback or copy it to GameCube ARAM. The caller must provide any
+        /// additional padding required by its mapping or DMA alignment.
+        pub fn resident_bytes(&self) -> Result<&'a [u8], Error> {
+            let resident_len = Self::resident_len(self.logical_len, self.format, self.count)?;
+            self.data.get(..resident_len).ok_or(Error::InvalidBuffer)
         }
         pub fn format(&self) -> Format {
             self.format

@@ -9,6 +9,8 @@ const STREAMING: u16 = 8;
 const NEXT_BASE_WORD: usize = 0x37;
 
 /// A refill must use the initial format. ADPCM requires a new decoder history.
+/// Map the full [Samples::resident_bytes] span at `location` and keep it live
+/// until the DSP releases the chunk.
 pub struct Chunk<'a> {
     pub samples: Samples<'a>,
     pub location: Location,
@@ -69,6 +71,7 @@ impl<'a> Voices<'a> {
     /// Create a fresh stream for a configured voice. If configured with a
     /// resident loop, do not call refills until [Voices::stop_looping] takes
     /// effect on a released image. That transition preserves the playhead.
+    /// The initial location must also hold the full [Samples::resident_bytes] span.
     pub fn stream(
         &self,
         id: usize,
@@ -502,17 +505,17 @@ mod tests {
     fn adpcm_refill_uses_decoder_history_and_skips_header() {
         let mut voices = Voices::new(Output::GameCube48);
         voices.allocate().unwrap();
-        let samples = Samples::new(&[0; 8], Format::Adpcm, 14).unwrap();
+        let unguarded = Samples::new(&[0; 8], Format::Adpcm, 14).unwrap();
+        let guarded = Samples::new(&[0; 16], Format::Adpcm, 14).unwrap();
         voices
             .configure(
                 0,
                 crate::Config {
-                    samples,
+                    samples: unguarded,
                     ..config(48000)
                 },
             )
             .unwrap();
-        voices.start(0, false).unwrap();
         let history = History {
             predictor_scale: 5,
             previous: [-1, 3],
@@ -528,23 +531,58 @@ mod tests {
             base: 0x4000,
             limit: 0x5000,
         };
-        let mut stream = voices.stream(0, aram(0x4000), Some(&codec)).unwrap();
-        let chunk = |history| Chunk {
-            samples,
-            location: aram(0x4ff8),
-            history,
-        };
-        assert_eq!(
-            stream.prepare(&mut voices, || Some(chunk(None))),
+        assert!(matches!(
+            voices.stream(0, aram(0x4000), Some(&codec)),
             Err(Error::InvalidBuffer)
-        );
+        ));
+        voices
+            .configure(
+                0,
+                crate::Config {
+                    samples: guarded,
+                    ..config(48000)
+                },
+            )
+            .unwrap();
+        voices.start(0, false).unwrap();
+        let mut stream = voices.stream(0, aram(0x4000), Some(&codec)).unwrap();
+        let before = *stream.image().bytes();
+        for chunk in [
+            Chunk {
+                samples: unguarded,
+                location: aram(0x4ff0),
+                history: Some(history),
+            },
+            Chunk {
+                samples: guarded,
+                location: aram(0x4ff8),
+                history: Some(history),
+            },
+            Chunk {
+                samples: guarded,
+                location: aram(0x4ff0),
+                history: None,
+            },
+        ] {
+            assert_eq!(
+                stream.prepare(&mut voices, || Some(chunk)),
+                Err(Error::InvalidBuffer)
+            );
+            assert_eq!(*stream.image().bytes(), before);
+        }
         stream
-            .prepare(&mut voices, || Some(chunk(Some(history))))
+            .prepare(&mut voices, || {
+                Some(Chunk {
+                    samples: guarded,
+                    location: aram(0x4ff0),
+                    history: Some(history),
+                })
+            })
             .unwrap();
         assert_eq!(
             &stream.image().bytes()[110..],
             &[
-                0, 0, 0x9f, 0xf0, 0, 0, 0x9f, 0xff, 0, 0, 0x9f, 0xf2, 0, 5, 255, 255, 0, 3
+                0, 0, 0x9f, 0xe0, 0, 0, 0x9f, 0xef, 0, 0, 0x9f, 0xe2, 0, 5, 255, 255, 0, 3
             ]
         );
     }

@@ -136,6 +136,31 @@ fn complete_frames_and_checked_spans() {
 }
 
 #[test]
+fn adpcm_guard_spans_preserve_logical_bytes() {
+    let mut data = [0x5a; 25];
+    data[8] = 0x0c;
+    for (count, logical) in [(13, 8), (14, 8), (15, 16), (27, 16), (28, 16)] {
+        for extra in [0, 7, 8, 9] {
+            let samples = Samples::new(&data[..logical + extra], Format::Adpcm, count).unwrap();
+            assert_eq!(samples.bytes(), &data[..logical]);
+            let guard = if count.is_multiple_of(14) { 8 } else { 0 };
+            let resident = if extra < guard {
+                Err(Error::InvalidBuffer)
+            } else {
+                Ok(&data[..logical + guard])
+            };
+            assert_eq!(
+                samples.resident_bytes(),
+                resident,
+                "count={count}, extra={extra}"
+            );
+        }
+    }
+    let pcm = Samples::new(&data, Format::Mono16Be, 2).unwrap();
+    assert_eq!(pcm.resident_bytes(), Ok(&data[..4]));
+}
+
+#[test]
 fn offsets_and_rate_boundaries() {
     let mut pool = pair();
     for (start, loop_region) in [
@@ -261,15 +286,15 @@ fn adpcm_frame_edges_and_history() {
     pool.configure(
         0,
         Config {
-            samples: Samples::new(&[0; 8], Format::Adpcm, 14).unwrap(),
+            samples: Samples::new(&[0; 16], Format::Adpcm, 14).unwrap(),
             ..cfg
         },
     )
     .unwrap();
     let single = pool
-        .adpcm_addresses(0, Wii(0x0180_0000 - 8), &codec)
+        .adpcm_addresses(0, Wii(0x0180_0000 - 16), &codec)
         .unwrap();
-    assert_eq!(&single.bytes()[94..98], &[2, 255, 255, 255]);
+    assert_eq!(&single.bytes()[94..98], &[2, 255, 255, 239]);
     cfg.loop_region = Some((1, 14));
     pool.configure(0, cfg).unwrap();
     assert!(pool.adpcm_addresses(0, loc, &codec).is_err());
@@ -284,6 +309,65 @@ fn adpcm_frame_edges_and_history() {
         pool.adpcm_addresses(0, Wii(0x0180_0000 - 8), &codec)
             .is_err()
     );
+}
+
+#[test]
+fn adpcm_guard_must_fit_wii_and_gamecube_sample_memory() {
+    use dsp::{Adpcm, History, Location};
+    let codec = Adpcm {
+        coefficients: [0; 16],
+        initial: History {
+            predictor_scale: 0,
+            previous: [0, 0],
+        },
+        loop_history: None,
+        gain: 0,
+    };
+    for (output, limit) in [
+        (Output::Wii48, 0x0180_0000),
+        (Output::Wii48, 0x1400_0000),
+        (Output::GameCube48, 0x5000),
+    ] {
+        let location = |address| {
+            if matches!(output, Output::GameCube48) {
+                Location::GameCube {
+                    address,
+                    base: 0x4000,
+                    limit,
+                }
+            } else {
+                Location::Wii(address)
+            }
+        };
+        let mut pool = Voices::new(output);
+        let id = pool.allocate().unwrap();
+        let mut cfg = Config {
+            samples: Samples::new(&[0; 23], Format::Adpcm, 28).unwrap(),
+            ..config(48000)
+        };
+        pool.configure(id, cfg).unwrap();
+        assert!(matches!(
+            pool.adpcm_addresses(id, location(limit - 24), &codec),
+            Err(Error::InvalidBuffer)
+        ));
+        cfg.samples = Samples::new(&[0; 24], Format::Adpcm, 28).unwrap();
+        pool.configure(id, cfg).unwrap();
+        let valid = pool
+            .adpcm_addresses(id, location(limit - 24), &codec)
+            .unwrap();
+        let end = u32::from_be_bytes(valid.bytes()[94..98].try_into().unwrap());
+        assert_eq!(end, (limit - 24) * 2 + 31);
+        assert!(matches!(
+            pool.adpcm_addresses(id, location(limit - 23), &codec),
+            Err(Error::InvalidBuffer)
+        ));
+        cfg.samples = Samples::new(&[0; 16], Format::Adpcm, 27).unwrap();
+        pool.configure(id, cfg).unwrap();
+        assert!(
+            pool.adpcm_addresses(id, location(limit - 16), &codec)
+                .is_ok()
+        );
+    }
 }
 
 #[test]

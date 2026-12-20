@@ -3032,3 +3032,21 @@ validates all 960 frames from each guest. The Rust tracer still
 shows a lookahead into the deliberately mapped guard header.
 General guard-backing validation and physical output remain open.
 No production code changed.
+
+## 2026-12-20: ANSND ADPCM mapped guard and Wii probe
+
+ADPCM ending on a complete 14-sample codec block now requires one
+complete initialized guard block in the mapped backing. The
+production layout check validates the full span before publishing
+a voice or a stream refill. Logical sample bytes, decoded count,
+and the approved end nibble are unchanged. Callers of
+`Samples::resident_bytes` must keep this span mapped through release
+and handle platform transport alignment separately.
+
+The standalone [ADPCM guard probe](probes/ansnd-adpcm-guard/README.md)
+checks missing, short and out-of-range backing before attachment.
+The guarded playback checks four consecutive output banks, counts
+one completion, and presents the result only after retirement.
+The normal DOL and result screen are verified in private LLE.
+No physical Wii or GameCube ran; independent recovery for a later
+physical run must still be qualified.

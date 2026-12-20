@@ -2497,6 +2497,7 @@ mod check_group_tests {
             [
                 "ansnd-active-count",
                 "ansnd-adpcm-addresses",
+                "ansnd-adpcm-guard",
                 "ansnd-allocate",
                 "ansnd-bundled-layout",
                 "ansnd-pcm-parity",

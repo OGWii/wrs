@@ -68,60 +68,61 @@ aesnd-sys,set_voice_volume,rust-function,crates/media/aesnd-sys/src/lib.rs,872,h
 aesnd-sys,task_done,rust-method-or-module-function,crates/media/aesnd-sys/src/process_cycle.rs,66,hardware,hardware,hardware-probe:probes/ogc-system-probe/src/aesnd_native_probe.rs::probe_process_cycle calls task_done,audio-probe,See crate contract for aesnd-engine-abi role and hardware validation status
 aesnd-sys,task_ready,rust-method-or-module-function,crates/media/aesnd-sys/src/process_cycle.rs,26,hardware,hardware,hardware-probe:probes/ogc-system-probe/src/aesnd_native_probe.rs::probe_process_cycle calls task_ready,audio-probe,See crate contract for aesnd-engine-abi role and hardware validation status
 ansnd,active_voice_count,rust-function,crates/media/ansnd/src/dsp/runtime.rs,675,pure,pure,hardware-probe:probes/ansnd-active-count/src/main.rs::observe calls active_voice_count,audio-probe,See crate contract for voice-control role and hardware validation status
-ansnd,adpcm_addresses,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,167,pure,pure,hardware-probe:probes/ansnd-adpcm-addresses/src/main.rs::make_image calls adpcm_addresses,audio-probe,See crate contract for voice-control role and hardware validation status
-ansnd,allocate,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,210,pure,pure,hardware-probe:probes/ansnd-allocate/src/main.rs::probe_allocate calls allocate,audio-probe,See crate contract for voice-control role and hardware validation status
+ansnd,adpcm_addresses,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,172,pure,pure,hardware-probe:probes/ansnd-adpcm-addresses/src/main.rs::make_image calls adpcm_addresses,audio-probe,See crate contract for voice-control role and hardware validation status
+ansnd,allocate,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,245,pure,pure,hardware-probe:probes/ansnd-allocate/src/main.rs::probe_allocate calls allocate,audio-probe,See crate contract for voice-control role and hardware validation status
 ansnd,attach,rust-function,crates/media/ansnd/src/dsp/runtime.rs,503,hardware,hardware,hardware-probe:probes/ansnd-active-count/src/main.rs::probe_attach calls attach,audio-probe,Private Dolphin verifies attachment and callback ownership; physical AI/DSP and rejected scheduler paths stay open
 ansnd,attach_default,rust-function,crates/media/ansnd/src/dsp/runtime.rs,613,hardware,hardware,hardware-probe:probes/ansnd-active-count/src/main.rs::probe_attach_default calls attach_default,audio-probe,Private Wii and GameCube Dolphin verify the 48 kHz default and registered postmix callback; physical AI/DSP remain open
 ansnd,attach_registered,rust-function,crates/media/ansnd/src/dsp/runtime.rs,598,hardware,hardware,hardware-probe:probes/ansnd-active-count/src/main.rs::probe_attach_registered calls attach_registered,audio-probe,Private Wii and GameCube Dolphin verify explicit rate and callback selection after retirement; physical AI/DSP remain open
 ansnd,bundled,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,40,pure,pure,hardware-probe:probes/ansnd-bundled-layout/src/main.rs::probe_bundled calls bundled through `Layout::bundled`,audio-probe,See crate contract for voice-control role and hardware validation status
 ansnd,bytes,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,60,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,bytes,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,102,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,bytes,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,122,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,cancel,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,330,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,complete_erase,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,249,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,complete_erase,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,284,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,complete_erase_reporting,rust-method-or-module-function,crates/media/ansnd/src/voice_state.rs,55,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,configure,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,263,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,configure_delayed,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,268,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,deallocate,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,241,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,configure,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,298,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,configure_delayed,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,303,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,deallocate,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,276,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,descriptor,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,97,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,dma,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,283,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,error_message,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,46,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,format,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,105,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,image,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,101,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,format,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,140,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,image,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,104,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,initialize,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,121,pure,pure,host-test:crates/media/ansnd/src/dsp/task.rs::initialization_orders_banks_and_waits_for_every_ack calls initialize through `layout.initialize`,audio-probe,See crate contract for voice-control role and hardware validation status
-ansnd,install,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,125,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,link,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,295,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,install,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,128,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,link,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,330,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,mixer_program,rust-function,crates/media/ansnd/src/dsp/task.rs,16,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,new,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,47,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,new,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,84,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,new,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,180,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,new,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,88,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,new,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,215,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,pcm_addresses,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,118,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,poll,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,161,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,prepare,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,107,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,prepare_cycle,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,296,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,prepare,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,110,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,prepare_cycle,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,301,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,prepare_cycle_reporting,rust-method-or-module-function,crates/media/ansnd/src/voice_state.rs,27,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,prepare_released,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,139,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,prepare_released_reporting,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,152,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,prepare_released,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,142,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,prepare_released_reporting,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,155,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,processing_usage,rust-function,crates/media/ansnd/src/dsp/runtime.rs,703,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,program,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,90,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,register_audio_callback,rust-function,crates/media/ansnd/src/dsp/runtime.rs,577,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,replace_audio_callback,rust-function,crates/media/ansnd/src/dsp/runtime.rs,732,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,request,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,243,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,request_output_change,rust-function,crates/media/ansnd/src/dsp/runtime.rs,414,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,resident_bytes,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,136,pure,pure,host-test:crates/media/ansnd/src/tests.rs::adpcm_guard_spans_preserve_logical_bytes calls resident_bytes through `samples.resident_bytes`,audio-probe,See crate contract for voice-control role and hardware validation status
 ansnd,resume,rust-method-or-module-function,crates/media/ansnd/src/dsp/task.rs,266,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,retarget_output,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,196,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,retarget_output,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,231,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,retire,rust-function,crates/media/ansnd/src/dsp/runtime.rs,750,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,service_mailbox,rust-function,crates/media/ansnd/src/dsp/runtime.rs,658,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,service_output_change,rust-function,crates/media/ansnd/src/dsp/runtime.rs,449,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,set_paused,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,380,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,set_pitch,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,390,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,set_volume,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,400,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,start,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,348,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,set_paused,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,415,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,set_pitch,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,425,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,set_volume,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,435,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,start,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,383,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,start_dma,rust-function,crates/media/ansnd/src/dsp/runtime.rs,624,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,stop,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,359,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,stop_looping,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,369,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,stream,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,72,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,unlink,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,318,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
-ansnd,update_mix,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,267,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,stop,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,394,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,stop_looping,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,404,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,stream,rust-method-or-module-function,crates/media/ansnd/src/dsp/stream.rs,75,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,unlink,rust-method-or-module-function,crates/media/ansnd/src/lib.rs,353,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
+ansnd,update_mix,rust-method-or-module-function,crates/media/ansnd/src/dsp.rs,272,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 ansnd,with_adpcm_nibble_offsets,rust-method-or-module-function,crates/media/ansnd/src/adpcm_offsets.rs,15,unverified,pure,none,audio-probe,declared `pure` without exact API test or probe evidence
 asnd-sys,a_note2_freq,rust-function,crates/media/asnd-sys/src/lib.rs,786,hardware,hardware,hardware-probe:probes/ogc-system-probe/src/sound_probe.rs::probe_asnd_sys calls a_note2_freq,audio-probe,PCM voices are mixed into aligned DMA buffers with pitch/volume/looping/callbacks/timing metrics; hardware acceptance remains pending
 asnd-sys,add_buffer,rust-method-or-module-function,crates/media/asnd-sys/src/lib.rs,656,hardware,hardware,hardware-probe:probes/ogc-system-probe/src/sound_probe.rs::run calls add_buffer,audio-probe,PCM voices are mixed into aligned DMA buffers with pitch/volume/looping/callbacks/timing metrics; hardware acceptance remains pending
