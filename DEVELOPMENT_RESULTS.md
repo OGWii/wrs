@@ -3211,3 +3211,12 @@ Dolphin LLE. Both held the paused voice at source sample 720
 for two banks and resumed from it, with a continuous left
 marker and no paused right reads. No exception or production
 change was needed. No physical hardware ran.
+
+## 2026-12-20: ANSND live PCM gain and playback position
+
+The [live gain fixture](probes/ansnd-pcm-parity/README.md#live-pcm-gain-changes-without-resetting-the-cursor)
+matched all 1,200 frames against pinned C on Wii and GameCube
+Dolphin LLE. The right gain changed at source sample 720
+without a restart or skip; the other voice was unchanged.
+No exception or production change was needed. No physical
+hardware ran.

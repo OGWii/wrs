@@ -44,8 +44,9 @@ case "$profile" in
     pcm-delay) profile_code=21 ;;
     pcm-delay-long) profile_code=22 ;;
     pcm-pause) profile_code=23 ;;
+    pcm-live-gain) profile_code=24 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, adpcm-loop-exit, adpcm-half-rate, adpcm-half-rate-end, pcm-32k, pcm-96k, pcm-stereo, pcm-mono8, pcm-stereo8, pcm-delay, pcm-delay-long, or pcm-pause" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, adpcm-loop-exit, adpcm-half-rate, adpcm-half-rate-end, pcm-32k, pcm-96k, pcm-stereo, pcm-mono8, pcm-stereo8, pcm-delay, pcm-delay-long, pcm-pause, or pcm-live-gain" >&2
         exit 2
         ;;
 esac

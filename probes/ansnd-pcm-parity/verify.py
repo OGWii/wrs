@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19, "pcm-stereo8": 20, "pcm-delay": 21, "pcm-delay-long": 22, "pcm-pause": 23}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17, "pcm-stereo": 18, "pcm-mono8": 19, "pcm-stereo8": 20, "pcm-delay": 21, "pcm-delay-long": 22, "pcm-pause": 23, "pcm-live-gain": 24}
 
 
 def capture(args):
@@ -29,8 +29,9 @@ def capture(args):
     is_adpcm_loop = args.profile == "adpcm-loop"
     is_long_delay = args.profile == "pcm-delay-long"
     is_pause = args.profile == "pcm-pause"
-    bank_count = 6 if is_pause else 10 if is_adpcm_restart else 5 if is_exit or is_adpcm_starve else 4 if is_adpcm_end or is_long_delay else 3
-    meta_words = (16 if is_pause else 22 if is_adpcm_restart else 17 if is_adpcm_starve else 14 if is_exit else
+    is_live_gain = args.profile == "pcm-live-gain"
+    bank_count = 6 if is_pause else 10 if is_adpcm_restart else 5 if is_exit or is_adpcm_starve or is_live_gain else 4 if is_adpcm_end or is_long_delay else 3
+    meta_words = (13 if is_live_gain else 16 if is_pause else 22 if is_adpcm_restart else 17 if is_adpcm_starve else 14 if is_exit else
                   12 if is_adpcm_end else 11 if is_long_delay else 10 if is_adpcm_stream or is_adpcm_loop or args.profile == "pcm-delay" else 9)
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
@@ -142,7 +143,7 @@ DebugModeEnabled=True
         raise RuntimeError(f"guest source rate {source_rate} does not match {args.source_rate}")
     if profile_id != PROFILES[args.profile]:
         raise RuntimeError(f"guest profile id {profile_id} does not match {args.profile}")
-    extra = (meta[9:12] if is_pause else meta[15:22] if is_adpcm_restart else meta[14:16] if is_adpcm_starve else
+    extra = (meta[9:11] if is_live_gain else meta[9:12] if is_pause else meta[15:22] if is_adpcm_restart else meta[14:16] if is_adpcm_starve else
              meta[11:12] if is_adpcm_end else meta[10:11] if is_long_delay else meta[12:14])
     pointers = [first, second, third, *extra]
     if not (first != second and pointers == ([first, second] * ((bank_count + 1) // 2))[:bank_count]
@@ -231,6 +232,12 @@ DebugModeEnabled=True
             raise RuntimeError("PCM pause left marker must span all retained frames")
         receipt.update(pause_count=meta[12], resume_count=meta[13],
                        pause_trigger_ordinal=meta[14], resume_trigger_ordinal=meta[15])
+    if is_live_gain:
+        if meta[11] != 1 or meta[12] >= bank_count:
+            raise RuntimeError(f"invalid PCM live gain change metadata: {meta[11:13]!r}")
+        if any(left != 4096 for _, left in struct.iter_unpack(">hh", samples)):
+            raise RuntimeError("PCM live gain left marker must span all retained frames")
+        receipt.update(gain_change_count=meta[11], gain_trigger_ordinal=meta[12])
     (run / "banks.pcm").write_bytes(samples)
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

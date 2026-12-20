@@ -767,3 +767,24 @@ The result does not establish callback timing or physical output.
 Build the native fixture with `48000 pcm-pause`, select
 `--probe-features pcm-pause` for Rust, and use
 `--profile pcm-pause` for capture and comparison.
+
+## Live PCM gain changes without resetting the cursor
+
+The `pcm-live-gain` profile keeps a constant left marker active
+while a right-only ramp plays at gain 0.25. The right voice
+changes to gain 0.5 at the same live source cursor in both
+drivers. At frame 720, the DSP gain word changes from 8192 to
+16384; the cursor remains at source sample 720 and the sample
+reads continue in order. The right output goes from -1562 at
+frame 719 to -3120 at frame 720; the left output stays at 4096.
+
+The two drivers match all 1,200 output frames on Wii and
+GameCube Dolphin LLE. The complete PCM SHA-256 is
+`fd769c7124a9b6e26de52328337a3eb07e2dd52cb6f4f467da5964468c01ff2a`.
+The raw command callback ordinals differ (C 0, Rust 2).
+This check covers the tested gain step, not callback timing,
+other gains or physical output.
+
+Build the native fixture with `48000 pcm-live-gain`, select
+`--probe-features pcm-live-gain` for Rust, and use
+`--profile pcm-live-gain` for capture and comparison.

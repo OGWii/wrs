@@ -365,6 +365,36 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "pcm-live-gain",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit",
+        feature = "adpcm-half-rate",
+        feature = "adpcm-half-rate-end",
+        feature = "pcm-32k",
+        feature = "pcm-96k",
+        feature = "pcm-stereo",
+        feature = "pcm-mono8",
+        feature = "pcm-stereo8",
+        feature = "pcm-delay",
+        feature = "pcm-delay-long",
+        feature = "pcm-pause"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -441,6 +471,8 @@ const BANK_SIZE: usize = 960;
 const LOOP_EXIT: bool = cfg!(feature = "loop-exit");
 const CAPTURED_BANKS: usize = if PCM_PAUSE {
     6
+} else if PCM_LIVE_GAIN {
+    5
 } else if RESTART {
     10
 } else if LOOP_EXIT || ADPCM_LOOP_EXIT || STARVE {
@@ -452,6 +484,8 @@ const CAPTURED_BANKS: usize = if PCM_PAUSE {
 };
 const META_WORDS: usize = if PCM_PAUSE {
     16
+} else if PCM_LIVE_GAIN {
+    13
 } else if RESTART {
     22
 } else if STARVE {
@@ -495,7 +529,10 @@ const PCM_DELAY: bool = cfg!(feature = "pcm-delay") || PCM_DELAY_LONG;
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const DELAY_US: u32 = if PCM_DELAY_LONG { 12_500 } else { 2500 };
 const PCM_PAUSE: bool = cfg!(feature = "pcm-pause");
-const PROFILE: u32 = if PCM_PAUSE {
+const PCM_LIVE_GAIN: bool = cfg!(feature = "pcm-live-gain");
+const PROFILE: u32 = if PCM_LIVE_GAIN {
+    24
+} else if PCM_PAUSE {
     23
 } else if PCM_DELAY_LONG {
     22
@@ -547,7 +584,7 @@ const PROFILE: u32 = if PCM_PAUSE {
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const VOICE_COUNT: usize = if ORDER {
     3
-} else if CLIP || GAINS || PCM_DELAY || PCM_PAUSE {
+} else if CLIP || GAINS || PCM_DELAY || PCM_PAUSE || PCM_LIVE_GAIN {
     2
 } else {
     1
@@ -560,7 +597,7 @@ const NEGATIVE_SLOT: usize = if ORDER_A {
 } else {
     usize::MAX
 };
-const INPUT_COUNT: usize = if ORDER || GAINS || PCM_DELAY || PCM_PAUSE {
+const INPUT_COUNT: usize = if ORDER || GAINS || PCM_DELAY || PCM_PAUSE || PCM_LIVE_GAIN {
     2
 } else {
     1
@@ -741,7 +778,7 @@ const fn make_input(variant: usize) -> AlignedInput {
             index += 1;
             continue;
         }
-        let value = if PCM_PAUSE {
+        let value = if PCM_PAUSE || PCM_LIVE_GAIN {
             if variant == 0 {
                 8192
             } else {
@@ -812,6 +849,10 @@ static mut PCM_BANKS: [[u8; BANK_SIZE]; CAPTURED_BANKS] = [[0; BANK_SIZE]; CAPTU
 #[used]
 #[unsafe(no_mangle)]
 static mut PCM_META: [u32; META_WORDS] = [0; META_WORDS];
+#[cfg(feature = "pcm-live-gain")]
+static GAIN_COUNT: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "pcm-live-gain")]
+static GAIN_ORDINAL: AtomicU32 = AtomicU32::new(u32::MAX);
 #[cfg(feature = "pcm-pause")]
 static PAUSE_COUNTS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 #[cfg(feature = "pcm-pause")]
@@ -921,7 +962,7 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
         }
         #[cfg(feature = "adpcm-restart")]
         RESTART_META[5].fetch_add(1, Ordering::Relaxed);
-        let (input, volume) = if PCM_DELAY || PCM_PAUSE {
+        let (input, volume) = if PCM_DELAY || PCM_PAUSE || PCM_LIVE_GAIN {
             (index, [[0.5, 0.0], [0.0, 0.25]][index])
         } else if GAINS {
             (index, [[0.75, 0.25], [0.875, 0.5]][index])
@@ -1069,6 +1110,17 @@ fn voices(blocks: &mut [ParameterBlock; 48]) {
                 PAUSE_ORDINALS[event].store(ordinal, Ordering::Relaxed);
                 PAUSE_COUNTS[event].store(1, Ordering::Release);
             }
+        }
+        #[cfg(feature = "pcm-live-gain")]
+        let retained = COUNT.load(Ordering::Acquire);
+        #[cfg(feature = "pcm-live-gain")]
+        if *id == 1 && retained == 2 && GAIN_COUNT.load(Ordering::Relaxed) == 0 {
+            if engine.voices.set_volume(*id, [0.0, 0.5]).is_err() {
+                CALLBACK_FAILED.store(true, Ordering::Release);
+                return;
+            }
+            GAIN_ORDINAL.store(retained, Ordering::Relaxed);
+            GAIN_COUNT.store(1, Ordering::Release);
         }
         let prepared = engine.voices.prepare_cycle(*id, block);
         #[cfg(feature = "adpcm-loop-exit")]
@@ -1266,6 +1318,8 @@ fn capture_complete() -> bool {
         && PAUSE_COUNTS
             .iter()
             .all(|count| count.load(Ordering::Acquire) == 1);
+    #[cfg(feature = "pcm-live-gain")]
+    let complete = complete && GAIN_COUNT.load(Ordering::Acquire) == 1;
     complete
 }
 
@@ -1401,6 +1455,14 @@ fn finish(status: u32) -> ! {
         POINTERS[2].load(Ordering::Relaxed),
         INPUT_RATE,
         PROFILE,
+        #[cfg(feature = "pcm-live-gain")]
+        POINTERS[3].load(Ordering::Relaxed),
+        #[cfg(feature = "pcm-live-gain")]
+        POINTERS[4].load(Ordering::Relaxed),
+        #[cfg(feature = "pcm-live-gain")]
+        GAIN_COUNT.load(Ordering::Relaxed),
+        #[cfg(feature = "pcm-live-gain")]
+        GAIN_ORDINAL.load(Ordering::Relaxed),
         #[cfg(feature = "pcm-pause")]
         POINTERS[3].load(Ordering::Relaxed),
         #[cfg(feature = "pcm-pause")]

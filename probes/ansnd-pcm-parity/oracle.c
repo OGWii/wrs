@@ -21,8 +21,8 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 23
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), 18 (pcm-stereo), 19 (pcm-mono8), 20 (pcm-stereo8), 21 (pcm-delay), 22 (pcm-delay-long), or 23 (pcm-pause)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 24
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), 18 (pcm-stereo), 19 (pcm-mono8), 20 (pcm-stereo8), 21 (pcm-delay), 22 (pcm-delay-long), 23 (pcm-pause), or 24 (pcm-live-gain)"
 #endif
 #if (ANSND_TEST_PROFILE == 16) != (ANSND_TEST_SOURCE_RATE == 32000)
 #error "The 32000 Hz source is required and only supported by pcm-32k"
@@ -97,7 +97,7 @@ enum {
     PCM_CHANNELS = ANSND_TEST_PROFILE == 18 || ANSND_TEST_PROFILE == 20 ? 2 : 1,
     SAMPLE_VARIANTS = ANSND_TEST_PROFILE >= 21 ? 2 : ANSND_TEST_PROFILE >= ORDER_A && ANSND_TEST_PROFILE <= GAINS ? 2 : 1,
     BANK_BYTES = 960,
-    BANK_COUNT = ANSND_TEST_PROFILE == 23 ? 6 : ANSND_TEST_PROFILE == 22 ? 4 : ANSND_TEST_PROFILE == 11 ? 10 :
+    BANK_COUNT = ANSND_TEST_PROFILE == 24 ? 5 : ANSND_TEST_PROFILE == 23 ? 6 : ANSND_TEST_PROFILE == 22 ? 4 : ANSND_TEST_PROFILE == 11 ? 10 :
                  ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_STARVE ||
                  ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? 5 :
                  ANSND_TEST_PROFILE == ADPCM_END || ANSND_TEST_PROFILE == 15 ? 4 : 3,
@@ -144,7 +144,10 @@ enum {
     META_RESUME_COMMANDS,
     META_PAUSE_ORDINAL,
     META_RESUME_ORDINAL,
-    META_WORDS = ANSND_TEST_PROFILE == 23 ? META_RESUME_ORDINAL + 1 : ANSND_TEST_PROFILE == 22 ? META_DELAY_POINTER_4 + 1 : ANSND_TEST_PROFILE >= 21 ? META_REQUESTED_DELAY + 1 : ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
+    META_LIVE_GAIN_POINTER_4 = 9,
+    META_LIVE_GAIN_COMMANDS = 11,
+    META_LIVE_GAIN_ORDINAL,
+    META_WORDS = ANSND_TEST_PROFILE == 24 ? META_LIVE_GAIN_ORDINAL + 1 : ANSND_TEST_PROFILE == 23 ? META_RESUME_ORDINAL + 1 : ANSND_TEST_PROFILE == 22 ? META_DELAY_POINTER_4 + 1 : ANSND_TEST_PROFILE >= 21 ? META_REQUESTED_DELAY + 1 : ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
                  ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT || ANSND_TEST_PROFILE == ADPCM_LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_END || ANSND_TEST_PROFILE == 15 ? META_ADPCM_POINTER_4 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_STREAM ? 10 : META_PROFILE + 1,
@@ -328,7 +331,17 @@ static void capture(void *buffer, u32 length, void *context)
         ++PCM_META[META_EXIT_COMMANDS];
 #endif
     }
-#if ANSND_TEST_PROFILE == 23
+#if ANSND_TEST_PROFILE == 24
+    if (count == 0) {
+        int rc = ansnd_set_voice_volume(1, 0.0f, 0.5f);
+        if (rc != ANSND_ERROR_OK) {
+            PCM_META[META_STATUS] = failure(15, rc);
+            return;
+        }
+        ++PCM_META[META_LIVE_GAIN_COMMANDS];
+        PCM_META[META_LIVE_GAIN_ORDINAL] = count;
+    }
+#elif ANSND_TEST_PROFILE == 23
     if (count == 0 || count == 2) {
         int rc = count == 0 ? ansnd_pause_voice(1) : ansnd_unpause_voice(1);
         if (rc != ANSND_ERROR_OK) {
@@ -351,6 +364,10 @@ static void capture(void *buffer, u32 length, void *context)
 #if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 13
     else {
         PCM_META[META_EXIT_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
+    }
+#elif ANSND_TEST_PROFILE == 24
+    else {
+        PCM_META[META_LIVE_GAIN_POINTER_4 + count - BANK_POINTER_COUNT] = pointer;
     }
 #elif ANSND_TEST_PROFILE == 23
     else {
@@ -458,7 +475,7 @@ int main(void)
     }
 #else
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
-#if ANSND_TEST_PROFILE == 23
+#if ANSND_TEST_PROFILE >= 23
         samples[0][i] = 8192;
         samples[1][i] = (int16_t)(8 * (int)i - 12000);
 #elif ANSND_TEST_PROFILE >= 21
@@ -621,7 +638,7 @@ int main(void)
         config.frame_data_ptr = sample_address + i * sizeof samples[0];
         config.left_volume = i == 0 ? 0.5f : 0.0f;
         config.right_volume = i == 1 ? 0.25f : 0.0f;
-        config.delay = i == 1 && ANSND_TEST_PROFILE != 23 ? DELAY_US : 0;
+        config.delay = i == 1 && ANSND_TEST_PROFILE < 23 ? DELAY_US : 0;
         stage = 6;
         rc = ansnd_configure_pcm_voice((u32)id, &config);
     }

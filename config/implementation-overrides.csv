@@ -269,3 +269,4 @@ ansnd,src/lib.rs,configure_delayed,pure,audio-probe,Private Wii and GameCube Dol
 ansnd,src/lib.rs,start,pure,audio-probe,Private Wii and GameCube Dolphin verify fresh delayed voice startup; already-running restart and physical playback stay open
 ansnd,src/dsp.rs,prepare_cycle,pure,audio-probe,Private Wii and GameCube Dolphin verify first running prepare for delayed PCM; other lifecycle paths and physical playback stay open
 ansnd,src/lib.rs,set_paused,pure,audio-probe,Private Wii and GameCube Dolphin verify single PCM voice pause and resume at the same cursor; linked voices and physical playback stay open
+ansnd,src/lib.rs,set_volume,pure,audio-probe,Private Wii and GameCube Dolphin verify one live gain step without resetting the PCM cursor; other gains and physical playback stay open

@@ -3400,3 +3400,4 @@ ansnd,src/lib.rs,configure_delayed,304,pure,host-test,crates/media/ansnd/src/tes
 ansnd,src/lib.rs,start,384,pure,host-test,crates/media/ansnd/src/tests.rs,fresh_delays_advance_on_initialization_and_first_request,pool.start
 ansnd,src/dsp.rs,prepare_cycle,301,pure,hardware-probe,probes/ansnd-pcm-parity/src/main.rs,voices,engine.voices.prepare_cycle,dolphin-partial
 ansnd,src/lib.rs,set_paused,419,pure,hardware-probe,probes/ansnd-pcm-parity/src/main.rs,voices,engine.voices.set_paused,dolphin-partial
+ansnd,src/lib.rs,set_volume,439,pure,hardware-probe,probes/ansnd-pcm-parity/src/main.rs,voices,engine.voices.set_volume,dolphin-partial
