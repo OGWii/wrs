@@ -34,12 +34,17 @@ case "$profile" in
     adpcm-restart) profile_code=11 ;;
     adpcm-loop) profile_code=12 ;;
     adpcm-loop-exit) profile_code=13 ;;
+    adpcm-half-rate) profile_code=14 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, or adpcm-loop-exit" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, adpcm-loop-exit, or adpcm-half-rate" >&2
         exit 2
         ;;
 esac
-if [ "$profile_code" -ne 0 ] && [ "$source_rate" != 48000 ]; then
+if [ "$profile" = adpcm-half-rate ] && [ "$source_rate" != 24000 ]; then
+    echo "The ADPCM-half-rate profile requires a 24000 Hz source" >&2
+    exit 2
+fi
+if [ "$profile_code" -ne 0 ] && [ "$profile" != adpcm-half-rate ] && [ "$source_rate" != 48000 ]; then
     if [ "$profile" = loop ]; then
         echo "The loop profile requires a 48000 Hz source" >&2
     elif [ "$profile" = loop-exit ]; then

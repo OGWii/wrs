@@ -120,6 +120,26 @@ compile_error!("select at most one PCM fixture feature");
 ))]
 compile_error!("select at most one PCM fixture feature");
 #[cfg(all(
+    feature = "adpcm-half-rate",
+    any(
+        feature = "half-rate",
+        feature = "clip",
+        feature = "order-a",
+        feature = "order-b",
+        feature = "gains",
+        feature = "loop",
+        feature = "loop-exit",
+        feature = "adpcm",
+        feature = "adpcm-end",
+        feature = "adpcm-stream",
+        feature = "adpcm-starve",
+        feature = "adpcm-restart",
+        feature = "adpcm-loop",
+        feature = "adpcm-loop-exit"
+    )
+))]
+compile_error!("select at most one PCM fixture feature");
+#[cfg(all(
     feature = "adpcm-starve",
     any(
         feature = "half-rate",
@@ -172,7 +192,13 @@ const ADPCM_STREAM: bool = cfg!(feature = "adpcm-stream") || STARVE;
 const RESTART: bool = cfg!(feature = "adpcm-restart");
 const ADPCM_LOOP_EXIT: bool = cfg!(feature = "adpcm-loop-exit");
 const ADPCM_LOOP: bool = cfg!(feature = "adpcm-loop") || ADPCM_LOOP_EXIT;
-const ADPCM: bool = ADPCM_LOOP || RESTART || cfg!(feature = "adpcm") || ADPCM_END || ADPCM_STREAM;
+const ADPCM_HALF_RATE: bool = cfg!(feature = "adpcm-half-rate");
+const ADPCM: bool = ADPCM_HALF_RATE
+    || ADPCM_LOOP
+    || RESTART
+    || cfg!(feature = "adpcm")
+    || ADPCM_END
+    || ADPCM_STREAM;
 const ADPCM_BLOCKS: usize = if ADPCM_LOOP {
     8
 } else if RESTART || ADPCM_END || ADPCM_STREAM {
@@ -224,7 +250,9 @@ const LOOP: bool = cfg!(feature = "loop");
 const LOOP_START_FRAME: u32 = 17;
 #[cfg(not(any(feature = "adpcm-stream", feature = "adpcm-starve")))]
 const LOOP_REGION: (u32, u32) = (53, 226);
-const PROFILE: u32 = if ADPCM_LOOP_EXIT {
+const PROFILE: u32 = if ADPCM_HALF_RATE {
+    14
+} else if ADPCM_LOOP_EXIT {
     13
 } else if ADPCM_LOOP {
     12
@@ -284,7 +312,7 @@ const INPUT_BYTES: usize = if ADPCM {
 };
 const CLIP_PLATEAUS: [i16; 6] = [30_000, -30_000, 4096, -4096, 24_000, -24_000];
 const GAINS_OTHER_PLATEAUS: [i16; 6] = [28_000, -28_000, -2048, 2048, 15_000, -15_000];
-const INPUT_RATE: u32 = if cfg!(feature = "half-rate") {
+const INPUT_RATE: u32 = if cfg!(feature = "half-rate") || ADPCM_HALF_RATE {
     24_000
 } else {
     48_000
@@ -310,6 +338,18 @@ const fn make_input(variant: usize) -> AlignedInput {
         let mut block = 0;
         while block < ADPCM_STORED_BLOCKS {
             let base = block * 8;
+            if ADPCM_HALF_RATE {
+                // Eight 14-sample blocks per plateau; both nibbles carry the same code.
+                let payload = [0x66, 0xbb, 0x33, 0xee, 0x77, 0x88][(block / 8) % 6];
+                input[base] = 0x08;
+                let mut byte = 1;
+                while byte < 8 {
+                    input[base + byte] = payload;
+                    byte += 1;
+                }
+                block += 1;
+                continue;
+            }
             if ADPCM_LOOP {
                 if block < 6 {
                     input[base] = 0x14;
@@ -619,7 +659,11 @@ fn stage(locations: [Location; INPUT_COUNT]) -> Result<Engine, Error> {
                 &Adpcm {
                     coefficients: [0; 16],
                     initial: History {
-                        predictor_scale: ADPCM_INITIAL_SCALE,
+                        predictor_scale: if ADPCM_HALF_RATE {
+                            0x08
+                        } else {
+                            ADPCM_INITIAL_SCALE
+                        },
                         previous: [0; 2],
                     },
                     loop_history: None,

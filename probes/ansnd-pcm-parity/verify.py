@@ -10,12 +10,13 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14}
 
 
 def capture(args):
-    if args.profile != "single" and args.source_rate != 48000:
-        raise ValueError(f"{args.profile} profile requires a 48000 Hz source")
+    expected_rate = 24000 if args.profile == "adpcm-half-rate" else 48000
+    if args.profile != "single" and args.source_rate != expected_rate:
+        raise ValueError(f"{args.profile} profile requires a {expected_rate} Hz source")
     is_exit = args.profile in ("loop-exit", "adpcm-loop-exit")
     is_adpcm_end = args.profile == "adpcm-end"
     is_adpcm_stream = args.profile == "adpcm-stream"
@@ -147,6 +148,8 @@ DebugModeEnabled=True
     min_distinct = 2 if args.profile == "clip" else 3
     if not any(banks[0]) or len(set(banks)) < min_distinct:
         raise RuntimeError(f"expected a nonzero first bank and {min_distinct} distinct banks")
+    if args.profile == "adpcm-half-rate" and any(not any(bank) for bank in banks):
+        raise RuntimeError("ADPCM half-rate requires three active banks")
     if (is_exit or is_adpcm_end) and any(banks[-1]):
         raise RuntimeError(f"{args.profile} terminal bank is not silent")
     if is_adpcm_restart and any(banks[-1]):

@@ -3111,3 +3111,13 @@ C extra guard sample after the declared end. The approved check
 validates both complete untrimmed captures and preserves the raw
 callback ordinals separately. No production code changed or
 physical hardware ran.
+
+## 2026-12-20: ANSND ADPCM half-rate resampling
+
+The [half-rate ADPCM fixture](probes/ansnd-pcm-parity/README.md#adpcm-half-rate-resampling)
+matched all 720 stereo frames against pinned C in both Wii and
+GameCube Dolphin LLE. The traces confirmed each platform's rate
+step and the decoded sample sequence through three consecutive
+active banks. Neither platform needed an exception. The check
+does not exercise natural termination at half rate. No
+production code changed and no physical hardware ran.

@@ -460,6 +460,30 @@ with no other raw differences. The full PCM SHA-256 digests are:
 
 The test does not claim callback-timing parity or physical output.
 
+## ADPCM half-rate resampling
+
+The `adpcm-half-rate` profile feeds a 24 kHz mono ADPCM source
+to the nominal 48 kHz output at unity pitch. It uses predictor
+zero, zero initial history, alternating signed plateaus and left
+and right gains of 0.5 and 0.25. The capture covers three active
+banks, or 720 stereo frames, before the voice reaches its end.
+
+Pinned C and Rust match all 2,880 PCM bytes on each platform in
+Dolphin LLE. Output frames 112, 336 and 560 contain right/left
+pairs (383, 767), (-320, -640) and (191, 383) on both platforms.
+The DSP uses rate steps 0x8000 on Wii and 0x7fe3 on GameCube;
+each backend reads 120/240/360 source samples by the three Wii
+bank boundaries and 119/239/359 on GameCube. The strict comparisons
+are within each console, not across consoles:
+
+| Platform | PCM SHA-256 for both drivers |
+| --- | --- |
+| Wii | `55d8439dc183bf3d701b5d6a3d510548bf458647a3bfa8280ee44cd1d91623c8` |
+| GameCube | `f64bf35e5e3032e9123a6e4db77dfb1ed86deabc06d7532a33b51e0c60e715f4` |
+
+No exception is needed. Natural termination at this rate,
+other pitch ratios, and physical playback are outside this check.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -491,7 +515,8 @@ scratch parent for each rate and profile. Use
 completion, `48000 adpcm-stream` for stream refill, or
 `48000 adpcm-starve` for late data after FINISHED. Use `48000 adpcm-restart` for the
 explicit restart, `48000 adpcm-loop` for a repeating ADPCM voice,
-or `48000 adpcm-loop-exit` to stop that loop.
+or `48000 adpcm-loop-exit` to stop that loop. Use
+`24000 adpcm-half-rate` for the resampled ADPCM run.
 
 ## Reproduce the Rust fixtures
 
@@ -514,7 +539,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm-starve` for late data after FINISHED, or
 `--probe-features adpcm-restart` for explicit restart, or
 `--probe-features adpcm-loop` for ADPCM looping, or
-`--probe-features adpcm-loop-exit` to stop that loop.
+`--probe-features adpcm-loop-exit` to stop that loop. Use
+`--probe-features adpcm-half-rate` for 24 kHz ADPCM.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -535,7 +561,8 @@ for ADPCM, `--profile adpcm-end` for natural completion, or
 `--profile adpcm-starve` for late data after FINISHED, or
 `--profile adpcm-restart` for explicit restart, or
 `--profile adpcm-loop` for ADPCM looping, or
-`--profile adpcm-loop-exit` to stop that loop. Use
+`--profile adpcm-loop-exit` to stop that loop. For 24 kHz ADPCM
+use `--source-rate 24000 --profile adpcm-half-rate`. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

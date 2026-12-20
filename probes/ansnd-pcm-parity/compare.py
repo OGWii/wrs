@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -315,7 +315,8 @@ def read_capture(directory, backend):
     if type(rate) is not int or rate not in (24000, 48000):
         raise ValueError(f"{backend}: missing or unsupported source rate {rate!r}")
     profile = receipt.get("profile")
-    if profile not in PROFILES or (profile != "single" and rate != 48000):
+    expected_rate = 24000 if profile == "adpcm-half-rate" else 48000
+    if profile not in PROFILES or (profile != "single" and rate != expected_rate):
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
     count = (EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile == "adpcm-end"
              else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else
@@ -612,6 +613,18 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         levels, landmarks = exit_landmarks(actual)
         landmarks["raw_trigger_ordinals"] = {r["backend"]: r["trigger_ordinal"] for r in (c, rust)}
         checks = ((frame, pair, 0) for frame, pair in enumerate(levels))
+    elif profile == "adpcm-half-rate":
+        # Predictor zero: signed nibble times 2**8, then 1/4 right
+        # and 1/2 left. Probe the middle of each 112-input-frame
+        # plateau, well away from the sinc kernel's transitions.
+        # A small independent gain tolerance is not the parity gate:
+        # all bytes above were compared exactly against the same console.
+        positions = (112, 336, 560)
+        checks = ((frame, (code * 64, code * 128), 16)
+                  for frame, code in zip(positions, (6, -5, 3)))
+        landmarks = dict(differential_pass=True,
+                         settled_right_left=[[frame, *struct.unpack_from(">hh", actual, 4 * frame)]
+                                             for frame in positions])
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")
