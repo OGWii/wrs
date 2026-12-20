@@ -21,14 +21,16 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 11
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), or 11 (adpcm-restart)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 12
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), or 12 (adpcm-loop)"
 #endif
 #if ANSND_TEST_PROFILE != 0 && ANSND_TEST_SOURCE_RATE != 48000
 #if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
 #error "The loop profiles require a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 7
 #error "The ADPCM profile requires a 48000 Hz source"
+#elif ANSND_TEST_PROFILE == 12
+#error "The ADPCM-loop profile requires a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 11
 #error "The ADPCM-restart profile requires a 48000 Hz source"
 #elif ANSND_TEST_PROFILE == 10
@@ -46,7 +48,7 @@ enum {
     FRAME_COUNT = 1536,
     ADPCM_BLOCK_BYTES = 8,
     ADPCM_BLOCK_SAMPLES = 14,
-    ADPCM_BLOCKS = ANSND_TEST_PROFILE >= 8 ? 36 : 96,
+    ADPCM_BLOCKS = ANSND_TEST_PROFILE == 12 ? 8 : ANSND_TEST_PROFILE >= 8 ? 36 : 96,
     REFILL_BLOCKS = ANSND_TEST_PROFILE == 11 ? 24 : 40,
     ADPCM_GUARD_BLOCKS = 4,
     SINGLE = 0,
@@ -104,7 +106,9 @@ enum {
     META_RESTART_FINISH_B_BANK,
     META_RESTART_ALLOCATIONS,
     META_RESTART_POINTER_4,
-    META_WORDS = ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
+    META_LOOP_FINISHED = 9,
+    META_WORDS = ANSND_TEST_PROFILE == 12 ? META_LOOP_FINISHED + 1 :
+                 ANSND_TEST_PROFILE == 11 ? META_RESTART_POINTER_4 + 7 : ANSND_TEST_PROFILE == ADPCM_STARVE ? META_STARVE_FINISH_BANK_COUNT + 1 : ANSND_TEST_PROFILE == LOOP_EXIT ? META_EXIT_POINTER_5 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_END ? META_ADPCM_POINTER_4 + 1 :
                  ANSND_TEST_PROFILE == ADPCM_STREAM ? 10 : META_PROFILE + 1,
     META_ADPCM_REFILL_OFFERED = 9,
@@ -118,7 +122,7 @@ static _Alignas(32) uint8_t samples[ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS][ADPCM_BLO
 static _Alignas(32) int16_t samples[SAMPLE_VARIANTS][FRAME_COUNT];
 #endif
 
-#if ANSND_TEST_PROFILE >= 9
+#if ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 11
 static _Alignas(32) uint8_t refill_samples[REFILL_BLOCKS + ADPCM_GUARD_BLOCKS][ADPCM_BLOCK_BYTES];
 static u32 refill_address;
 #endif
@@ -150,7 +154,7 @@ static void offer_refill(void *context, ansnd_adpcm_data_buffer_t *buffer)
 #endif
 
 #if defined(HW_DOL)
-static u32 aram_allocations[ANSND_TEST_PROFILE >= ADPCM_STREAM ? 2 : 1];
+static u32 aram_allocations[ANSND_TEST_PROFILE >= ADPCM_STREAM && ANSND_TEST_PROFILE <= 11 ? 2 : 1];
 static ARQRequest aram_request;
 static volatile unsigned int aram_done;
 
@@ -194,12 +198,14 @@ static int timed_out(u64 start)
     return ticks_to_millisecs(gettime() - start) >= WAIT_MS;
 }
 
-#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11
+#if ANSND_TEST_PROFILE == 6 || ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12
 static void record_voice_state(void *context, s32 state)
 {
     (void)context;
     if (state == ANSND_VOICE_STATE_FINISHED) {
-#if ANSND_TEST_PROFILE == 11
+#if ANSND_TEST_PROFILE == 12
+        ++PCM_META[META_LOOP_FINISHED];
+#elif ANSND_TEST_PROFILE == 11
         unsigned int epoch = PCM_META[META_RESTART_COMMANDS];
         PCM_META[META_RESTART_FINISH_A_BANK + epoch] = PCM_META[META_CAPTURED];
         ++PCM_META[META_RESTART_FINISHED];
@@ -334,6 +340,19 @@ int main(void)
 
 #if ANSND_TEST_PROFILE >= 7
     for (unsigned int b = 0; b < ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS; ++b) {
+#if ANSND_TEST_PROFILE == 12
+        if (b >= 6) {
+            samples[b][0] = 0x0b;
+            memset(&samples[b][1], 0x5b, ADPCM_BLOCK_BYTES - 1);
+        } else {
+            samples[b][0] = 0x14;
+            if (b == 1) {
+                samples[b][1] = 0x10;
+            } else if (b == 5) {
+                samples[b][7] = 0xe0;
+            }
+        }
+#else
         if (ANSND_TEST_PROFILE >= ADPCM_END && b >= ADPCM_BLOCKS) {
             samples[b][0] = 0x0c;
             memset(&samples[b][1], 0x78, ADPCM_BLOCK_BYTES - 1);
@@ -345,6 +364,7 @@ int main(void)
             unsigned int low = (5 * (j + 1) + 3 * b + 1) & 15;
             samples[b][1 + j / 2] = (uint8_t)((high << 4) | low);
         }
+#endif
     }
 #else
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
@@ -366,7 +386,7 @@ int main(void)
 #endif
     DCFlushRange(samples, sizeof samples);
     u32 sample_address = MEM_VIRTUAL_TO_PHYSICAL(samples);
-#if ANSND_TEST_PROFILE >= 9
+#if ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 11
     for (unsigned int b = 0; b < REFILL_BLOCKS + ADPCM_GUARD_BLOCKS; ++b) {
 #if ANSND_TEST_PROFILE == 11
         static const int pattern[ADPCM_BLOCK_SAMPLES] = {1, 4, 2, -4, 3, 1, -3, -1, -2, 2, -1, -2, 0, 0};
@@ -393,7 +413,7 @@ int main(void)
     AR_Init(aram_allocations, sizeof aram_allocations / sizeof aram_allocations[0]);
     ARQ_Init();
     sample_address = stage_aram(sample_address, sizeof samples);
-#if ANSND_TEST_PROFILE >= 9
+#if ANSND_TEST_PROFILE >= 9 && ANSND_TEST_PROFILE <= 11
     refill_address = stage_aram(refill_address, sizeof refill_samples);
 #endif
 #endif
@@ -415,12 +435,25 @@ int main(void)
         .right_volume = 0.25f,
         .data_ptr = sample_address,
         .sample_count = ADPCM_BLOCKS * ADPCM_BLOCK_SAMPLES,
+#if ANSND_TEST_PROFILE == 12
+        .initial_predictor_scale = 0x14,
+        .initial_sample_history_1 = 1536,
+        .initial_sample_history_2 = (u16)-2048,
+        .decode_coefficients = {[3] = 2048},
+        .loop_flag = 1,
+        .loop_start_offset = 14,
+        .loop_end_offset = 83,
+        .loop_predictor_scale = 0x14,
+        .loop_sample_history_1 = (u16)-3072,
+        .loop_sample_history_2 = 4096,
+#else
         .initial_predictor_scale = 0x04,
+#endif
 #if ANSND_TEST_PROFILE == 9 || ANSND_TEST_PROFILE == 10
         .decode_coefficients = {[3] = 2048},
         .stream_callback = offer_refill,
 #endif
-#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11
+#if ANSND_TEST_PROFILE == 8 || ANSND_TEST_PROFILE == 10 || ANSND_TEST_PROFILE == 11 || ANSND_TEST_PROFILE == 12
         .voice_callback = record_voice_state,
 #endif
     };

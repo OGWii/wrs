@@ -3089,3 +3089,13 @@ samples, one past each declared count. The approved check keeps
 both raw timelines and strict comparison still fails at the
 guard frames. No callback timing or physical parity is claimed.
 No production implementation changed.
+
+## 2026-12-20: ANSND ADPCM repeated loop history
+
+The [ADPCM loop fixture](probes/ansnd-pcm-parity/README.md#adpcm-looping-restores-decoder-history)
+matched all 720 stereo frames and ten independently expected
+history resets in Wii and GameCube Dolphin LLE. The native last
+included sample and Rust exclusive endpoint program the same DSP
+boundary. Both guests continued playing without a FINISHED
+event. No exception was needed, no production implementation
+changed, and no physical hardware ran.

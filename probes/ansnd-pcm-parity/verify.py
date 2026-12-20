@@ -10,7 +10,7 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12}
 
 
 def capture(args):
@@ -21,9 +21,10 @@ def capture(args):
     is_adpcm_stream = args.profile == "adpcm-stream"
     is_adpcm_starve = args.profile == "adpcm-starve"
     is_adpcm_restart = args.profile == "adpcm-restart"
+    is_adpcm_loop = args.profile == "adpcm-loop"
     bank_count = 10 if is_adpcm_restart else 5 if is_exit or is_adpcm_starve else 4 if is_adpcm_end else 3
     meta_words = (22 if is_adpcm_restart else 17 if is_adpcm_starve else 14 if is_exit else
-                  12 if is_adpcm_end else 10 if is_adpcm_stream else 9)
+                  12 if is_adpcm_end else 10 if is_adpcm_stream or is_adpcm_loop else 9)
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(args.support.resolve()))
     from dolphin_test_support import Debugger, LocalDebuggerEndpoint, write_dolphin_config
@@ -190,6 +191,10 @@ DebugModeEnabled=True
         receipt.update(finished_count=finishes, restart_count=restarts, requested_retained=requested,
                        a_finished_retained=a_finished, b_finished_retained=b_finished,
                        allocation_count=allocated)
+    if is_adpcm_loop:
+        if meta[9] != 0:
+            raise RuntimeError(f"looping ADPCM unexpectedly finished: {meta[9]}")
+        receipt["finished_count"] = meta[9]
     (run / "banks.pcm").write_bytes(samples)
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2))

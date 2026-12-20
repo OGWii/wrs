@@ -17,11 +17,14 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
 LOOP_CAPTURE_FRAMES = 720
+ADPCM_LOOP_START = 14
+ADPCM_LOOP_END = 84
+ADPCM_LOOP_MARKERS = {14: 1, 82: -2}
 EXIT_SOURCE_FRAMES = 458
 EXIT_BANKS = 5
 EXIT_FIRST_TAIL = 728
@@ -126,6 +129,21 @@ def adpcm_stream_evidence(data, receipt):
                 observed_guard_frame=[boundary, *frames[boundary]] if guard else None,
                 chunk_b_frames=len(frames) - onset, refill_offers=receipt["refill_offers"],
                 boundary_right_left=[[i, *frames[i]] for i in range(boundary - 1, onset + 3)])
+
+
+def adpcm_loop_levels():
+    # Predictor 1 is (0, 2048). Its older history contributes unchanged;
+    # the only nonzero signed residuals are at source frames 14 and 82.
+    cursor = 0
+    newer, older = 1536, -2048
+    for _ in range(LOOP_CAPTURE_FRAMES):
+        if cursor == ADPCM_LOOP_END:
+            cursor = ADPCM_LOOP_START
+            newer, older = -3072, 4096
+        sample = older + (ADPCM_LOOP_MARKERS.get(cursor, 0) << 4)
+        yield sample // 4, sample // 2
+        newer, older = sample, newer
+        cursor += 1
 
 
 def restart_b_levels():
@@ -283,6 +301,10 @@ def read_capture(directory, backend):
                 (e[0], e[1], e[5]) != (2, 1, 1) or
                 not 0 <= e[3] <= e[2] <= e[4] <= count or e[2] < 5):
             raise ValueError(f"{backend}: invalid ADPCM restart observations {e!r}")
+    if profile == "adpcm-loop":
+        finished = receipt.get("finished_count")
+        if type(finished) is not int or finished != 0:
+            raise ValueError(f"{backend}: looping ADPCM unexpectedly finished: {finished!r}")
     leading = receipt.get("leading_silent_callbacks")
     if type(leading) is not int or leading < 0:
         raise ValueError(f"{backend}: invalid leading silence count {leading!r}")
@@ -488,6 +510,16 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         checks = ((frame, pair, 0) for frame, pair in enumerate(adpcm_levels(count)))
         if end is not None:
             landmarks = dict(differential_pass=True, observed=end)
+    elif profile == "adpcm-loop":
+        checks = ((frame, pair, 0) for frame, pair in enumerate(adpcm_loop_levels()))
+        wrap_frames = range(ADPCM_LOOP_END, LOOP_CAPTURE_FRAMES, ADPCM_LOOP_END - ADPCM_LOOP_START)
+        pairs = tuple(struct.iter_unpack(">hh", actual))
+        landmarks = dict(differential_pass=True,
+                         finished_counts={"c": c["finished_count"], "rust": rust["finished_count"]},
+                         wrap_history_landmarks=[
+                             dict(frame=i, before=pairs[i-1], at=pairs[i], after=pairs[i+1])
+                             for i in wrap_frames
+                         ])
     elif profile == "loop-exit":
         levels, landmarks = exit_landmarks(actual)
         landmarks["raw_trigger_ordinals"] = {r["backend"]: r["trigger_ordinal"] for r in (c, rust)}

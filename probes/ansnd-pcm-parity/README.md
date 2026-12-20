@@ -392,6 +392,33 @@ two exact guard positions and complete captures without shifting.
 This exercise does not qualify reinstalling a live stream,
 callback timing, or physical console output.
 
+## ADPCM looping restores decoder history
+
+The `adpcm-loop` profile uses 112 declared mono ADPCM samples
+with 96 initialized backing bytes at 48 kHz and unity pitch.
+Its decoder uses predictor 1, taps (0, 2048), and gains
+0.5/0.25 left/right. The initial previous samples are
+(+1536, −2048); each loop instead uses (−3072, +4096).
+The nonzero residuals at source frames 14 and 82 make a stale
+reload detectable on later repeats, not just the first wrap.
+
+Native C takes an inclusive last decoded sample (83); WRS
+takes an exclusive end (84). The same start (14) and end
+program identical relative nibble addresses: loop start +18,
+end +95, initial current +2. The first wrap is output frame 84
+and the next nine follow every 70 frames, through output 714.
+Each wrap produces (1028, 2056) then (−768, −1536) in signed
+right/left order. The oracle checks the complete independent
+recurrence, not just these transitions.
+
+All 720 stereo frames matched pinned C byte for byte on both
+Wii and GameCube Dolphin LLE. Neither guest reported FINISHED.
+The untrimmed 2,880-byte PCM SHA-256 was
+`64407185581744a8b3fa1593ce559d6a91534a432d8fc7c158540e12aa7b56e7`.
+This qualifies the chosen loop history and endpoints, not
+ADPCM stop-looping, arbitrary predictor coefficients, or physical
+output.
+
 ## Reproduce the native C fixtures
 
 Use [libansnd 2143d0bc](https://github.com/ExtremsCorner/libansnd/tree/2143d0bc8b6c4d2f67fdb2ebad8246ed97f3afd7)
@@ -422,7 +449,7 @@ scratch parent for each rate and profile. Use
 `48000 loop-exit` to stop looping. Use `48000 adpcm` for ADPCM, or `48000 adpcm-end` for natural
 completion, `48000 adpcm-stream` for stream refill, or
 `48000 adpcm-starve` for late data after FINISHED. Use `48000 adpcm-restart` for the
-explicit restart.
+explicit restart or `48000 adpcm-loop` for a repeating ADPCM voice.
 
 ## Reproduce the Rust fixtures
 
@@ -443,7 +470,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm-end` for natural completion, or
 `--probe-features adpcm-stream` for stream refill, or
 `--probe-features adpcm-starve` for late data after FINISHED, or
-`--probe-features adpcm-restart` for explicit restart.
+`--probe-features adpcm-restart` for explicit restart, or
+`--probe-features adpcm-loop` for ADPCM looping.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -462,7 +490,8 @@ looping, use `--profile loop-exit`. Use `--profile adpcm`
 for ADPCM, `--profile adpcm-end` for natural completion, or
 `--profile adpcm-stream` for stream refill, or
 `--profile adpcm-starve` for late data after FINISHED, or
-`--profile adpcm-restart` for explicit restart. Use
+`--profile adpcm-restart` for explicit restart, or
+`--profile adpcm-loop` for ADPCM looping. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

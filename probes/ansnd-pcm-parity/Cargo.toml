@@ -17,6 +17,7 @@ adpcm-end = []
 adpcm-stream = []
 adpcm-starve = []
 adpcm-restart = []
+adpcm-loop = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

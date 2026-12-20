@@ -32,8 +32,9 @@ case "$profile" in
     adpcm-stream) profile_code=9 ;;
     adpcm-starve) profile_code=10 ;;
     adpcm-restart) profile_code=11 ;;
+    adpcm-loop) profile_code=12 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, or adpcm-restart" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, or adpcm-loop" >&2
         exit 2
         ;;
 esac
@@ -44,6 +45,8 @@ if [ "$profile_code" -ne 0 ] && [ "$source_rate" != 48000 ]; then
         echo "The loop-exit profile requires a 48000 Hz source" >&2
     elif [ "$profile" = adpcm ]; then
         echo "The ADPCM profile requires a 48000 Hz source" >&2
+    elif [ "$profile" = adpcm-loop ]; then
+        echo "The ADPCM-loop profile requires a 48000 Hz source" >&2
     elif [ "$profile" = adpcm-restart ]; then
         echo "The ADPCM-restart profile requires a 48000 Hz source" >&2
     elif [ "$profile" = adpcm-starve ]; then
