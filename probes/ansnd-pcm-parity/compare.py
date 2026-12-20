@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo", "pcm-mono8", "pcm-stereo8", "pcm-delay", "pcm-delay-long")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo", "pcm-mono8", "pcm-stereo8", "pcm-delay", "pcm-delay-long", "pcm-pause")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -345,6 +345,31 @@ def long_delay_evidence(data, receipt):
                 onset_right_left=[[i, *frames[i]] for i in (onset-1, onset, onset+1, onset+120)])
 
 
+def pause_evidence(data, receipt):
+    frames = list(struct.iter_unpack(">hh", data))
+    pause = next((i for i, (right, _) in enumerate(frames) if right == 0), None)
+    resume = None if pause is None else next((i for i in range(pause+1, len(frames)) if frames[i][0]), None)
+    if pause is None or pause == 0 or resume is None:
+        raise ValueError(f"{receipt['backend']}: missing running, paused, or resumed PCM")
+    for frame, pair in enumerate(frames):
+        if frame < pause:
+            ideal_right = 2*frame - 3000
+        elif frame < resume:
+            ideal_right = 0
+        else:
+            ideal_right = 2*(frame-resume+pause) - 3000
+        if pair != (ideal_right, 4096):
+            raise ValueError(f"{receipt['backend']}: independent PCM pause cursor/marker differs at frame {frame}: {pair}")
+    return dict(pcm_sha256=hashlib.sha256(data).hexdigest(), oracle_frames=len(frames),
+                pause_at_frame=pause, resume_at_frame=resume, resumed_source_cursor=pause,
+                paused_output_frames=resume-pause,
+                boundaries_right_left=[[i, *frames[i]] for i in (pause-1,pause,resume-1,resume)],
+                pause_count=receipt["pause_count"], resume_count=receipt["resume_count"],
+                pause_trigger_ordinal=receipt["pause_trigger_ordinal"],
+                resume_trigger_ordinal=receipt["resume_trigger_ordinal"],
+                leading_silent_callbacks=receipt["leading_silent_callbacks"])
+
+
 def read_capture(directory, backend):
     receipt = json.loads((directory / "receipt.json").read_text())
     data = (directory / "banks.pcm").read_bytes()
@@ -361,7 +386,7 @@ def read_capture(directory, backend):
                    else (24000,) if profile in ("adpcm-half-rate", "adpcm-half-rate-end") else (48000,))
     if profile not in PROFILES or rate not in valid_rates:
         raise ValueError(f"{backend}: invalid capture profile {profile!r} at {rate} Hz")
-    count = (EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile in ("adpcm-end", "adpcm-half-rate-end")
+    count = (6 if profile == "pcm-pause" else EXIT_BANKS if profile in ("loop-exit", "adpcm-loop-exit") else ADPCM_END_BANKS if profile in ("adpcm-end", "adpcm-half-rate-end")
              else ADPCM_STARVE_BANKS if profile == "adpcm-starve" else
              ADPCM_RESTART_BANKS if profile == "adpcm-restart" else 4 if profile == "pcm-delay-long" else 3)
     if len(data) != count * 960:
@@ -388,6 +413,13 @@ def read_capture(directory, backend):
         required = 12500 if profile == "pcm-delay-long" else 2500
         if type(delay) is not int or delay != required:
             raise ValueError(f"{backend}: missing or incorrect {required} us PCM delay request")
+    if profile == "pcm-pause":
+        events = tuple(receipt.get(k) for k in ("pause_count", "resume_count", "pause_trigger_ordinal", "resume_trigger_ordinal"))
+        if any(type(x) is not int for x in events) or events[:2] != (1, 1) or not 0 <= events[2] < events[3] < count:
+            raise ValueError(f"{backend}: invalid PCM pause commands or trigger ordinals {events!r}")
+        p = receipt.get("bank_pointers")
+        if not isinstance(p, list) or len(p) != count or p[0] == p[1] or p != [p[i%2] for i in range(count)]:
+            raise ValueError(f"{backend}: PCM pause banks did not alternate")
     if profile in ("loop-exit", "adpcm-loop-exit"):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
@@ -670,6 +702,13 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
         if actual == expected:
             if any(x["first_delayed_right_frame"] != 360 for x in observed.values()):
                 raise ValueError("PCM delay-long first right output must be frame 360 on both backends")
+            return
+    if profile == "pcm-pause":
+        observed = {"c": pause_evidence(expected, c), "rust": pause_evidence(actual, rust)}
+        print(json.dumps(dict(mode=c["mode"], profile=profile, source_rate=source_rate,
+                              differential_pass=actual == expected, compared_bytes=len(actual),
+                              timing_anchor="first retained left marker bank", observed=observed), indent=2))
+        if actual == expected:
             return
     if actual != expected:
         index = next(i for i, (c_byte, rust_byte) in enumerate(zip(expected, actual))

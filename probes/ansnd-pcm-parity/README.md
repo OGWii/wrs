@@ -747,3 +747,23 @@ of an already-running voice, callback timing, or physical output.
 Build the native fixture with `48000 pcm-delay-long`, select
 `--probe-features pcm-delay-long` for Rust, and use
 `--profile pcm-delay-long` for capture and comparison.
+
+## PCM pause and resume holds the playback position
+
+The `pcm-pause` profile plays a constant left marker and a
+right-only ramp, then pauses only the right voice. The right
+channel is silent from output frames 720 through 1199, while
+the left marker continues. At output frame 1200, the right
+voice resumes at source sample 720. DSP traces confirm no
+right-channel reads during the two paused banks.
+
+All 1,440 raw stereo frames matched pinned C on Wii and
+GameCube Dolphin LLE. The PCM SHA-256 is
+`a766780eb4efe675b2f9468a726c41ac3cf2a7360795aad1f001570dbd53c589`.
+The commands reached the same live playback position using
+different observed callback ordinals (C 0/2; Rust 2/4).
+The result does not establish callback timing or physical output.
+
+Build the native fixture with `48000 pcm-pause`, select
+`--probe-features pcm-pause` for Rust, and use
+`--profile pcm-pause` for capture and comparison.

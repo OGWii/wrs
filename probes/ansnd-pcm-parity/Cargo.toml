@@ -28,6 +28,7 @@ pcm-mono8 = []
 pcm-stereo8 = []
 pcm-delay = []
 pcm-delay-long = []
+pcm-pause = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

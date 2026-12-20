@@ -3202,3 +3202,12 @@ The new strict check matches all four raw banks without phase
 normalization or an exception. The earlier 2,500 µs case still
 starts at frame 120. Host tests cover the one-shot behavior
 and selected rounding boundaries; physical output remains open.
+
+## 2026-12-20: ANSND PCM pause and resume position
+
+The [pause/resume fixture](probes/ansnd-pcm-parity/README.md#pcm-pause-and-resume-holds-the-playback-position)
+matched all six raw banks against pinned C on Wii and GameCube
+Dolphin LLE. Both held the paused voice at source sample 720
+for two banks and resumed from it, with a continuous left
+marker and no paused right reads. No exception or production
+change was needed. No physical hardware ran.
