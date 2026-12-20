@@ -21,14 +21,17 @@
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 18
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), or 18 (pcm-stereo)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 19
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), 17 (pcm-96k), 18 (pcm-stereo), or 19 (pcm-mono8)"
 #endif
 #if (ANSND_TEST_PROFILE == 16) != (ANSND_TEST_SOURCE_RATE == 32000)
 #error "The 32000 Hz source is required and only supported by pcm-32k"
 #endif
 #if (ANSND_TEST_PROFILE == 17) != (ANSND_TEST_SOURCE_RATE == 96000)
 #error "The 96000 Hz source is required and only supported by pcm-96k"
+#endif
+#if ANSND_TEST_PROFILE == 19 && ANSND_TEST_SOURCE_RATE != 48000
+#error "The pcm-mono8 profile requires a 48000 Hz source"
 #endif
 #if ANSND_TEST_PROFILE == 18 && ANSND_TEST_SOURCE_RATE != 48000
 #error "The pcm-stereo profile requires a 48000 Hz source"
@@ -138,6 +141,8 @@ _Alignas(32) unsigned char PCM_BANKS[BANK_COUNT][BANK_BYTES];
 _Alignas(32) volatile uint32_t PCM_META[META_WORDS];
 #if ANSND_TEST_PROFILE >= 7 && ANSND_TEST_PROFILE <= 15
 static _Alignas(32) uint8_t samples[ADPCM_BLOCKS + ADPCM_GUARD_BLOCKS + ADPCM_DMA_PAD_BLOCKS][ADPCM_BLOCK_BYTES];
+#elif ANSND_TEST_PROFILE == 19
+static _Alignas(32) int8_t samples[1][FRAME_COUNT];
 #else
 static _Alignas(32) int16_t samples[SAMPLE_VARIANTS][FRAME_COUNT * PCM_CHANNELS];
 #endif
@@ -405,7 +410,10 @@ int main(void)
     }
 #else
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
-#if ANSND_TEST_PROFILE == 18
+#if ANSND_TEST_PROFILE == 19
+        static const int8_t plateaus[] = {-100, 70, -31, 19, 100, -80};
+        samples[0][i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
+#elif ANSND_TEST_PROFILE == 18
         static const int16_t left[] = {16000, 0, -8000, 12000, -4000, 0};
         static const int16_t right[] = {0, -12000, 6000, 0, 8000, -4000};
         unsigned int plateau = (i / 120) % (sizeof left / sizeof left[0]);
@@ -506,7 +514,11 @@ int main(void)
 #else
     ansnd_pcm_voice_config_t config = {
         .samplerate = ANSND_TEST_SOURCE_RATE,
+#if ANSND_TEST_PROFILE == 19
+        .format = ANSND_VOICE_PCM_FORMAT_SIGNED_8_PCM,
+#else
         .format = ANSND_VOICE_PCM_FORMAT_SIGNED_16_PCM,
+#endif
         .channels = PCM_CHANNELS,
         .pitch = 1.0f,
         .left_volume = MULTIVOICE ? 1.0f : 0.5f,

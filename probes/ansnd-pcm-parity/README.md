@@ -114,6 +114,25 @@ in all four captures. This verifies the channel mapping for
 this fixture, not callback timing, termination or physical
 playback.
 
+## Signed 8-bit mono PCM
+
+The `pcm-mono8` profile plays 1,536 one-byte signed mono
+samples at nominal 48 kHz, with left gain 0.5 and right gain
+0.25. The source repeats signed plateaus -100, 70, -31, 19,
+100 and -80. The DSP uses byte-addressed input and scales
+each signed value by 256 before applying the mix gains.
+
+Pinned C and Rust matched all 720 stereo frames in Wii and
+GameCube Dolphin LLE. All six independent gain checkpoints
+matched exactly, including right/left (-6400, -12800) at
+frame 60 and (-1984, -3968) at frame 300. All four captures
+had complete PCM SHA-256
+`8774e0f6bce196332c50ba3a1d2450cc6365330af42549c0bb4aa302aa002b6a`.
+The trace verified 240/480/720 decoded byte samples at the
+three bank boundaries. No exception is needed. The check
+does not cover natural termination, callback timing or
+physical playback.
+
 ## Two-voice clipping
 
 The clip fixture starts two full-gain voices in one DSP cycle.
@@ -604,7 +623,8 @@ explicit restart, `48000 adpcm-loop` for a repeating ADPCM voice,
 or `48000 adpcm-loop-exit` to stop that loop. Use
 `24000 adpcm-half-rate` for the resampled ADPCM run and
 `24000 adpcm-half-rate-end` for its natural termination. Use
-`32000 pcm-32k` for 32 kHz PCM or `96000 pcm-96k` for 96 kHz PCM. Use `48000 pcm-stereo` for stereo PCM.
+`32000 pcm-32k` for 32 kHz PCM or `96000 pcm-96k` for 96 kHz PCM. Use `48000 pcm-stereo` for stereo PCM or `48000 pcm-mono8`
+for signed 8-bit mono PCM.
 
 ## Reproduce the Rust fixtures
 
@@ -632,7 +652,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm-half-rate-end` for its natural termination.
 Use `--probe-features pcm-32k` for 32 kHz PCM or
 `--probe-features pcm-96k` for 96 kHz PCM. Use
-`--probe-features pcm-stereo` for stereo PCM.
+`--probe-features pcm-stereo` for stereo PCM or
+`--probe-features pcm-mono8` for signed 8-bit mono PCM.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -658,7 +679,8 @@ use `--source-rate 24000 --profile adpcm-half-rate` or
 `--source-rate 24000 --profile adpcm-half-rate-end`. For 32 kHz PCM,
 use `--source-rate 32000 --profile pcm-32k`; for 96 kHz PCM,
 use `--source-rate 96000 --profile pcm-96k`. For stereo, use
-`--profile pcm-stereo` at the default 48 kHz. Use
+`--profile pcm-stereo` at the default 48 kHz. For signed 8-bit mono,
+use `--profile pcm-mono8` at the same rate. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

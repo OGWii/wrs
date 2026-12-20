@@ -17,7 +17,7 @@ GAIN_INPUT = (ORDER_INPUT, (28000, -28000, -2048, 2048, 15000, -15000))
 # C ansndlib.c uses lrintf(0x7fff * volume). These are the resulting
 # Q15 coefficients in DMA order, right then left, indexed by voice slot.
 GAIN_Q15 = ((8192, 16384), (24575, 28671))
-PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo")
+PROFILES = ("single", "clip", *VOICE_ORDER, "gains", "loop", "loop-exit", "adpcm", "adpcm-end", "adpcm-stream", "adpcm-starve", "adpcm-restart", "adpcm-loop", "adpcm-loop-exit", "adpcm-half-rate", "adpcm-half-rate-end", "pcm-32k", "pcm-96k", "pcm-stereo", "pcm-mono8")
 PLAY_START = 17
 LOOP_START = 53
 LOOP_END = 226
@@ -359,6 +359,10 @@ def read_capture(directory, backend):
         banks = [data[i:i+960] for i in range(0, len(data), 960)]
         if len(set(banks)) != 3 or any(not any(bank) for bank in banks):
             raise ValueError(f"{backend}: PCM stereo requires three distinct active banks")
+    if profile == "pcm-mono8":
+        banks = [data[i:i+960] for i in range(0, len(data), 960)]
+        if len(set(banks)) != 3 or any(not any(bank) for bank in banks):
+            raise ValueError(f"{backend}: PCM mono8 requires three distinct active banks")
     if profile in ("loop-exit", "adpcm-loop-exit"):
         event = tuple(receipt.get(key) for key in ("command_count", "finished_count", "trigger_ordinal"))
         if any(type(value) is not int for value in event) or event != (1, 1, 0 if backend == "c" else 2):
@@ -750,6 +754,16 @@ def main(c_directory, rust_directory, profile="single", approved_difference=Fals
                         raise ValueError(f"PCM stereo zero {channel} channel leaked at frame {frame}: {got}")
         checks = ((frame, pair, 1) for frame, pair in zip(positions, desired))
         landmarks = dict(differential_pass=True, settled_right_left=settled, zero_channel_checks=zero_checks)
+    elif profile == "pcm-mono8":
+        # The signed byte is scaled by 256 at decode. Output DMA is
+        # right/left, with 1/4 right and 1/2 left. One sample unit only
+        # guards fixed-point rounding; parity above is byte-for-byte.
+        source = (-100, 70, -31, 19, 100, -80)
+        positions = tuple(60 + 120 * i for i in range(len(source)))
+        checks = ((frame, (sample * 64, sample * 128), 1) for frame, sample in zip(positions, source))
+        landmarks = dict(differential_pass=True,
+                         settled_right_left=[[frame, *struct.unpack_from(">hh", actual, 4 * frame)]
+                                             for frame in positions])
     elif source_rate == 48000:
         if digest != UNITY_SHA256:
             raise ValueError("unity-rate PCM did not reproduce the retained SHA-256")

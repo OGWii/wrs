@@ -24,6 +24,7 @@ adpcm-half-rate-end = []
 pcm-32k = []
 pcm-96k = []
 pcm-stereo = []
+pcm-mono8 = []
 
 [dependencies]
 ansnd = { path = "../../crates/media/ansnd" }

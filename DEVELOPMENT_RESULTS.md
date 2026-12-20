@@ -3163,3 +3163,12 @@ left/right input mapping, the unequal gains, and exact
 silence on the channel driven with zero at four plateaus.
 No exception was needed. No production implementation
 changed and no physical hardware ran.
+
+## 2026-12-20: ANSND signed 8-bit mono PCM decoding
+
+The [8-bit mono fixture](probes/ansnd-pcm-parity/README.md#signed-8-bit-mono-pcm)
+matched all 720 stereo frames against pinned C in Wii and
+GameCube Dolphin LLE. The DSP trace confirmed byte-addressed
+reads and signed expansion of the input, and all six gain
+checks matched exactly. No exception was needed. No production
+implementation changed and no physical hardware ran.
