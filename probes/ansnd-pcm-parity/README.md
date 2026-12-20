@@ -4,7 +4,7 @@ Run [the native C control](oracle.c) and [the Rust probe](src/main.rs)
 separately in private headless Dolphin profiles. The single-voice
 fixture plays 1,536 frames of signed mono PCM16 at unity pitch, with left gain
 0.5 and right gain 0.25. Output is nominally 48 kHz. Input defaults
-to 48 kHz; select 24 kHz or the 32 kHz profile to exercise resampling. Both start at frame zero without
+to 48 kHz; select 24 kHz, 32 kHz or 96 kHz to exercise resampling. Both start at frame zero without
 a loop or delay. The targets use flushed main memory on Wii and
 confirmed ARAM DMA on GameCube.
 
@@ -70,6 +70,28 @@ and (-1024, -2048) exactly.
 | --- | --- |
 | Wii | `d837923a4570a0250cf07c009b37ae08f6b9f5b754bbfb5d8bbb8b251406b405` |
 | GameCube | `8f55d537cf97d5012512abf7756ac89c1feef07628484a05b6fb4f64933aba89` |
+
+No exception is needed. The check does not cover natural
+termination, callback timing or physical playback.
+
+## 96 kHz PCM input
+
+The `pcm-96k` profile uses the same mono PCM16 waveform and
+gains with a 96 kHz input and nominal 48 kHz output. Pinned C
+and Rust matched all 720 stereo frames within each console
+in Dolphin DSP LLE. The four independent right/left gain
+checks at output frames 30, 90, 150 and 210 were within one
+signed sample unit of the ideal gain.
+
+Wii uses a 2:1 rate step (0x20000) and GameCube uses 0x1ff8b.
+Both take the sinc filter path. Within the three captured
+banks, both drivers read 480/960/1440 source samples on Wii
+and 479/959/1438 on GameCube.
+
+| Console | Complete PCM SHA-256 for both drivers |
+| --- | --- |
+| Wii | `594c5bebe2740cd6d97a6bb878c15e39a41be359282639e53aa420b3498ffa8b` |
+| GameCube | `9f3224732ea5cc22802985dd46ad84ac943408e8e5a81dc4eb7799572f2b3efc` |
 
 No exception is needed. The check does not cover natural
 termination, callback timing or physical playback.
@@ -564,7 +586,7 @@ explicit restart, `48000 adpcm-loop` for a repeating ADPCM voice,
 or `48000 adpcm-loop-exit` to stop that loop. Use
 `24000 adpcm-half-rate` for the resampled ADPCM run and
 `24000 adpcm-half-rate-end` for its natural termination. Use
-`32000 pcm-32k` for 32 kHz PCM.
+`32000 pcm-32k` for 32 kHz PCM or `96000 pcm-96k` for 96 kHz PCM.
 
 ## Reproduce the Rust fixtures
 
@@ -590,7 +612,8 @@ for looping, `--probe-features loop-exit` to stop looping, or
 `--probe-features adpcm-loop-exit` to stop that loop. Use
 `--probe-features adpcm-half-rate` for 24 kHz ADPCM and
 `--probe-features adpcm-half-rate-end` for its natural termination.
-Use `--probe-features pcm-32k` for 32 kHz PCM.
+Use `--probe-features pcm-32k` for 32 kHz PCM or
+`--probe-features pcm-96k` for 96 kHz PCM.
 
 For GameCube, use the same manifest and source with the
 [GameCube build flags](../../docs/review/evidence/2026-12-19-aesnd-metrics/README.md#gamecube-dolphin).
@@ -614,7 +637,8 @@ for ADPCM, `--profile adpcm-end` for natural completion, or
 `--profile adpcm-loop-exit` to stop that loop. For 24 kHz ADPCM
 use `--source-rate 24000 --profile adpcm-half-rate` or
 `--source-rate 24000 --profile adpcm-half-rate-end`. For 32 kHz PCM,
-use `--source-rate 32000 --profile pcm-32k`. Use
+use `--source-rate 32000 --profile pcm-32k`; for 96 kHz PCM,
+use `--source-rate 96000 --profile pcm-96k`. Use
 `compare.py C_RUN RUST_RUN` separately for each console and rate
 with the same `--profile` used for capture. For the documented
 ADPCM end difference, pass `--adpcm-end-approved-difference` to

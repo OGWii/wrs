@@ -15,17 +15,20 @@
 #ifndef ANSND_TEST_SOURCE_RATE
 #define ANSND_TEST_SOURCE_RATE 48000
 #endif
-#if ANSND_TEST_SOURCE_RATE != 24000 && ANSND_TEST_SOURCE_RATE != 32000 && ANSND_TEST_SOURCE_RATE != 48000
-#error "ANSND_TEST_SOURCE_RATE must be 24000, 32000, or 48000"
+#if ANSND_TEST_SOURCE_RATE != 24000 && ANSND_TEST_SOURCE_RATE != 32000 && ANSND_TEST_SOURCE_RATE != 48000 && ANSND_TEST_SOURCE_RATE != 96000
+#error "ANSND_TEST_SOURCE_RATE must be 24000, 32000, 48000, or 96000"
 #endif
 #ifndef ANSND_TEST_PROFILE
 #define ANSND_TEST_PROFILE 0
 #endif
-#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 16
-#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), or 16 (pcm-32k)"
+#if ANSND_TEST_PROFILE < 0 || ANSND_TEST_PROFILE > 17
+#error "ANSND_TEST_PROFILE must be 0 (single), 1 (clip), 2 (order-a), 3 (order-b), 4 (gains), 5 (loop), 6 (loop-exit), 7 (adpcm), 8 (adpcm-end), 9 (adpcm-stream), 10 (adpcm-starve), 11 (adpcm-restart), 12 (adpcm-loop), 13 (adpcm-loop-exit), 14 (adpcm-half-rate), 15 (adpcm-half-rate-end), 16 (pcm-32k), or 17 (pcm-96k)"
 #endif
 #if (ANSND_TEST_PROFILE == 16) != (ANSND_TEST_SOURCE_RATE == 32000)
 #error "The 32000 Hz source is required and only supported by pcm-32k"
+#endif
+#if (ANSND_TEST_PROFILE == 17) != (ANSND_TEST_SOURCE_RATE == 96000)
+#error "The 96000 Hz source is required and only supported by pcm-96k"
 #endif
 #if ANSND_TEST_PROFILE >= 14 && ANSND_TEST_PROFILE <= 15 && ANSND_TEST_SOURCE_RATE != 24000
 #error "The ADPCM-half-rate profile requires a 24000 Hz source"
@@ -318,7 +321,7 @@ static void capture(void *buffer, u32 length, void *context)
     PCM_META[META_CAPTURED] = count + 1;
 }
 
-#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE == 16
+#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE >= 16
 static int start_voices(const s32 voices[VOICE_COUNT])
 {
 #if ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 5
@@ -400,7 +403,7 @@ int main(void)
     for (unsigned int i = 0; i < FRAME_COUNT; ++i) {
 #if ANSND_TEST_PROFILE == 5 || ANSND_TEST_PROFILE == 6
         samples[0][i] = (int16_t)(16 * ((int)i - 300));
-#elif ANSND_TEST_PROFILE != 0 && ANSND_TEST_PROFILE != 16
+#elif ANSND_TEST_PROFILE > 0 && ANSND_TEST_PROFILE < 16
         static const int16_t plateaus[] = {30000, -30000, 4096, -4096, 24000, -24000};
         samples[0][i] = plateaus[(i / 120) % (sizeof plateaus / sizeof plateaus[0])];
 #if ANSND_TEST_PROFILE == 4
@@ -561,7 +564,7 @@ int main(void)
         }
     }
 
-#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE == 16
+#if ANSND_TEST_PROFILE < 9 || ANSND_TEST_PROFILE >= 16
     start = gettime();
     do {
         rc = start_voices(voices);

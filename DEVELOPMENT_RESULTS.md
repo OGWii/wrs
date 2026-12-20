@@ -3143,3 +3143,13 @@ and GameCube Dolphin LLE. All four independent signed gain
 checks matched exactly. No exception was needed. This does
 not cover natural termination or callback timing. No
 production implementation changed or physical hardware ran.
+
+## 2026-12-20: ANSND 96 kHz PCM downsampling
+
+The [96 kHz PCM fixture](probes/ansnd-pcm-parity/README.md#96-khz-pcm-input)
+matched all 720 stereo frames against pinned C within Wii and
+GameCube Dolphin LLE. Both DSPs used sinc downsampling and the
+traces confirmed the source reads through the third bank.
+No exception was needed. Natural termination and callback
+timing are outside this check. No production implementation
+changed or physical hardware ran.

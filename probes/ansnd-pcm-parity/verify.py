@@ -10,11 +10,12 @@ import sys
 import time
 
 
-PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16}
+PROFILES = {"single": 0, "clip": 1, "order-a": 2, "order-b": 3, "gains": 4, "loop": 5, "loop-exit": 6, "adpcm": 7, "adpcm-end": 8, "adpcm-stream": 9, "adpcm-starve": 10, "adpcm-restart": 11, "adpcm-loop": 12, "adpcm-loop-exit": 13, "adpcm-half-rate": 14, "adpcm-half-rate-end": 15, "pcm-32k": 16, "pcm-96k": 17}
 
 
 def capture(args):
     valid_rates = ((24000, 48000) if args.profile == "single" else (32000,) if args.profile == "pcm-32k"
+                   else (96000,) if args.profile == "pcm-96k"
                    else (24000,) if args.profile in ("adpcm-half-rate", "adpcm-half-rate-end") else (48000,))
     if args.source_rate not in valid_rates:
         if len(valid_rates) > 1:
@@ -153,8 +154,9 @@ DebugModeEnabled=True
         raise RuntimeError(f"expected a nonzero first bank and {min_distinct} distinct banks")
     if args.profile == "adpcm-half-rate" and any(not any(bank) for bank in banks):
         raise RuntimeError("ADPCM half-rate requires three active banks")
-    if args.profile == "pcm-32k" and any(not any(bank) for bank in banks):
-        raise RuntimeError("PCM 32 kHz requires three active banks")
+    if args.profile in ("pcm-32k", "pcm-96k") and any(not any(bank) for bank in banks):
+        rate_khz = 96 if args.profile == "pcm-96k" else 32
+        raise RuntimeError(f"PCM {rate_khz} kHz requires three active banks")
     if (is_exit or is_adpcm_end) and any(banks[-1]):
         raise RuntimeError(f"{args.profile} terminal bank is not silent")
     if is_adpcm_restart and any(banks[-1]):
@@ -215,7 +217,7 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=("Wii", "GameCube"), required=True)
     parser.add_argument("--backend", choices=("c", "rust"), required=True)
     parser.add_argument("--profile", choices=PROFILES, default="single")
-    parser.add_argument("--source-rate", type=int, choices=(24000, 32000, 48000), default=48000)
+    parser.add_argument("--source-rate", type=int, choices=(24000, 32000, 48000, 96000), default=48000)
     try:
         capture(parser.parse_args())
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

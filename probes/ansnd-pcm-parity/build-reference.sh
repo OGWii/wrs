@@ -12,9 +12,9 @@ work=$(cd "$4" && pwd)
 fixture="$sdk/probes/ansnd-pcm-parity"
 source_rate=${5-48000}
 case "$source_rate" in
-    24000|32000|48000) ;;
+    24000|32000|48000|96000) ;;
     *)
-        echo "SOURCE_RATE must be 24000, 32000, or 48000" >&2
+        echo "SOURCE_RATE must be 24000, 32000, 48000, or 96000" >&2
         exit 2
         ;;
 esac
@@ -37,8 +37,9 @@ case "$profile" in
     adpcm-half-rate) profile_code=14 ;;
     adpcm-half-rate-end) profile_code=15 ;;
     pcm-32k) profile_code=16 ;;
+    pcm-96k) profile_code=17 ;;
     *)
-        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, adpcm-loop-exit, adpcm-half-rate, adpcm-half-rate-end, or pcm-32k" >&2
+        echo "PROFILE must be single, clip, order-a, order-b, gains, loop, loop-exit, adpcm, adpcm-end, adpcm-stream, adpcm-starve, adpcm-restart, adpcm-loop, adpcm-loop-exit, adpcm-half-rate, adpcm-half-rate-end, pcm-32k, or pcm-96k" >&2
         exit 2
         ;;
 esac
@@ -47,6 +48,13 @@ if [ "$profile" = pcm-32k ] && [ "$source_rate" != 32000 ]; then
     exit 2
 elif [ "$profile" != pcm-32k ] && [ "$source_rate" = 32000 ]; then
     echo "The 32000 Hz source is only supported by pcm-32k" >&2
+    exit 2
+fi
+if [ "$profile" = pcm-96k ] && [ "$source_rate" != 96000 ]; then
+    echo "The pcm-96k profile requires a 96000 Hz source" >&2
+    exit 2
+elif [ "$profile" != pcm-96k ] && [ "$source_rate" = 96000 ]; then
+    echo "The 96000 Hz source is only supported by pcm-96k" >&2
     exit 2
 fi
 if [ "$profile_code" -ge 14 ] && [ "$profile_code" -le 15 ] && [ "$source_rate" != 24000 ]; then
